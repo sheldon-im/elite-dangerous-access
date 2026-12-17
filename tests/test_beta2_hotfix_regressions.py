@@ -96,6 +96,15 @@ def _wait_for_msg(provider: UIProvider, timeout: float = 1.5) -> SpeechMessage:
     raise AssertionError('Timed out waiting for UIProvider message')
 
 
+def _wait_for_reason(provider: UIProvider, expected_reason: str, timeout: float = 2.0) -> dict:
+    deadline = time.monotonic() + timeout
+    last_status = provider.status()
+    while last_status.get('reason') != expected_reason and time.monotonic() < deadline:
+        time.sleep(0.01)
+        last_status = provider.status()
+    return last_status
+
+
 class Beta2HotfixRegressionTests(unittest.TestCase):
     def test_keydown_watermark_prevents_self_interrupt_on_newly_delivered_focus(self) -> None:
         owned = object()
@@ -350,9 +359,11 @@ class Beta2HotfixRegressionTests(unittest.TestCase):
                 prov.bind_input_gate(gate)
                 prov.start(CONTEXT, owned_handle=owned, stop=stop)
                 try:
-                    time.sleep(0.10)
-                    st = prov.status()
+                    st = _wait_for_reason(prov, expected_reason, timeout=2.0)
                     self.assertEqual(st['reason'], expected_reason)
+                    # Hold briefly after the failure registers to confirm the 5s backoff
+                    # (a 125 Hz spin would invoke read_focus ~18 times in 0.15s).
+                    time.sleep(0.15)
                     self.assertLessEqual(attempts, 2)
                     recs = prov.drain_records()
                     err_recs = [r for r in recs if r.get('kind') == 'ui_read_error']
