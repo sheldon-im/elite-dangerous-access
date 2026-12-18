@@ -889,6 +889,7 @@ class DataFlowHubTests(unittest.TestCase):
             h.speech = None
             h.input_observer = None
             h.transport = None
+            h.hotkeys = None
             h.project = Path(tempfile.gettempdir())
             exe_path = str(Path(__file__).resolve())
             h.state = {

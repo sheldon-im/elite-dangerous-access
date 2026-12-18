@@ -1,7 +1,7 @@
 """Whole-worker launcher lifecycle regressions; no real process, input or NVDA.
 
 Import the shared fixture module rather than its TestCase class so unittest
-discovery collects only this module's four lifecycle tests.
+discovery collects only this module's lifecycle tests.
 """
 from pathlib import Path
 import sys
@@ -14,6 +14,8 @@ sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'tests'), str(ROOT)]
 import test_product_runtime as fixtures
 from elite_access.runtime import session_bootstrap
 from elite_access.desktop import _check_stop
+from elite_access.i18n import use_language
+from elite_access.windows import HotkeyConflictError, hotkey_conflict_message, hotkey_unbound_message
 
 
 class ProductLauncherLifecycleTests(unittest.TestCase):
@@ -97,6 +99,84 @@ class ProductLauncherLifecycleTests(unittest.TestCase):
         self.assertEqual(worker.state.get('last_error'), 'UIA control is not unique')
         case.desktop.return_value.call.assert_not_called()
         case.acquire.assert_not_called()
+
+    def run_with_hotkey_error(self, lang, error):
+        case, worker = self.make_worker()
+        # The shared fixture pins Korean; switch after it is built.
+        self.enterContext(use_language(lang))
+        self.bootstrap_patches(case)
+        case.transport_class.return_value.available.return_value = True
+        case.hotkeys_class.return_value.__enter__.side_effect = error
+        notices = []
+        with patch.object(worker, 'notice', side_effect=lambda text, **_kw: notices.append(text)):
+            worker.run()
+        return case, worker, notices
+
+    def test_hotkey_conflict_speaks_reason_and_fix_in_both_languages(self):
+        for lang, expected in (('en', 'Another program is using'), ('ko', '다른 프로그램이')):
+            with self.subTest(lang=lang):
+                with use_language(lang):
+                    message = hotkey_conflict_message(['F12'])
+                case, worker, notices = self.run_with_hotkey_error(lang, HotkeyConflictError(message))
+                self.assertEqual(worker.state['phase'], 'failed')
+                self.assertEqual(notices, [message])
+                self.assertEqual(worker.state['last_error'], message)
+                self.assertIn(expected, message)
+                self.assertIn('Ctrl+Alt+F12', message)
+                self.assertIsNone(worker.hotkeys)
+                self.assertIsNone(worker.transport)
+                case.acquire.assert_not_called()
+
+    def test_other_startup_failure_speaks_generic_message(self):
+        for lang, expected in (('en', 'Accessibility runner encountered an error'), ('ko', '접근성 실행기에 오류가')):
+            with self.subTest(lang=lang):
+                case, worker, notices = self.run_with_hotkey_error(lang, RuntimeError('hotkey thread timeout'))
+                self.assertEqual(worker.state['phase'], 'failed')
+                self.assertNotIn('startup_notice', worker.state)
+                self.assertEqual(len(notices), 1)
+                self.assertIn(expected, notices[0])
+
+    def test_assistive_key_conflict_warns_after_normal_startup_line(self):
+        for lang in ('en', 'ko'):
+            with self.subTest(lang=lang):
+                case = fixtures.ProductWorkerTests(methodName='runTest')
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                self.enterContext(use_language(lang))
+                worker = case.worker
+                warning = hotkey_unbound_message(['F11'])
+                case.hotkeys_class.return_value.warning = warning
+                notices = []
+                with patch.object(worker, 'notice', side_effect=lambda text, **_kw: notices.append(text)):
+                    self.assertTrue(worker.start_cycle())
+                self.addCleanup(worker.pause)
+                self.assertEqual(len(notices), 2)
+                self.assertNotEqual(notices[0], warning)
+                self.assertEqual(notices[1], warning)
+                self.assertEqual(worker.state['hotkey_warning'], warning)
+                self.assertIn('Ctrl+Alt+F11', warning)
+                worker.pause()
+                self.assertNotIn('hotkey_warning', worker.state)
+
+    def test_hotkey_conflict_on_resume_speaks_reason(self):
+        for lang in ('en', 'ko'):
+            with self.subTest(lang=lang):
+                case = fixtures.ProductWorkerTests(methodName='runTest')
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                self.enterContext(use_language(lang))
+                worker = case.worker
+                case.transport_class.return_value.available.return_value = True
+                message = hotkey_conflict_message(['F12'])
+                case.hotkeys_class.return_value.__enter__.side_effect = HotkeyConflictError(message)
+                receipt_path = case.queue(case.command('resume'))
+                notices = []
+                with patch.object(worker, 'notice', side_effect=lambda text, **_kw: notices.append(text)):
+                    worker.process_commands()
+                self.assertTrue(receipt_path.exists())
+                self.assertFalse(worker.state['product_running'])
+                self.assertEqual(worker.state['last_error'], message)
+                self.assertEqual(notices, [message])
 
 
 if __name__ == '__main__':

@@ -218,6 +218,8 @@ class SessionBootstrapMixin:
                 '이전 관측의 복원을 확인하기 전에는 재개하지 않습니다.',
                 'Will not resume until restoration of the previous observation cycle is verified.',
             ))
+        # A new cycle must not repeat an older cycle's startup failure reason.
+        self.state.pop('startup_notice', None)
         # Clear only the previous, stopped cycle before doing any slow work.
         # Initial bootstrap already has a live emergency hotkey; its signal
         # must never be cleared. The marker watcher shares this transition.
@@ -482,6 +484,8 @@ class SessionBootstrapMixin:
                 on_message_finished=self.message_finished,
                 on_focus_interrupted=self.message_interrupted,
             )
+        warning = getattr(self.hotkeys, 'warning', None)
+        self.state['hotkey_warning'] = warning
         self.publish(PRODUCT_ACTIVE)
         self.record('system', 'product_cycle_started', {'context': asdict(self.context), 'menus': self.state['menus'],
                     'official_receipt_contract': OFFICIAL_RECEIPT_CONTRACT})
@@ -490,6 +494,9 @@ class SessionBootstrapMixin:
             'Accessibility runner started. {menu_text}',
             menu_text=self.state['menus']['text'],
         ))
+        if warning:
+            # Some of Ctrl+Alt+F9 to F11 are held by another program; say which after the ready line.
+            self.notice(warning)
         return True
 
     def _native_status_enrichment(self) -> dict[str, object] | None:

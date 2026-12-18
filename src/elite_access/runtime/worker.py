@@ -30,7 +30,7 @@ from ..product_provider import ProviderStopProof, UnavailableMenuProvider
 from ..ship_computer_monitor import ShipComputerMonitor
 from ..star_avoidance import StarAvoidanceAdvisor
 from ..trace import FileLease
-from ..windows import process_identity
+from ..windows import HotkeyConflictError, process_identity
 from ..windows_input_observer import WindowsInputObserver
 from .assists import AssistsMixin
 from .constants import PRODUCT_ACTIVE, PRODUCT_RECOVERY, PRODUCT_STOPPED
@@ -304,6 +304,8 @@ class ProductWorker(
                 except Exception as error:
                     self.stop.set()
                     self.state['last_error'] = str(error)
+                    if isinstance(error, HotkeyConflictError):
+                        self.state['startup_notice'] = str(error)
                     if self.state.get('launch') and self.owned_handle is None:
                         try:
                             self.adopt_launched_game()

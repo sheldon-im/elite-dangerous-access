@@ -16,6 +16,7 @@ from ..official_ingress import (
 )
 from ..product_provider import MenuObservation
 from ..ui import UIProvider
+from ..windows import HotkeyConflictError
 from .constants import PRODUCT_RECOVERY, PRODUCT_STOPPED
 from .lifecycle import validate_product_command
 
@@ -546,6 +547,8 @@ class PollLoopMixin:
                 # A partially started provider is also a cleanup obligation.
                 if resume_started:
                     self.state['last_error'] = str(error)
+                    if isinstance(error, HotkeyConflictError):
+                        self.state['startup_notice'] = str(error)
                     self.pause(reason='resume_failed')
             common.atomic_json(self.session / 'receipts' / file.name, receipt, replace_existing=False)
 

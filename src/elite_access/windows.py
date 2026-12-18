@@ -7,6 +7,8 @@ from pathlib import Path
 import threading
 import time
 
+from .i18n import t
+
 if os.name == 'nt':
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     user = ctypes.WinDLL('user32', use_last_error=True)
@@ -166,31 +168,83 @@ class InputGuard:
             raise OSError('; '.join(errors))
 
 
+class HotkeyConflictError(RuntimeError):
+    """Startup hotkeys are held by another program; the message is player-facing."""
+
+
+def _hotkey_list(keys: list[str]) -> tuple[str, str, str]:
+    combos = ', '.join(f'Ctrl+Alt+{key}' for key in keys)
+    return combos, ('hotkeys' if len(keys) > 1 else 'hotkey'), ('are' if len(keys) > 1 else 'is')
+
+
+def hotkey_conflict_message(keys: list[str]) -> str:
+    """Startup cannot continue: the emergency stop key Ctrl+Alt+F12 is taken."""
+    combos, noun, _verb = _hotkey_list(keys)
+    return t(
+        '다른 프로그램이 접근성 단축키 {keys}를 사용 중이라 접근성 안내를 시작할 수 없습니다. '
+        '그래픽 드라이버 단축키(예: 인텔 그래픽 단축키) 같은 프로그램을 끄거나 단축키를 해제한 뒤 다시 시작하세요.',
+        'Another program is using the accessibility {noun} {keys}, so announcements could not start. '
+        'Turn off that program or its hotkeys, for example Intel graphics hotkeys, then start again.',
+        keys=combos, noun=noun,
+    )
+
+
+def hotkey_unbound_message(keys: list[str]) -> str:
+    """Startup continues, but some of Ctrl+Alt+F9 to F11 do not work."""
+    combos, noun, verb = _hotkey_list(keys)
+    return t(
+        '다른 프로그램이 접근성 단축키 {keys}를 사용 중이라 이 단축키는 작동하지 않습니다. 다른 안내는 계속됩니다. '
+        '다시 쓰려면 그래픽 드라이버 단축키(예: 인텔 그래픽 단축키) 같은 프로그램을 끄거나 단축키를 해제한 뒤 다시 시작하세요.',
+        'Another program is using the accessibility {noun} {keys}, so {that} {verb} not working. '
+        'Other announcements continue. To get {them} back, turn off that program or its hotkeys, '
+        'for example Intel graphics hotkeys, then start again.',
+        keys=combos, noun=noun, verb=verb,
+        that='those keys' if len(keys) > 1 else 'that key', them='them' if len(keys) > 1 else 'it',
+    )
+
+
+ASSISTIVE_HOTKEYS = [(2, 0x78, 'F9'), (3, 0x79, 'F10'), (4, 0x7A, 'F11')]
+
+
 class StopHotkey:
+    """Registers Ctrl+Alt+F12 (emergency stop, required) and F9 to F11 (help, repeat, verbosity).
+
+    F12 taken: startup fails and every taken key is named in ``error``.
+    Only F9 to F11 taken: the free keys still work and ``warning`` names the rest.
+    """
+
     def __init__(self, stop: threading.Event, command_queue=None):
         self.stop, self.ready, self.shutdown = stop, threading.Event(), threading.Event()
         self.command_queue = command_queue
         self.error: str | None = None
+        self.warning: str | None = None
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def _run(self):
         if os.name != 'nt':
             self.ready.set()
             return
-        if not user.RegisterHotKey(None, 1, 0x0002 | 0x0001 | 0x4000, 0x7B):
-            self.error = 'Ctrl+Alt+F12 등록 실패 또는 다른 프로그램과 충돌'
+        mods = 0x0002 | 0x0001 | 0x4000
+        registered, taken = [], []
+        if user.RegisterHotKey(None, 1, mods, 0x7B):
+            registered.append(1)
+        else:
+            taken.append('F12')
+        if self.command_queue is not None:
+            # Try every key in one pass so the player hears all conflicts at once.
+            for ident, key, name in ASSISTIVE_HOTKEYS:
+                if user.RegisterHotKey(None, ident, mods, key):
+                    registered.append(ident)
+                else:
+                    taken.append(name)
+        if 'F12' in taken:
+            self.error = hotkey_conflict_message([*taken[1:], 'F12'])
+            for prior in registered:
+                user.UnregisterHotKey(None, prior)
             self.ready.set()
             return
-        registered = [1]
-        if self.command_queue is not None:
-            for ident, key in [(2, 0x78), (3, 0x79), (4, 0x7A)]:
-                if not user.RegisterHotKey(None, ident, 0x0002 | 0x0001 | 0x4000, key):
-                    self.error = '접근성 단축키 Ctrl+Alt+F9/F10/F11 충돌'
-                    for prior in registered:
-                        user.UnregisterHotKey(None, prior)
-                    self.ready.set()
-                    return
-                registered.append(ident)
+        if taken:
+            self.warning = hotkey_unbound_message(taken)
         self.ready.set()
         try:
             msg = W.MSG()
@@ -211,7 +265,9 @@ class StopHotkey:
         self.thread.start()
         if not self.ready.wait(3) or self.error:
             self.shutdown.set()
-            raise RuntimeError(self.error or '중지 단축키 초기화 시간 초과')
+            if self.error:
+                raise HotkeyConflictError(self.error)
+            raise RuntimeError('중지 단축키 초기화 시간 초과')
         return self
 
     def __exit__(self, *_):

@@ -50,6 +50,7 @@ class ProductWorkerTests(unittest.TestCase):
         self.transport_class.return_value.name = 'prism:unavailable'
         self.hotkeys_class = self.stack.enter_context(patch.object(lifecycle, 'StopHotkey'))
         self.hotkeys_class.return_value.thread.is_alive.return_value = False
+        self.hotkeys_class.return_value.warning = None
         self.engine_class = self.stack.enter_context(patch.object(session_bootstrap, 'AccessibilityEngine'))
         self.controller_class = self.stack.enter_context(patch.object(session_bootstrap, 'AssistiveController'))
         self.controller_class.return_value.consume.return_value = []

@@ -17,6 +17,7 @@ from elite_access import windows
 from elite_access import runtime_manager
 from elite_access.desktop import DesktopCancelled
 from elite_access.trace import replay
+from elite_access.i18n import use_language
 
 
 class ResearchStopAcknowledgementTests(unittest.TestCase):
@@ -632,24 +633,75 @@ class InputGuardTests(unittest.TestCase):
     def test_hotkey_conflict_prevents_runner_ready(self):
         if windows.os.name != "nt":
             self.skipTest("Windows hotkey registration")
-        fake_user = SimpleNamespace(RegisterHotKey=lambda *args: 0)
+        fake_user = SimpleNamespace(RegisterHotKey=Mock(return_value=0), UnregisterHotKey=Mock(return_value=1))
         with patch.object(windows, "user", fake_user):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaisesRegex(windows.HotkeyConflictError, r"Ctrl\+Alt\+F12"):
                 with windows.StopHotkey(self.stop):
                     self.fail("Conflicting stop key must not enter the live section")
 
-    def test_accessibility_hotkey_conflict_releases_prior_registrations(self):
+    def test_stop_key_conflict_names_every_taken_key_and_releases_the_rest(self):
+        if windows.os.name != "nt":
+            self.skipTest("Windows hotkey registration")
+        # F12 taken, F9 free, F10 taken, F11 free: all keys are probed in one pass.
+        fake_user = SimpleNamespace(
+            RegisterHotKey=Mock(side_effect=[0, 1, 0, 1]),
+            UnregisterHotKey=Mock(return_value=1),
+        )
+        with patch.object(windows, "user", fake_user), use_language("en"):
+            with self.assertRaises(windows.HotkeyConflictError) as raised:
+                with windows.StopHotkey(self.stop, queue.SimpleQueue()):
+                    self.fail("Conflicting stop key must not enter the live section")
+        self.assertIn("hotkeys Ctrl+Alt+F10, Ctrl+Alt+F12,", str(raised.exception))
+        self.assertNotIn("F9", str(raised.exception))
+        self.assertEqual([call.args[1] for call in fake_user.UnregisterHotKey.call_args_list], [2, 4])
+
+    def test_assistive_key_conflict_keeps_free_keys_and_warns(self):
+        if windows.os.name != "nt":
+            self.skipTest("Windows hotkey registration")
+        # F12 and F9 free, F10 taken, F11 free.
+        fake_user = SimpleNamespace(
+            RegisterHotKey=Mock(side_effect=[1, 1, 0, 1]),
+            UnregisterHotKey=Mock(return_value=1),
+            PeekMessageW=Mock(return_value=0),
+        )
+        with patch.object(windows, "user", fake_user), use_language("en"):
+            with windows.StopHotkey(self.stop, queue.SimpleQueue()) as hotkeys:
+                self.assertIsNone(hotkeys.error)
+                self.assertIn("hotkey Ctrl+Alt+F10, so that key is not working", hotkeys.warning)
+                fake_user.UnregisterHotKey.assert_not_called()
+        self.assertEqual(sorted(call.args[1] for call in fake_user.UnregisterHotKey.call_args_list), [1, 2, 4])
+
+    def test_no_conflict_has_no_warning(self):
         if windows.os.name != "nt":
             self.skipTest("Windows hotkey registration")
         fake_user = SimpleNamespace(
-            RegisterHotKey=Mock(side_effect=[1, 1, 0]),
+            RegisterHotKey=Mock(return_value=1),
             UnregisterHotKey=Mock(return_value=1),
+            PeekMessageW=Mock(return_value=0),
         )
         with patch.object(windows, "user", fake_user):
-            with self.assertRaisesRegex(RuntimeError, "F9/F10/F11"):
-                with windows.StopHotkey(self.stop, queue.SimpleQueue()):
-                    self.fail("Conflicting assistive keys must not enter the live section")
-        self.assertEqual([call.args[1] for call in fake_user.UnregisterHotKey.call_args_list], [1, 2])
+            with windows.StopHotkey(self.stop, queue.SimpleQueue()) as hotkeys:
+                self.assertIsNone(hotkeys.warning)
+                self.assertIsNone(hotkeys.error)
+
+    def test_hotkey_messages_name_every_taken_key_in_both_languages(self):
+        for lang, expected in (("en", "Intel graphics"), ("ko", "인텔 그래픽")):
+            with self.subTest(lang=lang), use_language(lang):
+                for message in (windows.hotkey_conflict_message(["F9", "F12"]),
+                                windows.hotkey_unbound_message(["F9", "F11"])):
+                    self.assertIn(expected, message)
+                self.assertIn("Ctrl+Alt+F9, Ctrl+Alt+F12", windows.hotkey_conflict_message(["F9", "F12"]))
+                self.assertIn("Ctrl+Alt+F9, Ctrl+Alt+F11", windows.hotkey_unbound_message(["F9", "F11"]))
+
+    def test_hotkey_messages_use_singular_for_one_key(self):
+        with use_language("en"):
+            self.assertIn("accessibility hotkey Ctrl+Alt+F12,", windows.hotkey_conflict_message(["F12"]))
+            one = windows.hotkey_unbound_message(["F11"])
+            self.assertIn("so that key is not working", one)
+            self.assertIn("To get it back", one)
+            two = windows.hotkey_unbound_message(["F9", "F11"])
+            self.assertIn("hotkeys Ctrl+Alt+F9, Ctrl+Alt+F11, so those keys are not working", two)
+            self.assertIn("To get them back", two)
 
     @unittest.skipUnless(ctypes.sizeof(ctypes.c_void_p) == 8, "x64 layout")
     def test_x64_input_layout_matches_windows_abi(self):
