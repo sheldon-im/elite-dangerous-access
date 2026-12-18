@@ -152,6 +152,8 @@ class Part1BilingualAndControlFlowTests(unittest.TestCase):
                 self.assertFalse(_HANGUL_RE.search(val), f'_DIST_UNIT_KR[{key}] leaked Hangul in EN: {val!r}')
             self.assertEqual(format_distance_value('14.2Ls'), '14.2 light seconds')
             self.assertEqual(format_distance_value('7.93Mm'), '7.93 megameters')
+            self.assertEqual(format_distance_value('1,234 Ls'), '1,234 light seconds')
+            self.assertEqual(format_distance_value('12,345.6Ly'), '12,345.6 light years')
 
     def test_hud_is_reversing_and_telemetry_ko_en_parity(self):
         rev = HudTelemetrySnapshot(speed_text='130', throttle_desired=-0.5, target_name='Coelho Station', target_distance='2.4km', validated=True)

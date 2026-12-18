@@ -264,9 +264,9 @@ def dashboard_help_text() -> str:
     return pick(
         '대시보드 도움말. 좌우 화살표, 범주 이동. 위아래 화살표, 항목 이동. '
         '엔터 또는 스페이스, 상세 읽기 또는 함선 제어 항목 전환 실행. '
-        '대시보드 밖 비행 중 즉시 읽기: 왼쪽 Alt+S 속도, 왼쪽 Alt+D 목적지 거리와 도달 시간, '
+        '대시보드 밖 비행 중 즉시 읽기: 왼쪽 Alt+S 속도, 왼쪽 Alt+D 성계 안 목표 거리와 도달 시간, '
         '왼쪽 Alt+H 보호막·선체·열, 왼쪽 Alt+V 한 줄 요약, 왼쪽 Alt+C 3D 나침반 비콘, '
-        '왼쪽 Alt+G 목적지 각도, 왼쪽 Alt+R 항로·도약 준비, 왼쪽 Alt+M 함선 컴퓨터 메시지, '
+        '왼쪽 Alt+G 목적지 각도, 왼쪽 Alt+R 다음 성계 도약 준비, 왼쪽 Alt+M 함선 컴퓨터 메시지, '
         '왼쪽 Alt+O 목표·튜토리얼 안내, 왼쪽 Alt+P 행성 자세·고도, 왼쪽 Alt+A 수평 유도음, '
         '왼쪽 Alt+L 수동 도킹 패드 정렬, 왼쪽 Alt+T 전투 표적·무기 상태, 왼쪽 Alt+B 3D 레이더 주변 현황. '
         '바로 읽기: F 연료, S 보호막, H 선체와 열, P 전력 배분, G 함선 시스템 상태, '
@@ -274,9 +274,9 @@ def dashboard_help_text() -> str:
         'ESC 또는 슬래시로 닫습니다.',
         'Dashboard help. Left and Right arrows switch categories. Up and Down arrows move between items. '
         'Enter or Space reads details or triggers a ship control item. '
-        'In-flight quick-reads outside the dashboard: Left Alt+S speed, Left Alt+D target distance and ETA, '
+        'In-flight quick-reads outside the dashboard: Left Alt+S speed, Left Alt+D in-system target distance and ETA, '
         'Left Alt+H shields, hull, and heat, Left Alt+V one-line summary, Left Alt+C 3D compass beacon, '
-        'Left Alt+G destination angle, Left Alt+R route and jump readiness, Left Alt+M ship computer messages, '
+        'Left Alt+G destination angle, Left Alt+R next star system jump readiness, Left Alt+M ship computer messages, '
         'Left Alt+O objectives and tutorial prompts, Left Alt+P planetary attitude and altitude, Left Alt+A horizon audio beacon, '
         'Left Alt+L manual docking alignment, Left Alt+T combat target and weapons, Left Alt+B 3D radar summary. '
         'Dashboard quick-read keys: F fuel, S shields, H hull and heat, P power distribution, G ship systems, '

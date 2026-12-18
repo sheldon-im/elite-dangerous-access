@@ -70,7 +70,7 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
 Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 
 1. `Left Alt + S`: Speed, throttle gauge, and proximity warning (`PROX`).
-2. `Left Alt + D`: Targeted destination distance and Supercruise ETA.
+2. `Left Alt + D`: Distance and Supercruise ETA to your target inside the current system (a station, body, or signal). For the next star system on your route, use `Left Alt + R`.
 3. `Left Alt + H`: Shields, hull, and heat.
 4. `Left Alt + V`: One-line flight summary.
 5. `Left Alt + C`: Toggle 3D compass / cargo-scoop audio beacon.

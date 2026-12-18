@@ -1220,7 +1220,10 @@ class ShipOperationFeedback:
                                     nxt=nxt.strip(), rem=rem, jumps=plural_en(rem, 'jump'),
                                 ))
                         else:
-                            parts.append(pick('최종 목적지 성계 도착', 'Arrived at final destination system'))
+                            parts.append(pick(
+                                '최종 목적지 성계 도착. 성계 안의 정거장으로 가려면 내비게이션 패널에서 목표로 지정하세요',
+                                'Arrived at final destination system. To fly to a station here, target it in the Navigation panel',
+                            ))
                         break
             messages.append(self.engine.make_message(', '.join(parts), FOCUS, 'ship:fsd_arrival_safety', scope='journal_event'))
         elif event == 'NavRoute':
@@ -1238,8 +1241,8 @@ class ShipOperationFeedback:
                     dest_s = dest.strip()
                     route_parts = [
                         t(
-                            '경로 설정 완료, 목적지 {dest}, {hops}회 점프',
-                            'Route plotted to {dest}, {jumps}',
+                            '경로 설정 완료, 목적지 성계 {dest}, {hops}회 점프',
+                            'Route plotted to star system {dest}, {jumps}',
                             dest=dest_s, hops=hops, jumps=plural_en(hops, 'jump'),
                         )
                     ]

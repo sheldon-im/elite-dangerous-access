@@ -62,7 +62,7 @@ def format_throttle_value(desired: float | None, *, supercruise: bool = False) -
     return _t('스로틀 {}%', 'Throttle {}%', pct)
 
 
-_DIST_UNIT_RE = re.compile(r'^([<>]?\s*[0-9]+(?:\.[0-9]+)?)\s*(kLs|Ls|Mm|Ly)$')
+_DIST_UNIT_RE = re.compile(r'^([<>]?\s*[0-9][0-9,]*(?:\.[0-9]+)?)\s*(kLs|Ls|Mm|Ly)$')
 _DIST_UNIT_SPECS: dict[str, tuple[str, str]] = {
     'Mm': ('메가미터', 'megameters'),
     'Ls': ('광초', 'light seconds'),
