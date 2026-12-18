@@ -37,6 +37,14 @@ from .native_data_readers import (
 )
 
 
+def startup_notice() -> str:
+    """First words a player hears once the mod is running."""
+    return pick(
+        'Elite Dangerous Access가 켜졌습니다. 도움말은 컨트롤 알트 F9를 누르세요.',
+        'Elite Dangerous Access is on. Press Control Alt F9 for help.',
+    )
+
+
 class SessionBootstrapMixin:
     def bootstrap(self):
         self.publish()
@@ -485,11 +493,7 @@ class SessionBootstrapMixin:
         self.publish(PRODUCT_ACTIVE)
         self.record('system', 'product_cycle_started', {'context': asdict(self.context), 'menus': self.state['menus'],
                     'official_receipt_contract': OFFICIAL_RECEIPT_CONTRACT})
-        self.notice(t(
-            '접근성 실행기를 시작했습니다. {menu_text}',
-            'Accessibility runner started. {menu_text}',
-            menu_text=self.state['menus']['text'],
-        ))
+        self.notice(startup_notice())
         return True
 
     def _native_status_enrichment(self) -> dict[str, object] | None:
