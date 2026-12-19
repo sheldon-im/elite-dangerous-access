@@ -428,3 +428,25 @@ _STEPPER_CLASSES = frozenset({
     'DoubleLabelNumericStepper',
 })
 
+
+
+# Spoken role for a focused control that has no readable text (never-silent fallback).
+# Matched against the short AS3 class name in order; first hit wins.
+_CONTROL_ROLE_RULES: tuple[tuple[tuple[str, ...], tuple[str, str]], ...] = (
+    (('Slider',), ('슬라이더', 'Slider')),
+    (('Stepper',), ('값 조절기', 'Stepper')),
+    (('ComboBox', 'DropDown', 'Dropdown'), ('콤보상자', 'Combo box')),
+    (('CheckBox', 'Checkbox', 'Toggle'), ('체크박스', 'Checkbox')),
+    (('Tab',), ('탭', 'Tab')),
+    (('Button', 'Btn'), ('버튼', 'Button')),
+    (('Item', 'Row', 'Renderer'), ('목록 항목', 'List item')),
+)
+
+
+def _control_role_label(control_class: str | None) -> str:
+    """Return a short bilingual role word for an unlabelled control ('Button', 'List item', ...)."""
+    short = _short_class_name(control_class)
+    for keys, (ko, en) in _CONTROL_ROLE_RULES:
+        if any(k in short for k in keys):
+            return _pick(ko, en)
+    return _pick('이름 없는 항목', 'Unlabelled control')

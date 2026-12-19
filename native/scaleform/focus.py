@@ -27,6 +27,7 @@ from native.scaleform.labels import (
     GUI_FOCUS_TO_ROOT,
     POPUP_LABELS,
     _control_fallback_label,
+    _control_role_label,
 )
 from native.scaleform.memory import (
     _display_node_with_name,
@@ -481,10 +482,14 @@ def _read_active_ui_focus_once(
         texts = tuple(merged)
 
     is_ti = bool(hit.get('is_text_input', False))
+    unlabelled = False
     if not is_ti and not texts and _control_fallback_label(
         hit.get('control_name'), root_class=cls, section_name=hit.get('section_name'),
     ) is None:
-        return None, False
+        # Never silent: speak the control's role instead of dropping the focus change,
+        # and mark it so the session log records a ui_focus_unlabelled event.
+        texts = (_control_role_label(hit.get('control_class')),)
+        unlabelled = True
 
     return UIFocusSnapshot(
         screen_kind=screen_kind,
@@ -509,6 +514,8 @@ def _read_active_ui_focus_once(
         input_value=hit.get('input_value'),
         is_editing=bool(hit.get('is_editing', False)),
         slot_id=hit.get('slot_id'),
+        unlabelled=unlabelled,
+        class_path=tuple(hit.get('class_path') or ()) if unlabelled else (),
     ), False
 
 

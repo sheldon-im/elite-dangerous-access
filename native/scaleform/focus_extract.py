@@ -568,5 +568,8 @@ def _extract_focused_node_hit(
             'input_value': input_value,
             'is_editing': is_editing,
             'slot_id': outfitting_slot_id,
+            'class_path': tuple(
+                c for c in (_short_class_name(a_cls) for _a, a_cls in ancestors) if c
+            ) + ((short_cls,) if short_cls else ()),
         }
     return None

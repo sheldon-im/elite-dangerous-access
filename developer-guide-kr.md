@@ -142,6 +142,7 @@ uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_
 - `attach_readonly` 방식이므로 게임을 켜 둔 상태로 Python 코드를 수정해도 게임이 종료되지 않습니다.
 - **중요:** GUI 창 안의 워커 재시작 버튼만 눌러서는 수정된 `.py` 파일이 다시 로드되지 않습니다. 게임은 그대로 두고 실행기 창만 `Alt+F4`로 닫은 뒤 `EliteDangerousAccess.bat`를 다시 실행하면 새 코드가 즉시 적용됩니다.
 - 라이브 포커스·발화·저널 로그는 `runtime/sessions/<session_id>/.../observations.jsonl`에서 확인할 수 있습니다.
+- 포커스된 컨트롤에 읽을 수 있는 텍스트가 없으면 모드는 역할(예: "버튼")을 읽고, `class_path`(루트부터 컨트롤까지)를 담은 `ui_focus_unlabelled` 이벤트를 로그에 기록합니다. 로그에서 이 이벤트를 검색하면 읽히지 않는 컨트롤을 찾을 수 있습니다.
 - 기본 전투 효과음 WAV를 로컬에서 교체해 테스트하려면 `ELITE_ACCESS_COMBAT_SFX_DIR` 환경 변수에 사용자 폴더 경로를 지정하면 됩니다.
 
 ### 로컬에서 포터블 ZIP 직접 빌드하기

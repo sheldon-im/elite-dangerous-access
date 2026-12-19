@@ -29,6 +29,10 @@ class UIFocusSnapshot:
     input_value: str | None = None
     is_editing: bool = False
     slot_id: int | None = None
+    # Never-silent fallback: True when the control had no readable text and `texts` holds only
+    # its spoken role. class_path (root -> control short class names) is kept for the log.
+    unlabelled: bool = False
+    class_path: tuple[str, ...] = ()
 
     @property
     def signature(self) -> tuple[Any, ...]:
@@ -76,6 +80,8 @@ class UIFocusSnapshot:
             'input_value': self.input_value,
             'is_editing': self.is_editing,
             'slot_id': self.slot_id,
+            'unlabelled': self.unlabelled,
+            'class_path': list(self.class_path),
         }
 
 

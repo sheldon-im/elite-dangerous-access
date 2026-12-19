@@ -68,6 +68,84 @@ def _is_text_input_control(
     return False
 
 
+# Pure layout pieces skipped when looking back for a field's label.
+_LABEL_SCAN_SKIP_CLASSES = frozenset({'Spacer', 'HRule', 'VRule', 'Rule', 'Image', 'Asset'})
+_LABEL_SCAN_TEXT_CLASSES = frozenset({'Label', 'TextArea'})
+
+
+def _preceding_sibling_label(
+    graph: DiscoveryPacket,
+    node: dict,
+    parent: dict,
+    cache: UISessionCache | None,
+) -> str | None:
+    """Name an unlabelled input from the nearest static text before it in the same container.
+
+    Walks earlier siblings in display order (nearest first), skipping spacers and pure layout,
+    and takes the first Label / TextArea (or bare text) with text. Stops at any other control,
+    so a field never borrows the label of the control before it.
+    """
+    def _kids(cur: dict) -> list[dict]:
+        if cur.get('kind') != 'container':
+            return []
+        try:
+            return list(graph.menu.children(cur)[:32])
+        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+            raise
+        except Exception:
+            return []
+
+    def _index_of(kids: list[dict]) -> int | None:
+        return next((i for i, s in enumerate(kids) if s['address'] == node['address']), None)
+
+    # The walk can jump via _mostRecentlyFocusedChild past an unnamed holder clip, so the last
+    # ancestor may be the field's grandparent: look one level down for the direct parent.
+    sibs = _kids(parent)
+    idx = _index_of(sibs)
+    if idx is None:
+        for holder in sibs:
+            h_kids = _kids(holder)
+            idx = _index_of(h_kids)
+            if idx is not None:
+                sibs = h_kids
+                break
+    if idx is None:
+        return None
+    for sib in reversed(sibs[:idx]):
+        if sib.get('own_visible') is False:
+            continue
+        if sib.get('kind') == 'text':
+            try:
+                tok = _clean_text_token(graph.menu.text(sib))
+            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                raise
+            except Exception:
+                tok = None
+            if tok:
+                return tok
+            continue
+        sib_obj = _safe_from_display(graph, sib)
+        if sib_obj is None:
+            continue  # plain display clip with no AS3 component: layout only
+        try:
+            sib_cls = _short_class_name(_cached_class_name(graph, sib_obj, cache))
+        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+            raise
+        except Exception:
+            return None
+        if sib_cls in _LABEL_SCAN_SKIP_CLASSES:
+            continue
+        if sib_cls in _LABEL_SCAN_TEXT_CLASSES:
+            if sib_cls == 'TextArea' and _read_field_fast(graph, sib_obj, '_editable', 'boolean', cache) is True:
+                return None  # an editable text area is another input
+            tok = _read_node_first_text(graph, sib, max_nodes=12)
+            if tok:
+                return tok
+            continue
+        return None  # any other control ends the search
+    return None
+
+
 def _extract_text_input_context(
     graph: DiscoveryPacket,
     node: dict,
@@ -338,6 +416,11 @@ def _extract_text_input_context(
                     pt = _read_node_first_text(graph, sib, max_nodes=12)
                     if pt:
                         prompt = pt
+
+    # Unnamed label just before the field in the same container (e.g. New Commander
+    # 'Ship Name' / 'Ship ID-Plate' Labels have no instance name, so the scan above misses them).
+    if not prompt and ancestors:
+        prompt = _preceding_sibling_label(graph, node, ancestors[-1][0], cache)
 
     if not prompt and placeholder:
         prompt = placeholder

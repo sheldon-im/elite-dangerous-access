@@ -142,6 +142,7 @@ uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_
 - Because `attach_readonly` never owns or terminates the game process, you can edit Python files while Elite Dangerous stays open.
 - **Important:** Restarting the worker inside the GUI window does **not** reload modified `.py` files. Close only the launcher window (`Alt+F4`) and run `EliteDangerousAccess.bat` again to pick up code changes while the game remains running.
 - Inspect live diagnostics and speech/focus timelines in `runtime/sessions/<session_id>/.../observations.jsonl`.
+- When a focused control has no readable text, the mod speaks its role (for example "Button") and logs a `ui_focus_unlabelled` event with its `class_path` (root to control). Search the log for that event to find silent-control gaps.
 - Override bundled combat SFX WAVs locally by pointing `ELITE_ACCESS_COMBAT_SFX_DIR` at a custom folder.
 
 ### Building the Self-Contained Portable ZIP Locally
