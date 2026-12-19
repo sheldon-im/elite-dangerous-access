@@ -243,6 +243,7 @@ class SessionBootstrapMixin:
         self.context = ProductContext.current(self.install['build_id'], self.state['session_id'],
                                               self.state['generation'], self.state['game'])
         self.acquisition_owner_token = uuid.uuid4().hex
+        self._build_support_announced = False
         if self.provider_factory is not None:
             self.provider = self.provider_factory()
         elif os.environ.get('ELITE_ACCESS_LEGACY_MENU_PROVIDER') == '1':

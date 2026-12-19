@@ -6,7 +6,10 @@ import threading
 import time
 from pathlib import Path
 
+from native.build_support import supported_features
+
 from .. import runtime_common as common
+from ..build_support_speech import build_support_notice, menu_block_notice
 from ..i18n import pick
 from ..official_data import JournalTailer
 from ..official_ingress import (
@@ -111,6 +114,28 @@ class PollLoopMixin:
         if isinstance(self.provider, UIProvider):
             self.provider.reset_ship_computer_state()
 
+    def _announce_access_limits(self, menu_reason) -> None:
+        """Speak build support once per cycle, then any menu-reading block once per reason."""
+        if self.engine is None:
+            return
+        build_id = self.install.get('build_id') if isinstance(self.install, dict) else None
+        # Only the memory-reading provider depends on build tables.
+        if isinstance(self.provider, UIProvider) and not getattr(self, '_build_support_announced', False):
+            self._build_support_announced = True
+            notice = build_support_notice(build_id)
+            if notice:
+                self.deliver([self.engine.make_message(notice, 90, 'system:build_support', scope='status')])
+        if menu_reason in ('ui_build_unsupported', 'ui_access_denied'):
+            if getattr(self, '_announced_ui_block_reason', None) != menu_reason:
+                self._announced_ui_block_reason = menu_reason
+                # The build notice already said menus are off; do not repeat it.
+                if menu_reason == 'ui_build_unsupported' and 'menus' not in supported_features(build_id):
+                    return
+                self.deliver([self.engine.make_message(
+                    menu_block_notice(menu_reason), 90, f'system:{menu_reason}', scope='status')])
+        elif isinstance(menu_reason, str) and (menu_reason.startswith('ui_focus:') or menu_reason == 'no_active_ui'):
+            self._announced_ui_block_reason = None
+
     def poll(self, *, throttle_official: bool = False, _owner_verified: bool = False):
         self._owner_thread_id = threading.get_ident()
         if self.stop.is_set() or not self.state['product_running']:
@@ -177,22 +202,7 @@ class PollLoopMixin:
         self.poll_acquisition()
         self.state['menus'] = self.provider.status()
         menu_reason = self.state['menus'].get('reason') if isinstance(self.state['menus'], dict) else None
-        if menu_reason in ('ui_build_unsupported', 'ui_access_denied'):
-            if getattr(self, '_announced_ui_block_reason', None) != menu_reason and self.engine is not None:
-                self._announced_ui_block_reason = menu_reason
-                if menu_reason == 'ui_build_unsupported':
-                    warn_text = pick(
-                        '현재 게임 빌드의 메뉴 메모리 읽기를 아직 지원하지 않습니다. 공식 저널과 상태 안내만 계속 동작합니다.',
-                        'This game build is not yet supported for direct menu reading. Official Journal and status announcements will continue.',
-                    )
-                else:
-                    warn_text = pick(
-                        '게임 프로세스 읽기 권한이 부족해 메뉴를 읽을 수 없습니다. 게임을 관리자 권한으로 실행 중이라면 접근성 런처도 같은 권한으로 실행하세요.',
-                        'Cannot read in-game menus due to process access denied. If Elite Dangerous is running as administrator, launch the accessibility runner at the same privilege level.',
-                    )
-                self.deliver([self.engine.make_message(warn_text, 90, f'system:{menu_reason}', scope='status')])
-        elif isinstance(menu_reason, str) and (menu_reason.startswith('ui_focus:') or menu_reason == 'no_active_ui'):
-            self._announced_ui_block_reason = None
+        self._announce_access_limits(menu_reason)
         now_mono = time.monotonic()
         for source, reader in self.readers:
             if self.stop.is_set():

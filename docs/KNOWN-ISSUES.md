@@ -33,6 +33,7 @@ This page lists what is not supported yet, what happens right after an Elite Dan
 1. **Right After a Frontier Game Update (Patch Day):**
    - Whenever Frontier releases a new Elite Dangerous update, menu reading and 3D audio cues automatically pause until the mod is updated for the new game version—this ensures you never hear incorrect labels or directions.
    - Basic ship status, fuel, docking, and mission event announcements continue working right away even before a patch update is released.
+   - When the game starts on a build the mod does not fully support yet, the mod says once which memory-reading features are off and which still work, for example: "This game build is not fully supported yet. Not available: menus and radar. Still working: docking pad guidance, collision warnings, and Journal and status announcements."
 2. **Avoid `Alt + Tab` While Assigning a Key in Game Options:**
    - If you switch windows (`Alt + Tab`) while Elite Dangerous's key-binding prompt is waiting for a key, the game may temporarily bind `Alt`. Always press `Escape` to cancel or double-check the binding before choosing **Apply**.
 3. **Occasional Unformatted Game Text:**
