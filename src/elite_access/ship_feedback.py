@@ -13,6 +13,7 @@ from typing import Any, Mapping
 from .accessibility import AccessibilityEngine, FOCUS, INFO, WARNING
 from .dashboard import SCOOPABLE_STAR_CLASSES, find_module_issues, format_module_label
 from .i18n import format_credits, format_tons, pick, plural_en, t
+from .post_jump_avoidance_helpers import format_post_jump_arrival_lead
 from .protocol import Observation, SpeechMessage
 from .state_catalog import state_entry_value
 
@@ -203,6 +204,7 @@ class ShipOperationFeedback:
         self._last_touchdown_ts: str | None = None
         self._last_liftoff_ts: str | None = None
         self.post_jump_avoidance_enabled: bool = False
+        self.seamless_post_jump_beacon: bool = False
 
     @property
     def last_approached_settlement(self) -> str | None:
@@ -1191,12 +1193,7 @@ class ShipOperationFeedback:
             self._clear_settlement_arm()
             if verbosity == 'quiet':
                 return messages
-            arrival_lead = (
-                pick('항성 앞 도착, 안전 구역으로 자동 이동 중', 'Arrived at star, auto-avoiding to safe clearance')
-                if self.post_jump_avoidance_enabled
-                else pick('항성 앞 도착, X 키로 감속하세요', 'Arrived at star, press X to zero throttle')
-            )
-            parts = [arrival_lead]
+            parts = [format_post_jump_arrival_lead(self.post_jump_avoidance_enabled, self.seamless_post_jump_beacon)]
             fuel = data.get('FuelLevel')
             if isinstance(fuel, (int, float)):
                 if self._fuel_capacity and self._fuel_capacity > 0:

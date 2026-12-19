@@ -327,6 +327,9 @@ class SessionBootstrapMixin:
         self._last_generic_hud_message = None
         self._prev_fsd_jump_flag = False
         self._hyperspace_jump_in_progress = False
+        self._hyperspace_tunnel_observed = False
+        self._hyperspace_tunnel_ts_ns = 0
+        self._pja_native_trigger_ts_ns = 0
         self._pending_fsd_jump_arrival = None
         self._current_ship_name = None
         self._docking_computer_active = False
@@ -394,6 +397,9 @@ class SessionBootstrapMixin:
         self.controller.verbosity = self._initial_verbosity
         if getattr(self.controller, '_ship_feedback', None) is not None:
             self.controller._ship_feedback.post_jump_avoidance_enabled = self._post_jump_avoidance_enabled
+            self.controller._ship_feedback.seamless_post_jump_beacon = bool(
+                getattr(self, '_seamless_post_jump_beacon', True)
+            )
         if self.bindings is None and self.install is not None and self.install.get('install_root'):
             try:
                 self.bindings = read_bindings(install_root=Path(self.install['install_root']))

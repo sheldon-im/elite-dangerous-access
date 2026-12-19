@@ -4,13 +4,17 @@ from __future__ import annotations
 import time
 
 from ..i18n import pick
+from ..post_jump_avoidance_helpers import is_native_post_jump_supercruise_ready
 from ..state_catalog import state_entry_is_valid, state_entry_primary_invalidated
 from ..ui import UIProvider
 from ..windows import foreground_pid
+from .native_data_readers import is_transient_zero_status_dict
 
 
 class DashboardSyncMixin:
     """Mixin synchronizing official Status/Journal state into dashboard and flight assists."""
+
+    _PENDING_FSD_ARRIVAL_TTL_S: float = 8.0
 
     def _is_game_foreground(self) -> bool:
         """Return True when the retained game process currently holds foreground focus."""
@@ -113,6 +117,7 @@ class DashboardSyncMixin:
         )
         if (rev is not None and not fsd_charging_active
                 and not post_jump_active and not self._prev_fsd_jump_flag
+                and not getattr(self, '_hyperspace_jump_in_progress', False)
                 and self._pending_fsd_jump_arrival is None
                 and not beacon_err_pending and not horizon_err_pending
                 and not docking_err_pending and not proximity_err_pending
@@ -258,6 +263,7 @@ class DashboardSyncMixin:
             self._escape_align_active = False
             self._escape_align_is_jump = False
             self._escape_probe_active = False
+            self._pending_fsd_jump_arrival = None
             self._last_beacon_mode_decision = None
             self._last_crosshair_locked = False
             if callable(getattr(self, '_reset_turn_countdown', None)):
@@ -463,6 +469,8 @@ class DashboardSyncMixin:
             and not docked_now
             and not interdicted_now
             and (fsd_charging_now or fsd_charging_gap_hold)
+            and self._pending_fsd_jump_arrival is None
+            and not (getattr(self, '_hyperspace_jump_in_progress', False) and getattr(self, '_hyperspace_tunnel_observed', False))
             and not fsd_jump_now
             and gui_focus in (None, 0)
             and not dash_open
@@ -500,34 +508,92 @@ class DashboardSyncMixin:
             and charge_elapsed >= 3.5
         )
 
-        pending_arrival = self._pending_fsd_jump_arrival
-        self._pending_fsd_jump_arrival = None
-        if self.post_jump_avoidance is not None:
-            self.post_jump_avoidance.update_context(
-                docked=docked_now,
-                supercruise=supercruise_tri,
-                fsd_jump=fsd_jump_tri,
-                scooping_fuel=scooping_now,
-                overheating=overheating_now,
-                interdicted=interdicted_now,
-                gui_focus=gui_focus,
-                dashboard_open=dash_open,
-                foreground=(is_fg and in_game),
-                escape_vector_active=want_escape_align,
+        last_arr_mono = float(getattr(self, '_last_fsd_jump_arrival_mono', -1e9))
+        jump_in_prog = bool(getattr(self, '_hyperspace_jump_in_progress', False))
+        ship_dead = bool(getattr(self, '_ship_destroyed', False))
+        if stream_ended or docked_now or ship_dead:
+            self._hyperspace_jump_in_progress = self._hyperspace_tunnel_observed = jump_in_prog = False
+            self._hyperspace_tunnel_ts_ns = self._pja_native_trigger_ts_ns = 0
+        elif not jump_in_prog:
+            self._hyperspace_tunnel_observed, self._hyperspace_tunnel_ts_ns = False, 0
+        if not post_jump_active and self._pending_fsd_jump_arrival is None and not jump_in_prog:
+            self._pja_native_trigger_ts_ns = 0
+        pending_expired = (
+            stream_ended or docked_now or ship_dead
+            or (last_arr_mono > 0.0 and (now_m - last_arr_mono) > self._PENDING_FSD_ARRIVAL_TTL_S)
+        )
+        if pending_expired and self._pending_fsd_jump_arrival is not None:
+            self._pending_fsd_jump_arrival = None
+        native_raw, native_ts_ns = None, 0
+        if self._pending_fsd_jump_arrival is not None or jump_in_prog or post_jump_active:
+            fn = getattr(getattr(self, 'provider', None), 'latest_native_status_dict', None)
+            if callable(fn):
+                try:
+                    raw_pair = fn(max_age_s=1.0)
+                    if (isinstance(raw_pair, tuple) and len(raw_pair) >= 2 and isinstance(raw_pair[0], dict)
+                            and type(raw_pair[1]) is int and type(raw_pair[0].get('Flags')) is int
+                            and raw_pair[0]['Flags'] >= 0):
+                        native_raw, native_ts_ns = raw_pair[0], raw_pair[1]
+                except Exception:
+                    pass
+        native_flags = native_raw['Flags'] if native_raw is not None else 0
+        if jump_in_prog:
+            eng_zero = (not in_game and supercruise_tri is False and fsd_jump_tri is False
+                        and getattr(self.engine, '_flags', None) == 0)
+            native_in_tunnel = (native_raw is not None and (native_flags == 0 or bool(native_flags & (1 << 30))))
+            if fsd_jump_now or eng_zero or native_in_tunnel:
+                self._hyperspace_tunnel_observed = True
+                if native_in_tunnel and native_ts_ns > 0:
+                    self._hyperspace_tunnel_ts_ns = max(int(getattr(self, '_hyperspace_tunnel_ts_ns', 0) or 0), native_ts_ns)
+        tunnel_seen = bool(getattr(self, '_hyperspace_tunnel_observed', False))
+        tunnel_ts = int(getattr(self, '_hyperspace_tunnel_ts_ns', 0) or 0)
+        trig_ts = int(getattr(self, '_pja_native_trigger_ts_ns', 0) or 0)
+        native_sc_ready = bool(
+            not in_game and not stream_ended and not frontend_blocked and not ship_dead
+            and not getattr(self, '_awaiting_cockpit_location', False)
+            and is_native_post_jump_supercruise_ready(
+                native_raw=native_raw,
+                native_ts_ns=native_ts_ns,
+                is_transient_zero=(native_raw is not None and is_transient_zero_status_dict(native_raw)),
+                pending_arrival=(self._pending_fsd_jump_arrival is not None),
+                last_arr_mono=last_arr_mono,
+                jump_in_prog=jump_in_prog,
+                tunnel_seen=tunnel_seen,
+                tunnel_ts=tunnel_ts,
+                post_jump_active=post_jump_active,
+                trig_ts=trig_ts,
             )
-            if in_game and pending_arrival is not None:
-                self._hyperspace_jump_in_progress = False
+        )
+        if self.post_jump_avoidance is not None:
+            pja_in_game = in_game or native_sc_ready
+            n_gui = native_raw.get('GuiFocus') if native_sc_ready else None
+            pja_sc_tri = True if native_sc_ready else supercruise_tri
+            pja_fj_tri = False if native_sc_ready else fsd_jump_tri
+            self.post_jump_avoidance.update_context(
+                docked=False if native_sc_ready else docked_now, supercruise=pja_sc_tri, fsd_jump=pja_fj_tri,
+                scooping_fuel=bool(native_flags & (1 << 11)) if native_sc_ready else scooping_now,
+                overheating=bool(native_flags & (1 << 20)) if native_sc_ready else overheating_now,
+                interdicted=bool(native_flags & (1 << 23)) if native_sc_ready else interdicted_now,
+                gui_focus=n_gui if type(n_gui) is int else gui_focus,
+                dashboard_open=dash_open, foreground=(is_fg and pja_in_game), escape_vector_active=want_escape_align,
+            )
+            fire_arr = None
+            if pja_in_game and self._pending_fsd_jump_arrival is not None:
+                fire_arr, self._pending_fsd_jump_arrival = self._pending_fsd_jump_arrival, None
+            elif (pja_in_game and jump_in_prog and (tunnel_seen or self._prev_fsd_jump_flag)
+                  and pja_fj_tri is not True and pja_sc_tri is True):
+                fire_arr = (None, None)
+            if fire_arr is not None:
+                self._hyperspace_jump_in_progress = self._hyperspace_tunnel_observed = False
+                self._hyperspace_tunnel_ts_ns = 0
+                self._pja_native_trigger_ts_ns = max(trig_ts, native_ts_ns) if native_sc_ready else 0
                 if self.post_jump_avoidance.on_hyperspace_arrival(
-                    star_class=pending_arrival[0],
-                    ship_name=pending_arrival[1] or self._current_ship_name,
+                    star_class=fire_arr[0], ship_name=fire_arr[1] or self._current_ship_name,
                 ):
                     self.record('system', 'post_jump_avoidance_started', self.post_jump_avoidance.status())
-            elif (in_game and self._hyperspace_jump_in_progress
-                  and not fsd_jump_now and self._prev_fsd_jump_flag and supercruise_now):
-                self._hyperspace_jump_in_progress = False
-                if self.post_jump_avoidance.on_hyperspace_arrival(ship_name=self._current_ship_name):
-                    self.record('system', 'post_jump_avoidance_started', self.post_jump_avoidance.status())
             self.state['post_jump_avoidance'] = self.post_jump_avoidance.status()
+        elif in_game and self._pending_fsd_jump_arrival is not None:
+            self._pending_fsd_jump_arrival = None
         self._prev_fsd_jump_flag = fsd_jump_now
 
         if not cargo_scoop_now:

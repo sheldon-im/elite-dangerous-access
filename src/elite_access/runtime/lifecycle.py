@@ -391,6 +391,7 @@ class LifecycleMixin:
                     self.post_jump_avoidance.set_seamless_dethrottle_only(self._seamless_post_jump_beacon)
                 if getattr(self.controller, '_ship_feedback', None) is not None:
                     self.controller._ship_feedback.post_jump_avoidance_enabled = self._post_jump_avoidance_enabled
+                    self.controller._ship_feedback.seamless_post_jump_beacon = self._seamless_post_jump_beacon
                 self._eddn_enabled = bool(value.eddn_enabled)
                 eddn = getattr(self, 'eddn_contributor', None)
                 if eddn is not None:
@@ -416,11 +417,6 @@ class LifecycleMixin:
                     self.post_jump_avoidance.set_enabled(self._post_jump_avoidance_enabled)
                 if getattr(self.controller, '_ship_feedback', None) is not None:
                     self.controller._ship_feedback.post_jump_avoidance_enabled = self._post_jump_avoidance_enabled
-                self._eddn_enabled = bool(value.eddn_enabled)
-                eddn = getattr(self, 'eddn_contributor', None)
-                if eddn is not None:
-                    eddn.set_enabled(self._eddn_enabled)
-                    self.state['eddn'] = eddn.status()
                 changed = True
             elif kind == 'proximity_audio':
                 self._proximity_audio_enabled = bool(value)

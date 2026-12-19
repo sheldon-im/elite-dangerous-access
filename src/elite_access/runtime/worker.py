@@ -235,6 +235,9 @@ class ProductWorker(
         self._last_generic_hud_message: str | None = None
         self._prev_fsd_jump_flag = False
         self._hyperspace_jump_in_progress = False
+        self._hyperspace_tunnel_observed = False
+        self._hyperspace_tunnel_ts_ns = 0
+        self._pja_native_trigger_ts_ns = 0
         self._pending_fsd_jump_arrival: tuple[str | None, str | None] | None = None
         self._current_ship_name: str | None = None
         self._docking_computer_active = False
