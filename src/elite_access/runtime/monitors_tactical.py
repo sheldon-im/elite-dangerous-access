@@ -242,12 +242,15 @@ class TacticalMonitorsMixin:
             else None
         )
         collider_snd = getattr(self, 'collider_soundscape', None)
+        beacon_guiding_star = bool(self.spatial_beacon is not None and self.spatial_beacon.enabled)
         soundscape_star_active = bool(
             allow_audio
+            and beacon_guiding_star
             and collider_snd is not None
             and collider_snd.enabled
             and not collider_snd.status().get('backend_error')
             and enh_sol is not None
+            and enh_sol.detour_active
             and bool(enh_sol.colliders)
         )
         star_adv = getattr(self, 'star_avoidance', None)

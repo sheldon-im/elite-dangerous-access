@@ -101,6 +101,8 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
 3. **Check FSD Readiness & Jump:** Press `Left Alt + R` to verify landing gear, cargo scoop, and hardpoints are stowed and mass-lock is clear. Press `Ctrl+J` to charge the Frame Shift Drive.
    - If the target system is behind you or off-center, follow the 3D alignment beacon and FSD alignment cues until you are centered on the destination.
 4. **Post-Jump Star Safety:** Right after arriving at the destination star, the mod automatically cuts throttle to **0% (`X`)** and turns on the 3D directional beacon so you can safely steer away from the star toward your next target (touching any flight key gives immediate manual control).
+   - **Audio Polarity:** Follow the steady **low 3D guide tone** (when `Left Alt + C` is on) or the crisp **directional double-tick** (when `Left Alt + C` is off) toward safety.
+   - The **star rumble/crackle soundscape** marks where the star or obstacle itself sits—always steer **away** from it until you hear **"Path clear"**, and keep the star behind/clear before throttling up or charging FSD.
 5. **Select Station & Fly Supercruise:**
    - Open `1` External Panel -> Navigation, pick your destination station (for example, `Archias Port`), and choose **Lock Destination** (or **Lock and Supercruise Assist** if equipped).
    - Turn on `Left Alt + C` (3D compass beacon). A steady low 3D tone pans toward the destination and fades out with a rising two-tone chime when you are lined up dead ahead.

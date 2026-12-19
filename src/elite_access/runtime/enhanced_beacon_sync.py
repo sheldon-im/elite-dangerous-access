@@ -1,6 +1,7 @@
 """Thread-safe Enhanced 3D Beacon routing, collider soundscape, and turn countdown mixin."""
 from __future__ import annotations
 
+import math
 import threading
 import time
 from typing import Any
@@ -220,6 +221,54 @@ class EnhancedBeaconSyncMixin:
             prov.set_compass_streaming(True, callback=self._on_compass_sample)
         self._last_dashboard_sync_key = None
         self._sync_dashboard_context()
+        if getattr(self, 'enhanced_router', None) is not None:
+            sync_rad = getattr(self, '_sync_latest_radar_from_provider', None)
+            if callable(sync_rad):
+                sync_rad(max_age_s=2.5)
+            eval_fn = getattr(self, '_evaluate_enhanced_beacon', None)
+            if callable(eval_fn):
+                eval_fn(enqueue_speech=False)
+        return True
+
+    def _should_preserve_escape_vector(
+        self,
+        *,
+        interdicted_now: bool,
+        escape_active: bool,
+        combat_mode_now: bool = False,
+        supercruise_now: bool = False,
+        solution: Any | None = None,
+        overheating_now: bool = False,
+        scooping_now: bool = False,
+        heat_pct: float | None = None,
+        obscured_now: bool = False,
+    ) -> bool:
+        """Return True when raw Escape Vector / combat target must bypass star detour."""
+        if interdicted_now or combat_mode_now:
+            return True
+        if not escape_active:
+            return False
+        is_jump_align = bool(getattr(self, '_escape_align_is_jump', False))
+        hot_hazard = bool(
+            overheating_now
+            or scooping_now
+            or obscured_now
+            or (
+                not isinstance(heat_pct, bool)
+                and isinstance(heat_pct, (int, float))
+                and math.isfinite(heat_pct)
+                and float(heat_pct) >= 68.0
+            )
+        )
+        if (
+            is_jump_align
+            and supercruise_now
+            and solution is not None
+            and bool(getattr(solution, 'detour_active', False))
+            and getattr(solution, 'detour_kind', None) == 'hazard_star'
+            and hot_hazard
+        ):
+            return False
         return True
 
     def _snapshot_enhanced_context(self, *, from_callback: bool = False) -> dict[str, Any]:
@@ -411,6 +460,7 @@ class EnhancedBeaconSyncMixin:
             if col_snap is None and ship_snap is not None:
                 col_snap = getattr(ship_snap, 'collision', None)
             spd_txt = getattr(self, '_latest_hud_speed_text', None)
+            fresh_heat = self._fresh_heat_pct()
             solution = router.evaluate(
                 raw_cmp,
                 radar_snap=rad_snap,
@@ -426,7 +476,7 @@ class EnhancedBeaconSyncMixin:
                 impact=impact_now,
                 overheating=overheating_now,
                 scooping=scooping_now,
-                heat_pct=self._fresh_heat_pct(),
+                heat_pct=fresh_heat,
                 obscured_armed=obscured_now,
             )
             self._latest_enhanced_solution = solution
@@ -445,10 +495,24 @@ class EnhancedBeaconSyncMixin:
                 or (dec is not None and getattr(dec, 'suppress_nav_whispers', False))
             )
             escape_active = bool(getattr(self, '_escape_align_active', False))
-            preserve_escape_vec = bool(interdicted_now or escape_active or combat_mode_now)
+            preserve_escape_vec = self._should_preserve_escape_vector(
+                interdicted_now=interdicted_now,
+                escape_active=escape_active,
+                combat_mode_now=combat_mode_now,
+                supercruise_now=supercruise_now,
+                solution=solution,
+                overheating_now=overheating_now,
+                scooping_now=scooping_now,
+                heat_pct=fresh_heat,
+                obscured_now=obscured_now,
+            )
             play_clear_chime = bool(solution.path_just_cleared and not preserve_escape_vec)
+            sb = getattr(self, 'spatial_beacon', None)
+            beacon_live = bool(sb is not None and sb.enabled)
 
-            # 1. Update 3D collider soundscape (muted during normal-space docking computer)
+            # 1. Update 3D collider soundscape (muted during normal-space docking computer;
+            #    omit hazard_star loop while the safe-direction guide beacon is off so players
+            #    never hear an orphaned star-location rumble without a guide tone).
             cockpit_clear = (
                 in_game_now
                 and not docked_now
@@ -457,7 +521,12 @@ class EnhancedBeaconSyncMixin:
                 and is_fg_now
             )
             soundscape_allowed = cockpit_clear and not (docking_comp_now and not supercruise_now)
-            if getattr(self, '_proximity_audio_enabled', True) and soundscape_allowed and (solution.colliders or play_clear_chime):
+            soundscape_colliders = (
+                solution.colliders
+                if beacon_live
+                else tuple(c for c in solution.colliders if c.kind != 'hazard_star')
+            )
+            if getattr(self, '_proximity_audio_enabled', True) and soundscape_allowed and (soundscape_colliders or play_clear_chime):
                 snd = self._ensure_collider_soundscape_locked()
                 if snd is not None:
                     snd.update_context(
@@ -466,7 +535,7 @@ class EnhancedBeaconSyncMixin:
                         dashboard_open=dash_open_now,
                         foreground=is_fg_now,
                     )
-                    snd.update_colliders(solution.colliders)
+                    snd.update_colliders(soundscape_colliders)
                     if play_clear_chime:
                         snd.play_path_clear_chime()
                     if not is_bg and isinstance(getattr(self, 'state', None), dict):
@@ -490,7 +559,6 @@ class EnhancedBeaconSyncMixin:
                 if preserve_escape_vec
                 else (solution.guided_snapshot if solution.guided_snapshot is not None else raw_cmp)
             )
-            sb = getattr(self, 'spatial_beacon', None)
             if sb is not None:
                 sb.set_duck_scale(1.0 if preserve_escape_vec else solution.beacon_duck_scale)
                 if not (combat_mode_now and compass_snap is None):
@@ -506,18 +574,18 @@ class EnhancedBeaconSyncMixin:
                 eff_src = getattr(effective_cmp, 'source', None) if effective_cmp is not None else None
                 if combat_mode_now or (not allow_align and not escape_active) or eff_src in ('radar_target', 'radar_contact'):
                     ca.update_compass(None)
-                elif escape_active:
+                elif escape_active and preserve_escape_vec:
                     ca.update_context(suspended=(post_jump_active or interdicted_now or sca_now))
                     ca.update_compass(raw_cmp)
-                elif solution.detour_active:
+                elif solution.detour_active or (escape_active and not preserve_escape_vec):
                     ca.update_context(suspended=True)
+                    ca.update_compass(None)
                 else:
                     star_blocks = bool(getattr(self, '_star_blocks_forward_path', False)) and supercruise_now
                     ca.update_context(suspended=(post_jump_active or interdicted_now or star_blocks or sca_now))
                     ca.update_compass(effective_cmp)
 
             # 4. Real-time turning countdown + detour/path-clear transitions (delivered on main thread)
-            beacon_live = bool(sb is not None and sb.enabled)
             cd_path_clear = False if preserve_escape_vec else solution.path_just_cleared
             if (
                 enqueue_speech

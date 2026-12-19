@@ -13,6 +13,34 @@ from ..ui import UIProvider
 class DashboardTacticalSyncMixin:
     """Mixin synchronizing escape-align, orbital/horizon, boost-guard, docking, collision, and radar monitors."""
 
+    def _preserve_escape_vector_for_align(
+        self,
+        *,
+        interdicted_now: bool,
+        escape_active: bool,
+        combat_mode_now: bool,
+        supercruise_now: bool,
+        solution,
+        overheating_now: bool,
+        scooping_now: bool,
+    ) -> bool:
+        preserve_fn = getattr(self, '_should_preserve_escape_vector', None)
+        if not callable(preserve_fn):
+            return bool(interdicted_now or escape_active)
+        star_adv = getattr(self, 'star_avoidance', None)
+        heat_fn = getattr(self, '_fresh_heat_pct', None)
+        return bool(preserve_fn(
+            interdicted_now=interdicted_now,
+            escape_active=escape_active,
+            combat_mode_now=combat_mode_now,
+            supercruise_now=supercruise_now,
+            solution=solution,
+            overheating_now=overheating_now,
+            scooping_now=scooping_now,
+            heat_pct=(heat_fn() if callable(heat_fn) else None),
+            obscured_now=bool(star_adv is not None and star_adv.is_obscured_armed()),
+        ))
+
     def _sync_dashboard_assists_and_monitors(
         self,
         *,
@@ -66,27 +94,44 @@ class DashboardTacticalSyncMixin:
                     )
                 else:
                     self.compass_align.set_bindings(self.bindings)
+                enh_sol_entry = getattr(self, '_latest_enhanced_solution', None)
+                last_dec_entry = getattr(self, '_last_beacon_mode_decision', None)
+                preserve_esc_entry = self._preserve_escape_vector_for_align(
+                    interdicted_now=interdicted_now,
+                    escape_active=True,
+                    combat_mode_now=bool(last_dec_entry is not None and getattr(last_dec_entry, 'is_combat', False)),
+                    supercruise_now=supercruise_now,
+                    solution=enh_sol_entry,
+                    overheating_now=overheating_now,
+                    scooping_now=scooping_now,
+                )
+                detour_entry = bool(enh_sol_entry is not None and getattr(enh_sol_entry, 'detour_active', False)) and not preserve_esc_entry
+                star_entry = bool(getattr(self, '_star_blocks_forward_path', False)) and supercruise_now and not preserve_esc_entry
                 self.compass_align.update_context(
                     docked=docked_now,
                     gui_focus=gui_focus,
                     dashboard_open=dash_open,
                     foreground=beacons_fg,
-                    suspended=(post_jump_active or interdicted_now or _is_true('flight.supercruise_assist')),
+                    suspended=(post_jump_active or interdicted_now or star_entry or detour_entry or _is_true('flight.supercruise_assist')),
                     orbital_active=(self._orbital_monitor_active and self._orbital_hud_live),
                     orbital_pitch_deg=self._last_orbital_pitch_deg,
                     supercruise=supercruise_now,
                     orbital_hold_level=self._orbital_hold_level,
                 )
+                entry_held_for_star = bool(not preserve_esc_entry and (detour_entry or star_entry))
+                if entry_held_for_star:
+                    self.compass_align.update_compass(None)
                 self.compass_align.set_escape_vector_mode(True)
                 self.provider.set_compass_streaming(True, callback=self._on_compass_sample)
-                align_msg = (
-                    pick('도약 목표 자동 정렬 중', 'Auto-aligning to jump target')
-                    if self._escape_align_is_jump
-                    else pick('탈출 벡터 자동 정렬 중', 'Auto-aligning to escape vector')
-                )
-                self.deliver([self.engine.make_message(
-                    align_msg, 60, 'flight:escape_vector_align', scope='status',
-                )])
+                if not entry_held_for_star:
+                    align_msg = (
+                        pick('도약 목표 자동 정렬 중', 'Auto-aligning to jump target')
+                        if self._escape_align_is_jump
+                        else pick('탈출 벡터 자동 정렬 중', 'Auto-aligning to escape vector')
+                    )
+                    self.deliver([self.engine.make_message(
+                        align_msg, 60, 'flight:escape_vector_align', scope='status',
+                    )])
             else:
                 self._escape_align_is_jump = False
                 if self.compass_align is not None:
@@ -506,9 +551,19 @@ class DashboardTacticalSyncMixin:
                 )
                 self.state['combat_audio'] = self.combat_audio.status()
             if self.compass_align is not None:
-                detour_active_now = bool(enh_sol_cur is not None and getattr(enh_sol_cur, 'detour_active', False)) and not self._escape_align_active
-                star_blocks = bool(getattr(self, '_star_blocks_forward_path', False)) and supercruise_now and not self._escape_align_active
-                combat_blocks_align = bool(last_mode_dec is not None and getattr(last_mode_dec, 'is_combat', False)) and not self._escape_align_active
+                combat_now_align = bool(last_mode_dec is not None and getattr(last_mode_dec, 'is_combat', False))
+                preserve_esc_align = self._preserve_escape_vector_for_align(
+                    interdicted_now=interdicted_now,
+                    escape_active=bool(self._escape_align_active),
+                    combat_mode_now=combat_now_align,
+                    supercruise_now=supercruise_now,
+                    solution=enh_sol_cur,
+                    overheating_now=overheating_now,
+                    scooping_now=scooping_now,
+                )
+                detour_active_now = bool(enh_sol_cur is not None and getattr(enh_sol_cur, 'detour_active', False)) and not preserve_esc_align
+                star_blocks = bool(getattr(self, '_star_blocks_forward_path', False)) and supercruise_now and not preserve_esc_align
+                combat_blocks_align = combat_now_align and not self._escape_align_active
                 sca_blocks_align = _is_true('flight.supercruise_assist')
                 self.compass_align.update_context(
                     docked=docked_now,
@@ -521,6 +576,8 @@ class DashboardTacticalSyncMixin:
                     supercruise=supercruise_now,
                     orbital_hold_level=self._orbital_hold_level,
                 )
+                if self._escape_align_active and not preserve_esc_align and (detour_active_now or star_blocks):
+                    self.compass_align.update_compass(None)
                 self.state['compass_align'] = self.compass_align.status()
         if rev is not None:
             compass_streaming_after = bool(

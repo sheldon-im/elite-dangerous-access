@@ -132,7 +132,7 @@ class EnhancedBeaconRouter:
                     continue
 
             clearance = max(0.0, dist - rad * (1.8 if kind == 'hazard_star' else 1.15))
-            prox_horizon = (2.8 if kind == 'hazard_star' else 1.65) * min(1.85, eff_lookahead)
+            prox_horizon = (4.2 if kind == 'hazard_star' else 1.65) * min(1.85, eff_lookahead)
             proximity_score = max(0.0, min(1.0, 1.0 - (clearance / prox_horizon)))
             angular_score = max(0.0, min(1.0, (ang_ratio * min(1.85, eff_lookahead) - 0.06) / 0.26))
             front_weight = max(0.0, min(1.0, (pos_unit[1] + 0.35) / 1.15))
@@ -148,7 +148,10 @@ class EnhancedBeaconRouter:
                     occludes_dest = dest_ang <= inflated_deg
 
             threat = max(proximity_score * front_weight, angular_score * front_weight)
-            if is_hazard or (kind == 'hazard_star' and ang_ratio >= 0.10):
+            if is_hazard or (
+                kind == 'hazard_star'
+                and (ang_ratio >= 0.065 or (is_arrival_star and ang_ratio >= 0.055))
+            ):
                 threat = max(threat, min(1.0, (0.45 + 0.55 * max(proximity_score, angular_score)) * max(0.25, front_weight)))
             if hot_now and sp is primary:
                 threat = max(threat, 0.78 if pos_unit[1] > -0.5 else 0.38)
@@ -165,7 +168,7 @@ class EnhancedBeaconRouter:
             if threat < 0.18:
                 continue
 
-            gain = max(0.45, min(1.0, 0.48 + 0.52 * (threat ** 0.65)))
+            gain = max(0.24, min(0.78, 0.28 + 0.44 * (threat ** 0.75)))
             pitch_bend = max(0.92, min(1.14, 0.96 + 0.14 * threat))
             out.append(ColliderPoint(
                 collider_id=f'sc:{kind}:{idx}',
@@ -390,11 +393,16 @@ class EnhancedBeaconRouter:
         if max_threat <= 0.05:
             duck_scale = 1.0
         else:
-            duck_scale = max(MIN_BEACON_DUCK_SCALE, min(1.0, 1.0 - 0.62 * (max_threat ** 0.72)))
+            duck_scale = max(MIN_BEACON_DUCK_SCALE, min(1.0, 1.0 - 0.42 * (max_threat ** 0.72)))
 
         primary_pos = colliders[0].position_unit if colliders else None
 
         base_goal = dest_vec if dest_vec is not None else (0.0, 1.0, 0.0)
+        hot_now = bool(overheating or scooping or (_is_finite_number(heat_pct) and float(heat_pct) >= 65.0))
+        has_left_col = any(c.position_unit[0] < -0.18 for c in colliders)
+        has_right_col = any(c.position_unit[0] > 0.18 for c in colliders)
+        straddling_pair = (len(colliders) >= 2 and has_left_col and has_right_col)
+        thermal_escape_active = False
         repulse_x = 0.0
         repulse_y = 0.0
         repulse_z = 0.0
@@ -406,32 +414,55 @@ class EnhancedBeaconRouter:
             obs = c.position_unit
             excl_mult = 2.0 if c.kind == 'hazard_star' else (1.25 if c.kind == 'planet_body' else 1.0)
             base_margin_deg = (
-                18.0 if c.kind == 'hazard_star'
+                24.0 if c.kind == 'hazard_star'
                 else (12.0 if c.kind == 'planet_body' else 22.0)
             )
             cone_scale = min(1.45, 0.90 + 0.22 * lookahead_scale)
-            enter_cone_deg = min(76.0, c.angular_radius_deg * excl_mult + base_margin_deg * cone_scale)
+            max_cone = 88.0 if c.kind == 'hazard_star' else 76.0
+            enter_cone_deg = min(max_cone, c.angular_radius_deg * excl_mult + base_margin_deg * cone_scale)
+            if c.kind == 'hazard_star' and not straddling_pair and (hot_now or recent_jump_arrival):
+                enter_cone_deg = max(enter_cone_deg, 58.0)
             if obscured_armed and c.kind in ('hazard_star', 'planet_body') and obs[1] > -0.1:
-                enter_cone_deg = max(enter_cone_deg, 54.0)
-            eff_cone_deg = (enter_cone_deg + 6.0) if self._detour_active else enter_cone_deg
+                enter_cone_deg = max(enter_cone_deg, 58.0)
+            if (
+                self._detour_active
+                and self._detour_kind == 'hazard_star'
+                and c.kind == 'hazard_star'
+                and not straddling_pair
+                and (hot_now or recent_jump_arrival or c.threat >= 0.42)
+            ):
+                eff_cone_deg = max(enter_cone_deg + 8.0, 82.0)
+            else:
+                eff_cone_deg = (enter_cone_deg + 6.0) if self._detour_active else enter_cone_deg
 
             ang_to_goal = math.degrees(math.acos(max(-1.0, min(1.0, _dot3(base_goal, obs)))))
             ang_to_nose = c.off_axis_deg
             same_or_front = (obs[1] > 0.05) or (dest_vec is not None and dest_vec[1] < 0.0 and obs[1] <= 0.05)
             blocking_goal = bool(dest_vec is not None and same_or_front and ang_to_goal < eff_cone_deg)
             nose_gate = eff_cone_deg if (dest_vec is None or c.kind == 'hazard_star') else (eff_cone_deg * 0.88)
-            blocking_nose = bool(obs[1] > 0.15 and ang_to_nose < nose_gate and c.threat >= 0.32)
+            front_gate_y = -0.05 if c.kind == 'hazard_star' else 0.15
+            blocking_nose = bool(obs[1] > front_gate_y and ang_to_nose < nose_gate and c.threat >= 0.30)
             impact_override = bool(supercruise and impact and c_idx == 0 and obs[1] > -0.20)
-            if not (blocking_goal or blocking_nose or impact_override):
+            thermal_override = bool(supercruise and hot_now and c.kind == 'hazard_star' and c_idx == 0 and obs[1] > -0.55)
+            if not (blocking_goal or blocking_nose or impact_override or thermal_override):
                 continue
 
             detour_needed = True
+            if thermal_override:
+                thermal_escape_active = True
             penetration_goal = max(0.0, (eff_cone_deg - ang_to_goal) / max(1.0, eff_cone_deg)) if blocking_goal else 0.0
             penetration_nose = max(0.0, (eff_cone_deg - ang_to_nose) / max(1.0, eff_cone_deg)) if blocking_nose else 0.0
-            pen = max(penetration_goal, penetration_nose, 0.85 if impact_override else 0.0)
+            pen = max(
+                penetration_goal,
+                penetration_nose,
+                0.85 if impact_override else 0.0,
+                0.95 if thermal_override else 0.0,
+            )
             weight = (0.75 + 2.4 * pen) * max(0.45, c.threat) * min(1.6, lookahead_scale)
             if impact_override:
                 weight = max(weight, 2.4)
+            if thermal_override:
+                weight = max(weight, 2.8)
             if weight > dominant_weight:
                 dominant_weight = weight
                 dominant_kind = c.kind
@@ -463,12 +494,19 @@ class EnhancedBeaconRouter:
                         tangent = _norm3((cand[0] - c_proj * obs[0], cand[1] - c_proj * obs[1], cand[2] - c_proj * obs[2]))
                         self._side_bias = tangent
 
-            radial_y = -obs[1] * (0.35 if ang_to_nose < 22.0 else 0.12)
-            rep_vec = _norm3((
-                tangent[0] * 0.90 - obs[0] * 0.30,
-                tangent[1] * 0.90 + radial_y,
-                tangent[2] * 0.90 - obs[2] * 0.30,
-            ))
+            if thermal_override:
+                rep_vec = _norm3((
+                    tangent[0] * 0.65 - obs[0] * 0.75,
+                    tangent[1] * 0.65 - obs[1] * 0.75,
+                    tangent[2] * 0.65 - obs[2] * 0.75,
+                ))
+            else:
+                radial_y = -obs[1] * (0.35 if ang_to_nose < 22.0 else 0.12)
+                rep_vec = _norm3((
+                    tangent[0] * 0.90 - obs[0] * 0.30,
+                    tangent[1] * 0.90 + radial_y,
+                    tangent[2] * 0.90 - obs[2] * 0.30,
+                ))
             repulse_x += rep_vec[0] * weight
             repulse_y += rep_vec[1] * weight
             repulse_z += rep_vec[2] * weight
@@ -484,15 +522,12 @@ class EnhancedBeaconRouter:
             if not was_detour and (now - self._last_detour_enter_mono) >= 3.0:
                 detour_entered = True
                 self._last_detour_enter_mono = now
-            attract_w = 1.0 if has_dest else 0.25
+            attract_w = 0.20 if thermal_escape_active else (1.0 if has_dest else 0.25)
             raw_guided = _norm3((
                 base_goal[0] * attract_w + repulse_x,
                 base_goal[1] * attract_w + repulse_y,
                 base_goal[2] * attract_w + repulse_z,
             ))
-            has_left_col = any(c.position_unit[0] < -0.18 for c in colliders)
-            has_right_col = any(c.position_unit[0] > 0.18 for c in colliders)
-            straddling_pair = (len(colliders) >= 2 and has_left_col and has_right_col)
             if straddling_pair and base_goal[1] > 0.25:
                 raw_guided = _norm3((
                     raw_guided[0] * 0.35,
@@ -504,7 +539,16 @@ class EnhancedBeaconRouter:
                 pushed = False
                 for c in colliders:
                     obs = c.position_unit
-                    min_clear_deg = min(65.0, c.angular_radius_deg + (16.0 if c.kind == 'hazard_star' else 12.0))
+                    if c.kind == 'hazard_star' and not straddling_pair:
+                        if thermal_escape_active:
+                            min_clear_deg = max(92.0, min(115.0, c.angular_radius_deg * 2.0 + 30.0))
+                        else:
+                            min_clear_deg = min(
+                                82.0,
+                                max(52.0 if recent_jump_arrival else 34.0, c.angular_radius_deg * 1.8 + 18.0),
+                            )
+                    else:
+                        min_clear_deg = min(65.0, c.angular_radius_deg + (16.0 if c.kind == 'hazard_star' else 12.0))
                     ang_c = math.degrees(math.acos(max(-1.0, min(1.0, _dot3((adj_x, adj_y, adj_z), obs)))))
                     if ang_c < min_clear_deg:
                         pen_c = (min_clear_deg - ang_c) / max(1.0, min_clear_deg)
@@ -518,7 +562,8 @@ class EnhancedBeaconRouter:
                             tlen = math.sqrt(tx * tx + ty * ty + tz * tz)
                         push_w = 0.65 + 1.1 * pen_c
                         adj_x += (tx / tlen) * push_w
-                        adj_y += max(-0.15, (ty / tlen)) * push_w
+                        ty_dir = (ty / tlen) if thermal_escape_active else max(-0.15, (ty / tlen))
+                        adj_y += ty_dir * push_w
                         adj_z += (tz / tlen) * push_w + (0.45 * pen_c if len(colliders) >= 2 else 0.0)
                         pushed = True
                 if not pushed:
