@@ -302,7 +302,13 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
     if obs.description:
         skip_same_dialog_body = (
             not full
-            and (obs.screen_kind == 'dialog' or rebuy_repeat)
+            and (
+                obs.screen_kind == 'dialog'
+                or rebuy_repeat
+                # New Commander wizard: a step's summary (package details, licence card)
+                # is spoken once per step, not again when arrowing between its buttons.
+                or (obs.screen_kind == 'commander_creation' and same_section)
+            )
             and same_root
             and same_popup
             and prev_obs is not None

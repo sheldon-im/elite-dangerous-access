@@ -38,6 +38,9 @@ from native.scaleform.screens.cockpit_panels import (
 from native.scaleform.screens.death_rebuy import _peek_death_insurance_context
 from native.scaleform.screens.map_panels import _peek_map_button_details, _peek_map_rhs_summary
 from native.scaleform.screens.map_ui import _peek_map_ui_context
+from native.scaleform.screens.new_commander import (
+    _NEW_COMMANDER_WIZARD_ROOTS, _peek_new_commander_wizard_context,
+)
 from native.scaleform.screens.missions_and_codex import (
     _MISSION_DETAILS_CLASSES, _collect_mission_details_texts,
     _peek_codex_context, _peek_livery_context, _peek_mission_board_context,
@@ -322,6 +325,11 @@ def _extract_focused_node_hit(
             is_text_input=is_text_input, input_value=input_value,
         )
     elif root_class in _COMMANDER_CREATION_ROOTS:
+        if root_class in _NEW_COMMANDER_WIZARD_ROOTS:
+            section_name, section_label, texts, description, focused_index = _peek_new_commander_wizard_context(
+                graph, node, obj, short_cls, ancestors, section_name, section_label,
+                popup_label, texts, description, focused_index, cache,
+            )
         popup_label, texts, description = _peek_commander_creation_context(
             graph, node, short_cls, ancestors, popup_label, texts, description, cache,
         )
