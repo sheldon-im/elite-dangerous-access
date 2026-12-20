@@ -5,6 +5,7 @@ import math
 import time
 from typing import Any
 
+from ..star_avoidance import is_safe_fuel_scooping
 from .models import (
     ColliderPoint,
     GuidedBeaconSolution,
@@ -95,7 +96,19 @@ class EnhancedBeaconRouter:
             self._closing_boost = 1.0
 
         eff_lookahead = min(2.8, lookahead_scale * self._closing_boost)
-        hot_now = bool(overheating or scooping or (_is_finite_number(heat_pct) and float(heat_pct) >= 65.0))
+        safe_scooping = is_safe_fuel_scooping(
+            supercruise=True,
+            scooping=scooping,
+            overheating=overheating,
+            heat_pct=heat_pct,
+            impact=impact,
+            obscured=obscured_armed,
+        )
+        hot_now = bool(
+            overheating
+            or (scooping and not safe_scooping)
+            or (not safe_scooping and _is_finite_number(heat_pct) and float(heat_pct) >= 65.0)
+        )
         out: list[ColliderPoint] = []
         for idx, sp in enumerate(spheres):
             rx = getattr(sp, 'x', 0.0)
@@ -132,7 +145,16 @@ class EnhancedBeaconRouter:
                 and not suppress_planet_body
                 and (recent_jump_arrival or self._star_latched)
             )
-            kind = 'hazard_star' if (is_hazard or is_arrival_star or (hot_now and sp is primary)) else 'planet_body'
+            kind = (
+                'hazard_star'
+                if (
+                    is_hazard
+                    or is_arrival_star
+                    or (hot_now and sp is primary)
+                    or (safe_scooping and sp is primary and not body_is_planet)
+                )
+                else 'planet_body'
+            )
             if sp is primary and kind == 'hazard_star' and not body_is_planet and not suppress_planet_body:
                 self._star_latched = True
             # Convert radar (Right, Up, Forward) -> Synthizer Z-up (Right, Forward, Up)
@@ -194,11 +216,17 @@ class EnhancedBeaconRouter:
                 else:
                     threat *= 0.25
 
-            if threat < 0.18:
+            if safe_scooping and kind == 'hazard_star':
+                threat = min(max(threat, 0.22 if sp is primary else threat), 0.28)
+            elif threat < 0.18:
                 continue
 
-            gain = max(0.45, min(1.0, 0.46 + 0.54 * (threat ** 0.70)))
-            pitch_bend = max(0.92, min(1.14, 0.96 + 0.14 * threat))
+            if safe_scooping and kind == 'hazard_star':
+                gain = max(0.32, min(0.46, 0.32 + 0.45 * threat))
+                pitch_bend = 0.95
+            else:
+                gain = max(0.45, min(1.0, 0.46 + 0.54 * (threat ** 0.70)))
+                pitch_bend = max(0.92, min(1.14, 0.96 + 0.14 * threat))
             out.append(ColliderPoint(
                 collider_id=f'sc:{kind}:{idx}',
                 kind=kind,
@@ -428,7 +456,19 @@ class EnhancedBeaconRouter:
         primary_pos = colliders[0].position_unit if colliders else None
 
         base_goal = dest_vec if dest_vec is not None else (0.0, 1.0, 0.0)
-        hot_now = bool(overheating or scooping or (_is_finite_number(heat_pct) and float(heat_pct) >= 65.0))
+        safe_scooping = is_safe_fuel_scooping(
+            supercruise=supercruise,
+            scooping=scooping,
+            overheating=overheating,
+            heat_pct=heat_pct,
+            impact=impact,
+            obscured=obscured_armed,
+        )
+        hot_now = bool(
+            overheating
+            or (scooping and not safe_scooping)
+            or (not safe_scooping and _is_finite_number(heat_pct) and float(heat_pct) >= 65.0)
+        )
         has_left_col = any(c.position_unit[0] < -0.18 for c in colliders)
         has_right_col = any(c.position_unit[0] > 0.18 for c in colliders)
         straddling_pair = (len(colliders) >= 2 and has_left_col and has_right_col)
@@ -441,6 +481,8 @@ class EnhancedBeaconRouter:
         dominant_weight = 0.0
 
         for c_idx, c in enumerate(colliders):
+            if safe_scooping and c.kind == 'hazard_star':
+                continue
             obs = c.position_unit
             excl_mult = 2.0 if c.kind == 'hazard_star' else (1.25 if c.kind == 'planet_body' else 1.0)
             base_margin_deg = (
@@ -606,19 +648,26 @@ class EnhancedBeaconRouter:
                 raw_guided = _norm3((adj_x, adj_y, adj_z))
         else:
             if was_detour:
-                if self._clear_since_mono is None:
-                    self._clear_since_mono = now
-                if (now - self._clear_since_mono) >= 0.75:
+                if safe_scooping and self._detour_kind == 'hazard_star':
                     self._detour_active = False
                     self._detour_kind = None
                     self._side_bias = None
                     self._clear_since_mono = None
-                    if (now - self._last_path_clear_mono) >= 3.0:
-                        path_just_cleared = True
-                        self._last_path_clear_mono = now
                     raw_guided = base_goal
                 else:
-                    raw_guided = self._smoothed_vec if self._smoothed_vec is not None else base_goal
+                    if self._clear_since_mono is None:
+                        self._clear_since_mono = now
+                    if (now - self._clear_since_mono) >= 0.75:
+                        self._detour_active = False
+                        self._detour_kind = None
+                        self._side_bias = None
+                        self._clear_since_mono = None
+                        if (now - self._last_path_clear_mono) >= 3.0:
+                            path_just_cleared = True
+                            self._last_path_clear_mono = now
+                        raw_guided = base_goal
+                    else:
+                        raw_guided = self._smoothed_vec if self._smoothed_vec is not None else base_goal
             else:
                 self._clear_since_mono = None
                 self._side_bias = None
@@ -632,7 +681,7 @@ class EnhancedBeaconRouter:
             az, el, off, in_front, aligned = _angles_from_unit_vec(guided_vec)
             guided_snap = compass_snap
         else:
-            if self._smoothed_vec is None or not has_dest:
+            if self._smoothed_vec is None or not has_dest or (thermal_escape_active and not was_detour):
                 guided_vec = raw_guided
             else:
                 alpha = 0.48 if self._detour_active else 0.62

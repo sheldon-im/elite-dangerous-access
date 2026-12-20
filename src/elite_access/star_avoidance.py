@@ -185,6 +185,27 @@ def format_star_evasion_callout(
     return core
 
 
+SAFE_SCOOPING_HEAT_CEILING_PCT: float = 68.0
+
+
+def is_safe_fuel_scooping(
+    *,
+    supercruise: bool,
+    scooping: bool,
+    overheating: bool = False,
+    heat_pct: float | None = None,
+    impact: bool = False,
+    obscured: bool = False,
+) -> bool:
+    """Return True when actively scooping fuel in supercruise with verified heat < 68% and no hazard."""
+    if not supercruise or not scooping or overheating or impact or obscured:
+        return False
+    if isinstance(heat_pct, bool) or not isinstance(heat_pct, (int, float)):
+        return False
+    hp = float(heat_pct)
+    return math.isfinite(hp) and 0.0 <= hp < SAFE_SCOOPING_HEAT_CEILING_PCT
+
+
 @dataclass(frozen=True)
 class StarGuidanceDecision:
     """Result of evaluating live 3D radar + thermal/obscured context."""
@@ -372,11 +393,25 @@ class StarAvoidanceAdvisor:
             return StarGuidanceDecision(primary_body_present=False)
 
         obscured = bool(supercruise and now < self._obscured_until_mono)
-        hot_critical = bool(overheating) or (
-            isinstance(heat_pct, (int, float)) and math.isfinite(heat_pct) and heat_pct >= 80.0
+        safe_scooping = is_safe_fuel_scooping(
+            supercruise=supercruise,
+            scooping=scooping,
+            overheating=overheating,
+            heat_pct=heat_pct,
+            impact=impact,
+            obscured=obscured,
         )
-        hot_caution = bool(scooping) or (
-            isinstance(heat_pct, (int, float)) and math.isfinite(heat_pct) and heat_pct >= 68.0
+        hot_critical = bool(overheating) or (
+            not isinstance(heat_pct, bool)
+            and isinstance(heat_pct, (int, float))
+            and math.isfinite(heat_pct)
+            and heat_pct >= 80.0
+        )
+        hot_caution = bool(scooping and not safe_scooping) or (
+            not isinstance(heat_pct, bool)
+            and isinstance(heat_pct, (int, float))
+            and math.isfinite(heat_pct)
+            and heat_pct >= SAFE_SCOOPING_HEAT_CEILING_PCT
         )
         is_hazard_sphere = bool(getattr(body, 'is_hazard', False))
         is_planet = bool(body_is_planet and not is_hazard_sphere and not scooping)
@@ -411,18 +446,21 @@ class StarAvoidanceAdvisor:
         # - Normal Space gate: never fire on looming/obscured/impact or non-hazard planets;
         #   only genuine star thermal hazard (scooping or hot/hazard star sphere) applies in Normal Space.
         if supercruise:
-            thermal_trigger = bool(
-                (not is_planet and (hot_critical or (hot_caution and not behind_safe)))
-                or scooping
-            )
-            impact_trigger = bool(impact and not (is_planet and suppress_planet_looming))
-            danger = bool(
-                thermal_trigger
-                or impact_trigger
-                or obscured
-                or looming_ahead
-                or (is_hazard_sphere and not behind_safe)
-            )
+            if safe_scooping:
+                danger = False
+            else:
+                thermal_trigger = bool(
+                    (not is_planet and (hot_critical or (hot_caution and not behind_safe)))
+                    or scooping
+                )
+                impact_trigger = bool(impact and not (is_planet and suppress_planet_looming))
+                danger = bool(
+                    thermal_trigger
+                    or impact_trigger
+                    or obscured
+                    or looming_ahead
+                    or (is_hazard_sphere and not behind_safe)
+                )
         else:
             # Normal space: only active thermal emergency next to a real hot/hazard star.
             danger = bool(

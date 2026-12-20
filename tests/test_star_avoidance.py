@@ -669,6 +669,90 @@ class StarAvoidanceTests(unittest.TestCase):
                 self.assertAlmostEqual(cs.azimuth_deg, 0.0, delta=0.5)
                 self.assertEqual(cs.target_distance, expected_contact_dist)
 
+    def test_is_safe_fuel_scooping_boundary_and_fail_closed_matrix(self):
+        from elite_access.star_avoidance import SAFE_SCOOPING_HEAT_CEILING_PCT, is_safe_fuel_scooping
+
+        self.assertEqual(SAFE_SCOOPING_HEAT_CEILING_PCT, 68.0)
+        self.assertTrue(is_safe_fuel_scooping(supercruise=True, scooping=True, heat_pct=0.0))
+        self.assertTrue(is_safe_fuel_scooping(supercruise=True, scooping=True, heat_pct=58.0))
+        self.assertTrue(is_safe_fuel_scooping(supercruise=True, scooping=True, heat_pct=67.9))
+
+        # Threshold & invalid heat values fail closed
+        for bad_heat in (68.0, 80.0, None, float('nan'), float('inf'), -1.0, True, False):
+            with self.subTest(heat_pct=bad_heat):
+                self.assertFalse(is_safe_fuel_scooping(supercruise=True, scooping=True, heat_pct=bad_heat))  # type: ignore[arg-type]
+
+        # Safety overrides always fail closed
+        self.assertFalse(is_safe_fuel_scooping(supercruise=True, scooping=True, heat_pct=55.0, overheating=True))
+        self.assertFalse(is_safe_fuel_scooping(supercruise=True, scooping=True, heat_pct=55.0, impact=True))
+        self.assertFalse(is_safe_fuel_scooping(supercruise=True, scooping=True, heat_pct=55.0, obscured=True))
+        self.assertFalse(is_safe_fuel_scooping(supercruise=False, scooping=True, heat_pct=55.0))
+        self.assertFalse(is_safe_fuel_scooping(supercruise=True, scooping=False, heat_pct=55.0))
+
+    def test_safe_fuel_scooping_relaxes_star_avoidance_and_reengages_on_hazards_ko_en(self):
+        star_ahead = RadarSnapshot(
+            visible=True,
+            spheres=(_make_sphere(0.15, 0.05, 1.8, is_hazard=True, radius=0.65),),
+        )
+        for lang, ko, exp_fsd in (
+            ('ko', True, '항성 열권에서 FSD 충전 중'),
+            ('en', False, 'charging FSD while hot near star'),
+        ):
+            with self.subTest(lang=lang):
+                i18n.set_language(lang)
+                adv = StarAvoidanceAdvisor()
+
+                # 1. Safe-heat scooping suppresses speech, audio evasion, and forward-path block
+                dec_safe = adv.evaluate(
+                    star_ahead, supercruise=True, scooping=True, heat_pct=60.0, now_mono=10.0, ko=ko,
+                )
+                self.assertIsNone(dec_safe.speech)
+                self.assertFalse(dec_safe.audio_active)
+                self.assertFalse(dec_safe.blocks_forward_path)
+                self.assertTrue(dec_safe.primary_body_present)
+
+                # 2. Crossing 68.0% immediately re-engages full evasion
+                dec_hot = adv.evaluate(
+                    star_ahead, supercruise=True, scooping=True, heat_pct=68.0, now_mono=10.05, ko=ko,
+                )
+                self.assertIsNotNone(dec_hot.speech)
+                self.assertTrue(dec_hot.audio_active)
+
+                # 3. Overheating, impact, obscured, missing heat, or scooping end all re-engage cleanly
+                for idx, kw in enumerate((
+                    dict(scooping=True, heat_pct=58.0, overheating=True),
+                    dict(scooping=True, heat_pct=58.0, impact=True),
+                    dict(scooping=True, heat_pct=None),
+                    dict(scooping=False, heat_pct=58.0),
+                )):
+                    adv_case = StarAvoidanceAdvisor()
+                    self.assertFalse(
+                        adv_case.evaluate(
+                            star_ahead, supercruise=True, scooping=True, heat_pct=58.0, now_mono=20.0, ko=ko,
+                        ).audio_active
+                    )
+                    dec_re = adv_case.evaluate(
+                        star_ahead, supercruise=True, now_mono=20.05 + idx, ko=ko, **kw,
+                    )
+                    self.assertTrue(dec_re.audio_active, f'Expected re-engagement for {kw}')
+                    self.assertIsNotNone(dec_re.speech, f'Expected speech for {kw}')
+
+                adv_obs = StarAvoidanceAdvisor()
+                adv_obs.arm_target_obscured(duration_s=12.0, now_mono=30.0)
+                dec_obs = adv_obs.evaluate(
+                    star_ahead, supercruise=True, scooping=True, heat_pct=55.0, now_mono=30.5, ko=ko,
+                )
+                self.assertTrue(dec_obs.audio_active)
+                self.assertIsNotNone(dec_obs.speech)
+
+                # 4. FSD charge warning STILL fires while scooping at safe heat (58%)
+                warn = adv.format_fsd_charge_thermal_warning(
+                    star_ahead, overheating=False, heat_pct=58.0, scooping=True, now_mono=50.0, ko=ko,
+                )
+                self.assertIsNotNone(warn)
+                self.assertIn(exp_fsd, warn)
+                self.assertIn('58%', warn)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -898,6 +898,78 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         )
         self.assertFalse(sol_safe.detour_active)
 
+    def test_safe_scooping_relaxes_detour_at_20hz_without_path_clear_and_reengages_immediately(self):
+        dest = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(0.0, 1.0, 0.0), azimuth_deg=0.0, elevation_deg=0.0,
+            off_axis_deg=0.0, aligned=True, validated=True,
+        )
+        star_ahead = RadarSnapshot(
+            visible=True,
+            spheres=(_sphere(0.15, 0.0, 1.6, 0.55, is_hazard=True),),
+        )
+        router = EnhancedBeaconRouter()
+
+        # 1. Pre-scoop approach triggers hazard_star detour.
+        t = 10.0
+        sol_pre = router.evaluate(
+            dest, radar_snap=star_ahead, supercruise=True, speed_text='30.0 km/s',
+            scooping=False, heat_pct=55.0, now_mono=t,
+        )
+        self.assertTrue(sol_pre.detour_active)
+        self.assertEqual(sol_pre.detour_kind, 'hazard_star')
+
+        # 2. Entering safe-heat scooping (58%..66% at 20 Hz / 50 ms ticks) clears detour immediately
+        #    without firing a misleading path_just_cleared chime, preserves undeflected guided_vector,
+        #    and keeps primary star collider calm & low-threat.
+        for step, heat in enumerate((58.0, 61.0, 64.0, 66.0), start=1):
+            sol_sc = router.evaluate(
+                dest, radar_snap=star_ahead, supercruise=True, speed_text='30.0 km/s',
+                scooping=True, heat_pct=heat, now_mono=t + step * 0.05,
+            )
+            self.assertFalse(sol_sc.detour_active, f'Expected no detour at heat={heat}')
+            self.assertFalse(sol_sc.path_just_cleared, f'Expected no path_just_cleared at heat={heat}')
+            self.assertEqual(sol_sc.guided_vector, (0.0, 1.0, 0.0))
+            self.assertGreaterEqual(sol_sc.beacon_duck_scale, 0.80)
+            self.assertEqual(len(sol_sc.colliders), 1)
+            self.assertEqual(sol_sc.colliders[0].kind, 'hazard_star')
+            self.assertLessEqual(sol_sc.colliders[0].threat, 0.28)
+            self.assertLessEqual(sol_sc.colliders[0].gain, 0.46)
+
+        # 3. Every safety boundary immediately re-engages full detour on the very next 50 ms tick.
+        reengage_cases = (
+            ('heat_68', dict(scooping=True, heat_pct=68.0)),
+            ('overheating', dict(scooping=True, heat_pct=58.0, overheating=True)),
+            ('impact', dict(scooping=True, heat_pct=58.0, impact=True)),
+            ('obscured', dict(scooping=True, heat_pct=58.0, obscured_armed=True)),
+            ('missing_heat', dict(scooping=True, heat_pct=None)),
+            ('scoop_ended', dict(scooping=False, heat_pct=58.0)),
+        )
+        for name, kw in reengage_cases:
+            with self.subTest(case=name):
+                r_case = EnhancedBeaconRouter()
+                r_case.evaluate(
+                    dest, radar_snap=star_ahead, supercruise=True, speed_text='30.0 km/s',
+                    scooping=True, heat_pct=58.0, now_mono=20.0,
+                )
+                sol_re = r_case.evaluate(
+                    dest, radar_snap=star_ahead, supercruise=True, speed_text='30.0 km/s',
+                    now_mono=20.05, **kw,
+                )
+                self.assertTrue(sol_re.detour_active, f'Expected immediate detour for {name}')
+                self.assertEqual(sol_re.detour_kind, 'hazard_star')
+                if name in ('heat_68', 'overheating', 'missing_heat'):
+                    ang = _ang_from_star_deg(sol_re.guided_vector, star_ahead.spheres[0])
+                    self.assertGreaterEqual(ang, 90.0, f'Expected >=90 deg thermal escape for {name}, got {ang:.1f}')
+
+        # 4. Non-scooping thermal threshold (heat=66.0%) still triggers thermal escape unchanged.
+        sol_nonscoop = EnhancedBeaconRouter().evaluate(
+            dest, radar_snap=star_ahead, supercruise=True, speed_text='30.0 km/s',
+            scooping=False, heat_pct=66.0, now_mono=30.0,
+        )
+        self.assertTrue(sol_nonscoop.detour_active)
+        self.assertGreaterEqual(_ang_from_star_deg(sol_nonscoop.guided_vector, star_ahead.spheres[0]), 90.0)
+
 
 if __name__ == '__main__':
     unittest.main()
