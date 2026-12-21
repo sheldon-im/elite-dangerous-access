@@ -151,6 +151,28 @@ class BuildProfilesTests(unittest.TestCase):
             'map_count_rel_58': 0x2E0,
             'primary_vtable': 0x53F3158,
         })
+        sm_offsets = profile.struct_offsets['status_manager']
+        self.assertEqual(sm_offsets, {
+            'altitude_f32': 0x110,
+            'balance_i64': 0x100,
+            'cargo_f32': 0x120,
+            'dirty_u8': 0x8C,
+            'elapsed_f32': 0x88,
+            'fire_group_i32': 0xD0,
+            'flags_base': 0x98,
+            'fuel_main_f32': 0x118,
+            'fuel_reservoir_f32': 0x11C,
+            'gui_focus_i32': 0xE0,
+            'heading_i32': 0x138,
+            'health_f32': 0x12C,
+            'latitude_f32': 0x108,
+            'legal_state_i32': 0x13C,
+            'longitude_f32': 0x10C,
+            'oxygen_f32': 0x128,
+            'pips_i32': 0xD4,
+            'planet_radius_f32': 0x114,
+        })
+        self.assertNotEqual(sm_offsets['altitude_f32'], 0x134)
 
     def test_helpers_and_invalid_inputs_fail_closed(self) -> None:
         self.assertTrue(is_valid_build_id(BUILD_4502))

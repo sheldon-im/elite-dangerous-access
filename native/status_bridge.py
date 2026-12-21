@@ -4,10 +4,10 @@ Reads Frontier's live in-memory ``StatusManager`` singleton directly via a 1-hop
 ``.data`` pool pointer, bypassing the game's hardcoded 1.0-second ``Status.json``
 disk-write throttle (``RVA 0x4DE165C = 1.0f`` in ``StatusManager::Update``).
 
-Verified layout on ``EliteDangerous64.exe`` (build ``ed5a8f8c...``):
-- 1-hop ``.data`` anchor: ``slab = *(u64*)(module_base + 0x5FACE70)``,
-  ``status_mgr = slab + 0x80``, verified by ``*(u64*)(status_mgr) == module_base + 0x533AEF0``.
-- Fields (live current state updated every simulation tick before disk serialization):
+Verified layout on ``EliteDangerous64.exe`` (build ``4.5.0.2``, ``b1e9c86c...``):
+- 1-hop ``.data`` anchor: ``slab = *(u64*)(module_base + 0x6073110)``,
+  ``status_mgr = slab + 0x80``, verified by ``*(u64*)(status_mgr) == module_base + 0x53EE170``.
+- Fields (loaded from ``native/profiles/<build_id>.json`` ``struct_offsets.status_manager``):
   - ``+0x088``: ``f32`` disk throttle elapsed seconds
   - ``+0x08C``: ``u8`` dirty flag
   - ``+0x098..+0x0B7``: 32 x ``u8`` booleans packed into ``Flags`` (bits 0..31)
@@ -17,24 +17,32 @@ Verified layout on ``EliteDangerous64.exe`` (build ``ed5a8f8c...``):
   - ``+0x0E0``: ``i32`` ``GuiFocus``
   - ``+0x100``: ``i64`` ``Balance``
   - ``+0x108``: ``f32`` ``Latitude``, ``+0x10C``: ``f32`` ``Longitude``
+  - ``+0x110``: ``f32`` ``Altitude`` (meters; rounded half-to-even to ``i32`` matching ``Status.json``, omitted on foot)
   - ``+0x114``: ``f32`` ``PlanetRadius``
   - ``+0x118``: ``f32`` ``FuelMain``, ``+0x11C``: ``f32`` ``FuelReservoir``
   - ``+0x120``: ``f32`` ``Cargo``
   - ``+0x124``: ``f32`` ``Gravity``, ``+0x128``: ``f32`` ``Oxygen``, ``+0x12C``: ``f32`` ``Health``, ``+0x130``: ``f32`` ``Temperature``
-  - ``+0x134``: ``i32`` ``Altitude``, ``+0x138``: ``i32`` ``Heading``, ``+0x13C``: ``i32`` ``LegalState`` enum
+  - ``+0x134``: ``i32`` ``prev_heading`` (internal heading debounce slot, NOT ``Altitude``)
+  - ``+0x138``: ``i32`` ``Heading``, ``+0x13C``: ``i32`` ``LegalState`` enum
 
-Zero writes, zero injection, zero OCR; fail-closed on unknown builds or races.
+Zero writes, zero injection, zero OCR; fail-closed on unknown builds, unverified altitude offsets, or races.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+import logging
 import math
 import struct
 from typing import Any
 
 from elite_access.native_client import NativeReadError
+from native.build_profiles import BuildProfile, get_cached_build_profile, is_valid_build_id
 from native.datastore_bridge import _is_plausible_user_ptr, _packet_invalidated, _read_chunked
 from native.menu_watch_probe import PacketAnchorChanged
+
+_LOGGER = logging.getLogger(__name__)
+_WARNED_UNVERIFIED_ALTITUDE_BUILDS: set[str] = set()
 
 LEGAL_STATE_NAMES: dict[int, str] = {
     0: 'Clean',
@@ -81,6 +89,146 @@ KNOWN_STATUS_PROFILES_BY_BUILD: dict[str, StatusManagerBuildProfile] = {
 
 
 @dataclass(frozen=True)
+class StatusManagerFieldOffsets:
+    """Validated per-build StatusManager field offsets (relative to instance base)."""
+
+    elapsed_f32: int
+    dirty_u8: int
+    flags_base: int
+    fire_group_i32: int
+    pips_i32: int
+    gui_focus_i32: int
+    balance_i64: int
+    latitude_f32: int
+    longitude_f32: int
+    altitude_f32: int | None
+    planet_radius_f32: int
+    fuel_main_f32: int
+    fuel_reservoir_f32: int
+    cargo_f32: int
+    oxygen_f32: int
+    health_f32: int
+    heading_i32: int
+    legal_state_i32: int
+    min_read_size: int
+    read_size: int
+
+
+_CORE_STATUS_FIELD_SIZES: dict[str, int] = {
+    'elapsed_f32': 4,
+    'dirty_u8': 1,
+    'flags_base': 56,
+    'fire_group_i32': 4,
+    'pips_i32': 12,
+    'gui_focus_i32': 4,
+    'balance_i64': 8,
+    'latitude_f32': 4,
+    'longitude_f32': 4,
+    'planet_radius_f32': 4,
+    'fuel_main_f32': 4,
+    'fuel_reservoir_f32': 4,
+    'cargo_f32': 4,
+    'oxygen_f32': 4,
+    'health_f32': 4,
+    'heading_i32': 4,
+    'legal_state_i32': 4,
+}
+
+# Historical builds without a bundled BuildProfile JSON keep verified core fields
+# but fail closed on Altitude (never reading prev_heading at +0x134 or extrapolating +0x110).
+_LEGACY_UNVERIFIED_ALTITUDE_OFFSETS = StatusManagerFieldOffsets(
+    elapsed_f32=0x88,
+    dirty_u8=0x8C,
+    flags_base=0x98,
+    fire_group_i32=0xD0,
+    pips_i32=0xD4,
+    gui_focus_i32=0xE0,
+    balance_i64=0x100,
+    latitude_f32=0x108,
+    longitude_f32=0x10C,
+    altitude_f32=None,
+    planet_radius_f32=0x114,
+    fuel_main_f32=0x118,
+    fuel_reservoir_f32=0x11C,
+    cargo_f32=0x120,
+    oxygen_f32=0x128,
+    health_f32=0x12C,
+    heading_i32=0x138,
+    legal_state_i32=0x13C,
+    min_read_size=0x140,
+    read_size=0x150,
+)
+
+
+def _is_valid_field_offset(value: Any) -> bool:
+    return type(value) is int and 0x08 <= value <= 0x1000
+
+
+def resolve_status_manager_offsets(
+    build_id: str | None,
+    *,
+    profile: BuildProfile | None = None,
+) -> StatusManagerFieldOffsets | None:
+    """Resolve verified StatusManager field offsets for ``build_id``.
+
+    Uses ``profile`` (or cached bundled profile) when present. Historical builds in
+    ``KNOWN_STATUS_PROFILES_BY_BUILD`` without a bundled profile keep verified fields
+    while failing closed with ``altitude_f32=None``. Malformed, partial, or unknown
+    builds return ``None``.
+    """
+    if profile is None:
+        if not is_valid_build_id(build_id):
+            return None
+        profile = get_cached_build_profile(build_id)
+    if profile is not None:
+        sm = profile.struct_offsets.get('status_manager')
+        if not isinstance(sm, Mapping):
+            return None
+        parsed: dict[str, int] = {}
+        for key in _CORE_STATUS_FIELD_SIZES:
+            val = sm.get(key)
+            if not _is_valid_field_offset(val):
+                return None
+            parsed[key] = val
+        altitude_f32: int | None = None
+        if 'altitude_f32' in sm:
+            alt_val = sm['altitude_f32']
+            if not _is_valid_field_offset(alt_val) or alt_val == parsed['heading_i32']:
+                return None
+            altitude_f32 = alt_val
+        ends = [parsed[k] + sz for k, sz in _CORE_STATUS_FIELD_SIZES.items()]
+        if altitude_f32 is not None:
+            ends.append(altitude_f32 + 4)
+        min_read_size = max(ends)
+        read_size = max(0x150, (min_read_size + 0x0F) & ~0x0F)
+        return StatusManagerFieldOffsets(
+            elapsed_f32=parsed['elapsed_f32'],
+            dirty_u8=parsed['dirty_u8'],
+            flags_base=parsed['flags_base'],
+            fire_group_i32=parsed['fire_group_i32'],
+            pips_i32=parsed['pips_i32'],
+            gui_focus_i32=parsed['gui_focus_i32'],
+            balance_i64=parsed['balance_i64'],
+            latitude_f32=parsed['latitude_f32'],
+            longitude_f32=parsed['longitude_f32'],
+            altitude_f32=altitude_f32,
+            planet_radius_f32=parsed['planet_radius_f32'],
+            fuel_main_f32=parsed['fuel_main_f32'],
+            fuel_reservoir_f32=parsed['fuel_reservoir_f32'],
+            cargo_f32=parsed['cargo_f32'],
+            oxygen_f32=parsed['oxygen_f32'],
+            health_f32=parsed['health_f32'],
+            heading_i32=parsed['heading_i32'],
+            legal_state_i32=parsed['legal_state_i32'],
+            min_read_size=min_read_size,
+            read_size=read_size,
+        )
+    if isinstance(build_id, str) and build_id in KNOWN_STATUS_PROFILES_BY_BUILD:
+        return _LEGACY_UNVERIFIED_ALTITUDE_OFFSETS
+    return None
+
+
+@dataclass(frozen=True)
 class LiveStatusSnapshot:
     flags: int
     flags2: int
@@ -94,7 +242,7 @@ class LiveStatusSnapshot:
     latitude: float | None
     longitude: float | None
     heading: int
-    altitude: int
+    altitude: int | None
     planet_radius: float
     legal_state: str | None
     disk_throttle_elapsed_s: float
@@ -140,7 +288,8 @@ class LiveStatusSnapshot:
         }
         if self.legal_state is not None:
             out['LegalState'] = self.legal_state
-        if bool(self.flags2 & 1):
+        on_foot = bool(self.flags2 & 1)
+        if on_foot:
             if self.oxygen is not None and math.isfinite(self.oxygen) and 0.0 <= self.oxygen <= 1.0:
                 out['Oxygen'] = round(self.oxygen, 6)
             if self.health is not None and math.isfinite(self.health) and 0.0 <= self.health <= 1.0:
@@ -150,7 +299,8 @@ class LiveStatusSnapshot:
             out['Latitude'] = self.latitude
             out['Longitude'] = self.longitude
             out['Heading'] = self.heading
-            out['Altitude'] = self.altitude
+            if not on_foot and self.altitude is not None:
+                out['Altitude'] = self.altitude
             if self.planet_radius > 0.0:
                 out['PlanetRadius'] = self.planet_radius
         return out
@@ -195,14 +345,20 @@ class NativeStatusBridge:
         self._slab_base: int = 0
         self._status_mgr: int = 0
         self._profile: StatusManagerBuildProfile | None = None
+        self._field_offsets: StatusManagerFieldOffsets | None = None
 
     def invalidate(self) -> None:
         self._cached_ident = None
         self._slab_base = 0
         self._status_mgr = 0
         self._profile = None
+        self._field_offsets = None
 
-    def _resolve(self, session, game: dict[str, Any]) -> tuple[int, int, StatusManagerBuildProfile] | None:
+    def _resolve(
+        self,
+        session,
+        game: dict[str, Any],
+    ) -> tuple[int, int, StatusManagerBuildProfile, StatusManagerFieldOffsets] | None:
         build_id = getattr(session, 'build_id', None) or game.get('build_id')
         pid = game.get('pid')
         creation = str(game.get('creation', ''))
@@ -212,10 +368,24 @@ class NativeStatusBridge:
         profile = KNOWN_STATUS_PROFILES_BY_BUILD.get(build_id)
         if profile is None:
             return None
+        offsets = resolve_status_manager_offsets(build_id)
+        if offsets is None:
+            return None
+        if offsets.altitude_f32 is None and build_id not in _WARNED_UNVERIFIED_ALTITUDE_BUILDS:
+            _WARNED_UNVERIFIED_ALTITUDE_BUILDS.add(build_id)
+            _LOGGER.warning(
+                'StatusManager altitude offset unverified for build %s; withholding live Altitude (fail-closed)',
+                build_id[:12],
+            )
 
         ident = (build_id, pid, creation, mb)
-        if self._cached_ident == ident and self._status_mgr and self._profile == profile:
-            return self._slab_base, self._status_mgr, profile
+        if (
+            self._cached_ident == ident
+            and self._status_mgr
+            and self._profile == profile
+            and self._field_offsets == offsets
+        ):
+            return self._slab_base, self._status_mgr, profile, offsets
 
         self.invalidate()
         slab_raw = session.module_batch([(profile.pool_slab_rva, 8)])[0]
@@ -257,7 +427,7 @@ class NativeStatusBridge:
             except (NativeReadError, ValueError):
                 return None
             found_addr = 0
-            limit = len(slab_buf) - 0x150
+            limit = len(slab_buf) - offsets.read_size
             for off in range(profile.slab_instance_offset, max(profile.slab_instance_offset, limit + 1), 8):
                 if struct.unpack_from('<Q', slab_buf, off)[0] == expected_vt:
                     found_addr = slab_base + off
@@ -270,18 +440,19 @@ class NativeStatusBridge:
         self._slab_base = slab_base
         self._status_mgr = status_mgr
         self._profile = profile
-        return slab_base, status_mgr, profile
+        self._field_offsets = offsets
+        return slab_base, status_mgr, profile, offsets
 
     def read_snapshot(self, session, game: dict[str, Any]) -> LiveStatusSnapshot | None:
         """Read live StatusManager fields in a single ~0.4ms owned read inside an active packet."""
         resolved = self._resolve(session, game)
         if resolved is None:
             return None
-        slab_base, status_mgr, profile = resolved
+        slab_base, status_mgr, profile, offsets = resolved
         mb = session.module_base
-        read_span = max(0x300, (status_mgr - slab_base) + 0x300)
+        read_span = max(offsets.read_size + 0x1B0, (status_mgr - slab_base) + offsets.read_size + 0x1B0)
         try:
-            raw = session.read(status_mgr, 0x150, mb + profile.pool_slab_rva, slab_base, read_span)
+            raw = session.read(status_mgr, offsets.read_size, mb + profile.pool_slab_rva, slab_base, read_span)
         except PacketAnchorChanged:
             self.invalidate()
             if _packet_invalidated(session):
@@ -290,11 +461,11 @@ class NativeStatusBridge:
         except (NativeReadError, ValueError):
             self.invalidate()
             return None
-        if len(raw) < 0x148 or struct.unpack_from('<Q', raw, 0)[0] != mb + profile.vtable_rva:
+        if len(raw) < offsets.min_read_size or struct.unpack_from('<Q', raw, 0)[0] != mb + profile.vtable_rva:
             self.invalidate()
             return None
 
-        fb = raw[0x98:0x98 + 56]
+        fb = raw[offsets.flags_base:offsets.flags_base + 56]
         flags = 0
         for i in range(32):
             if fb[i]:
@@ -304,23 +475,27 @@ class NativeStatusBridge:
             if fb[32 + i]:
                 flags2 |= (1 << i)
 
-        elapsed = struct.unpack_from('<f', raw, 0x88)[0]
-        dirty = bool(raw[0x8C])
-        fire_group = struct.unpack_from('<i', raw, 0xD0)[0]
-        pip_sys, pip_eng, pip_wep = struct.unpack_from('<3i', raw, 0xD4)
-        gui_focus = struct.unpack_from('<i', raw, 0xE0)[0]
-        balance = struct.unpack_from('<q', raw, 0x100)[0]
-        lat = struct.unpack_from('<f', raw, 0x108)[0]
-        lon = struct.unpack_from('<f', raw, 0x10C)[0]
-        planet_rad = struct.unpack_from('<f', raw, 0x114)[0]
-        fuel_main = struct.unpack_from('<f', raw, 0x118)[0]
-        fuel_res = struct.unpack_from('<f', raw, 0x11C)[0]
-        cargo = struct.unpack_from('<f', raw, 0x120)[0]
-        oxygen_raw = struct.unpack_from('<f', raw, 0x128)[0]
-        health_raw = struct.unpack_from('<f', raw, 0x12C)[0]
-        altitude = struct.unpack_from('<i', raw, 0x134)[0]
-        heading = struct.unpack_from('<i', raw, 0x138)[0]
-        legal_idx = struct.unpack_from('<i', raw, 0x13C)[0]
+        elapsed = struct.unpack_from('<f', raw, offsets.elapsed_f32)[0]
+        dirty = bool(raw[offsets.dirty_u8])
+        fire_group = struct.unpack_from('<i', raw, offsets.fire_group_i32)[0]
+        pip_sys, pip_eng, pip_wep = struct.unpack_from('<3i', raw, offsets.pips_i32)
+        gui_focus = struct.unpack_from('<i', raw, offsets.gui_focus_i32)[0]
+        balance = struct.unpack_from('<q', raw, offsets.balance_i64)[0]
+        lat = struct.unpack_from('<f', raw, offsets.latitude_f32)[0]
+        lon = struct.unpack_from('<f', raw, offsets.longitude_f32)[0]
+        planet_rad = struct.unpack_from('<f', raw, offsets.planet_radius_f32)[0]
+        fuel_main = struct.unpack_from('<f', raw, offsets.fuel_main_f32)[0]
+        fuel_res = struct.unpack_from('<f', raw, offsets.fuel_reservoir_f32)[0]
+        cargo = struct.unpack_from('<f', raw, offsets.cargo_f32)[0]
+        oxygen_raw = struct.unpack_from('<f', raw, offsets.oxygen_f32)[0]
+        health_raw = struct.unpack_from('<f', raw, offsets.health_f32)[0]
+        altitude: int | None = None
+        if offsets.altitude_f32 is not None:
+            alt_raw = struct.unpack_from('<f', raw, offsets.altitude_f32)[0]
+            if math.isfinite(alt_raw) and -10_000.0 <= alt_raw <= 1e9:
+                altitude = int(round(alt_raw))
+        heading = struct.unpack_from('<i', raw, offsets.heading_i32)[0]
+        legal_idx = struct.unpack_from('<i', raw, offsets.legal_state_i32)[0]
 
         def _clean_float(val: float, default: float = 0.0) -> float:
             return float(val) if math.isfinite(val) else default
@@ -341,7 +516,7 @@ class NativeStatusBridge:
             latitude=float(lat) if math.isfinite(lat) else None,
             longitude=float(lon) if math.isfinite(lon) else None,
             heading=int(heading),
-            altitude=int(altitude),
+            altitude=altitude,
             planet_radius=_clean_float(planet_rad),
             legal_state=LEGAL_STATE_NAMES.get(int(legal_idx)),
             disk_throttle_elapsed_s=_clean_float(elapsed),
@@ -356,7 +531,7 @@ class NativeStatusBridge:
         resolved = self._resolve(session, game)
         if resolved is None:
             return None
-        slab_base, status_mgr, profile = resolved
+        slab_base, status_mgr, profile, _ = resolved
         mb = session.module_base
         read_span = max(0x640, (status_mgr - slab_base) + 0x640)
         try:

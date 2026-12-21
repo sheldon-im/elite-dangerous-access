@@ -433,6 +433,24 @@ class NativeRootHubTests(unittest.TestCase):
         self.assertNotIn('Oxygen', bad_dict)
         self.assertNotIn('Health', bad_dict)
 
+        # Legacy build without a bundled BuildProfile fails closed on Altitude
+        # instead of reading prev_heading (+0x134).
+        fb_latlon = bytearray(56)
+        fb_latlon[21] = 1  # HasLatLong
+        fb_latlon[24] = 1  # InMainShip
+        s.write(sm_addr + 0x98, bytes(fb_latlon))
+        s.write(sm_addr + 0x108, struct.pack('<2f', 12.5, -45.25))
+        s.write(sm_addr + 0x110, struct.pack('<2f', 85000.0, 1250000.0))
+        s.write(sm_addr + 0x134, struct.pack('<2i', 306, 191))
+        snap_legacy_pos = sb.read_snapshot(s, game)
+        self.assertIsNotNone(snap_legacy_pos)
+        assert snap_legacy_pos is not None
+        self.assertEqual(snap_legacy_pos.heading, 191)
+        self.assertIsNone(snap_legacy_pos.altitude)
+        legacy_pos_dict = snap_legacy_pos.to_status_dict()
+        self.assertEqual(legacy_pos_dict['Heading'], 191)
+        self.assertNotIn('Altitude', legacy_pos_dict)
+
         s.build_id = 'f' * 64
         game['build_id'] = 'f' * 64
         self.assertIsNone(sb.read_snapshot(s, game))

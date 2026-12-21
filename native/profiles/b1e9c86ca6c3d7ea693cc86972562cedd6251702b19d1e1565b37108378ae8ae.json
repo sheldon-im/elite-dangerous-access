@@ -65,7 +65,7 @@
     }
   },
   "build_id": "b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae",
-  "content_sha256": "b119b2612ee9d4174d021cdfadf7f76c5182fac2c6c6aa3a08f4058ab3e7f4d8",
+  "content_sha256": "a59223ddf4ae94bc22193e260d51e1995dfd3a0fbd8db5fcd199b5adaba6ee9d",
   "game_version": "4.5.0.2",
   "pools": {
     "data_flow": [
@@ -551,6 +551,26 @@
       "primary_vtable": "0x53f3158"
     },
     "radar_visible_offset": "0x2f0",
-    "route_sentinel_offset": "0x180"
+    "route_sentinel_offset": "0x180",
+    "status_manager": {
+      "altitude_f32": "0x110",
+      "balance_i64": "0x100",
+      "cargo_f32": "0x120",
+      "dirty_u8": "0x8c",
+      "elapsed_f32": "0x88",
+      "fire_group_i32": "0xd0",
+      "flags_base": "0x98",
+      "fuel_main_f32": "0x118",
+      "fuel_reservoir_f32": "0x11c",
+      "gui_focus_i32": "0xe0",
+      "heading_i32": "0x138",
+      "health_f32": "0x12c",
+      "latitude_f32": "0x108",
+      "legal_state_i32": "0x13c",
+      "longitude_f32": "0x10c",
+      "oxygen_f32": "0x128",
+      "pips_i32": "0xd4",
+      "planet_radius_f32": "0x114"
+    }
   }
 }
