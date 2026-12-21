@@ -617,14 +617,18 @@ class PlanetaryFlightMonitor:
                 rod_danger = False
         if not supercruise and not glide_mode and rod_danger and (now - self._last_rod_warn_at) >= 4.5:
             self._last_rod_warn_at = now
-            alerts.append((
-                pick(
+            if is_inverted:
+                rod_msg = t(
+                    '하강 속도가 너무 빠릅니다, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 R 키로 수직 상승 감속하세요',
+                    'Excessive descent rate, ship inverted, roll {side} upright first, then hold R for upward vertical thrusters',
+                    side=roll_upright_side,
+                )
+            else:
+                rod_msg = pick(
                     '하강 속도가 너무 빠릅니다, R 키로 수직 상승 감속하세요',
                     'Excessive descent rate, hold R for upward vertical thrusters',
-                ),
-                CRITICAL,
-                'planet:rate_of_descent',
-            ))
+                )
+            alerts.append((rod_msg, CRITICAL, 'planet:rate_of_descent'))
 
         if not supercruise and not glide_mode and not altitude_from_mean_radius and alt_m is not None:
             if (alt_m <= 350.0 and pitch_deg is not None and pitch_deg <= -10.0

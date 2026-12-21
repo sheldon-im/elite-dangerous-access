@@ -25,6 +25,8 @@ def _orb(
     suitable: bool = False,
     locked: bool = False,
     landing_feedback: str | None = None,
+    rod_shown: bool = False,
+    rod_danger: bool = False,
 ):
     return SimpleNamespace(
         active=active,
@@ -36,6 +38,8 @@ def _orb(
         suitable_terrain=suitable,
         landing_locked=locked,
         landing_feedback=landing_feedback,
+        rate_of_descent_shown=rod_shown,
+        rate_of_descent_danger=rod_danger,
     )
 
 
@@ -751,6 +755,21 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
                 gw_txt = next(t for t, _, k in r_gw.alerts if k == 'planet:glide_window')
                 self.assertIn(inv_tok, gw_txt.lower())
                 self.assertIn(right_tok, gw_txt.lower())
+
+                # 6. Excessive descent rate inverted (+125 deg -> roll left upright first before R thrust)
+                mon_rod = PlanetaryFlightMonitor()
+                mon_rod.update(_orb(pitch=0.0, roll=125.0, rod_shown=True, rod_danger=True), body_name='Matet 3', altitude_m=500.0, now_mono=0.0)
+                r_rod = mon_rod.update(_orb(pitch=0.0, roll=125.0, rod_shown=True, rod_danger=True), body_name='Matet 3', altitude_m=470.0, now_mono=1.0)
+                rod_txt = next(t for t, _, k in r_rod.alerts if k == 'planet:rate_of_descent')
+                self.assertIn(inv_tok, rod_txt.lower())
+                self.assertIn(left_tok, rod_txt.lower())
+
+                # Non-inverted excessive descent rate omits inverted warning
+                mon_rod_ok = PlanetaryFlightMonitor()
+                mon_rod_ok.update(_orb(pitch=0.0, roll=0.0, rod_shown=True, rod_danger=True), body_name='Matet 3', altitude_m=500.0, now_mono=0.0)
+                r_rod_ok = mon_rod_ok.update(_orb(pitch=0.0, roll=0.0, rod_shown=True, rod_danger=True), body_name='Matet 3', altitude_m=470.0, now_mono=1.0)
+                rod_ok_txt = next(t for t, _, k in r_rod_ok.alerts if k == 'planet:rate_of_descent')
+                self.assertNotIn(inv_tok, rod_ok_txt.lower())
 
 
 if __name__ == '__main__':
