@@ -40,13 +40,14 @@ def _circular_delta_deg(new_deg: float, old_deg: float) -> float:
 
 
 def _fmt_pitch_deg(deg: float, *, is_level: bool = False) -> str:
+    """Format pitch as a horizon-relative nose reading (distinct from steering instructions)."""
     if is_level or abs(deg) <= LEVEL_ENTER_DEG:
-        return pick('피치 수평', 'Pitch level')
+        return pick('기수 수평', 'Nose level')
     val = max(1, int(round(abs(deg))))
     deg_s = format_degrees(val)
     if deg > 0.0:
-        return t('피치 위 {deg}', 'Pitch up {deg}', deg=deg_s)
-    return t('피치 아래 {deg}', 'Pitch down {deg}', deg=deg_s)
+        return t('기수 수평 위 {deg}', 'Nose {deg} above horizon', deg=deg_s)
+    return t('기수 수평 아래 {deg}', 'Nose {deg} below horizon', deg=deg_s)
 
 
 def _fmt_roll_deg(deg: float, *, is_level: bool = False) -> str:
@@ -293,7 +294,7 @@ class AttitudeSpeechMonitor:
 
         if pitch_f is not None:
             if pitch_just_leveled:
-                step_parts.append(pick('피치 수평', 'Pitch level'))
+                step_parts.append(pick('기수 수평', 'Nose level'))
                 self._spoken_pitch = pitch_f
                 self._last_pitch_step = 0.0
             elif self._pitch_moving and can_step and prev_pitch is not None:

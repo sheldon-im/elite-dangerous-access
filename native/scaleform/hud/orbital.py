@@ -600,10 +600,14 @@ def format_pitch_korean(pitch_deg: float | None, *, level_tol: float = 2.5) -> s
     if pitch_deg is None:
         return None
     if abs(pitch_deg) <= level_tol:
-        return _pick('피치 수평', 'Pitch level')
+        return _pick('기수 수평', 'Nose level')
     deg_i = max(1, int(round(abs(pitch_deg))))
     deg_txt = _format_degrees(deg_i)
-    return _t('피치 위 {}', 'Pitch up {}', deg_txt) if pitch_deg > 0 else _t('피치 아래 {}', 'Pitch down {}', deg_txt)
+    return (
+        _t('기수 수평 위 {}', 'Nose {} above horizon', deg_txt)
+        if pitch_deg > 0
+        else _t('기수 수평 아래 {}', 'Nose {} below horizon', deg_txt)
+    )
 
 
 def format_roll_korean(roll_deg: float | None, *, level_tol: float = 2.5) -> str | None:

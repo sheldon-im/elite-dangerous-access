@@ -182,6 +182,12 @@ class PlanetaryFlightMonitor:
 
         if orbital_active:
             pitch_deg = getattr(orbital_snap, 'pitch_deg', None)
+            raw_roll = getattr(orbital_snap, 'roll_deg', None)
+            roll_deg = (
+                float(raw_roll)
+                if isinstance(raw_roll, (int, float)) and not isinstance(raw_roll, bool) and math.isfinite(raw_roll)
+                else None
+            )
             gravity_g = getattr(orbital_snap, 'gravity_g', None)
             lg_shown = bool(getattr(orbital_snap, 'landing_guide_shown', False))
             lg_state = int(getattr(orbital_snap, 'landing_guide_state', 0) or 0)
@@ -190,12 +196,20 @@ class PlanetaryFlightMonitor:
             lg_feedback = self._clean_landing_feedback(getattr(orbital_snap, 'landing_feedback', None))
         else:
             pitch_deg = None
+            roll_deg = None
             gravity_g = None
             lg_shown = False
             lg_state = 0
             suitable = False
             lg_locked = False
             lg_feedback = ''
+
+        is_inverted = roll_deg is not None and abs(roll_deg) > 90.0
+        roll_upright_side = (
+            (pick('왼쪽으로', 'left') if roll_deg > 0.0 else pick('오른쪽으로', 'right'))
+            if is_inverted
+            else ''
+        )
 
         raw_dist = None
         speed_ms = None
@@ -397,15 +411,19 @@ class PlanetaryFlightMonitor:
                         and (now - self._last_low_oc_warn_at) >= 12.0):
                     self._last_low_oc_warn_at = now
                     alt_km = max(1, int(round(alt_m / 1000.0)))
-                    alerts.append((
-                        t(
+                    if is_inverted:
+                        climb_msg = t(
+                            '고도 아직 {km}킬로미터입니다. 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 100킬로미터까지 기수를 위로 유지하세요',
+                            'Altitude still {km} kilometers. Ship inverted, roll {side} upright first, then keep pitching up to 100 kilometers above drop line',
+                            km=alt_km, side=roll_upright_side,
+                        )
+                    else:
+                        climb_msg = t(
                             '고도 아직 {km}킬로미터입니다. 이탈선 위 100킬로미터까지 기수를 위로 유지하세요',
                             'Altitude still {km} kilometers. Keep pitching up to 100 kilometers above drop line',
                             km=alt_km,
-                        ),
-                        WARNING,
-                        'planet:climb_hold',
-                    ))
+                        )
+                    alerts.append((climb_msg, WARNING, 'planet:climb_hold'))
                 # Crossing DRP 30km upward while climbing out
                 if (verbosity != 'quiet' and far_target and not self._drp_climb_announced
                         and prev_alt is not None and prev_alt < 30_000.0 <= alt_m):
@@ -451,15 +469,19 @@ class PlanetaryFlightMonitor:
             if self._in_dive_corridor and not was_in_dive and (now - self._last_dive_announce_at) >= 15.0:
                 self._last_dive_announce_at = now
                 target_pitch = max(30, min(42, int(round(slope_deg or 35.0))))
-                alerts.append((
-                    t(
+                if is_inverted:
+                    dive_msg = t(
+                        '지금 하강 시작! 목표 {dist}킬로미터, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 피치 아래 {pitch}도로 내려가세요',
+                        'Start descent now! Target {dist} kilometers, ship inverted, roll {side} upright first, then pitch down {pitch} degrees',
+                        dist=int(round(target_dist_km)), pitch=target_pitch, side=roll_upright_side,
+                    )
+                else:
+                    dive_msg = t(
                         '지금 하강 시작! 목표 {dist}킬로미터, 피치 아래 {pitch}도로 내려가세요',
                         'Start descent now! Target {dist} kilometers, pitch down {pitch} degrees',
                         dist=int(round(target_dist_km)), pitch=target_pitch,
-                    ),
-                    FOCUS + 10,
-                    'planet:glide_window',
-                ))
+                    )
+                alerts.append((dive_msg, FOCUS + 10, 'planet:glide_window'))
             elif (not self._in_dive_corridor and slope_deg is not None and slope_deg > DIVE_SLOPE_HOLD_MAX_DEG
                   and alt_m is not None and 30_000.0 <= alt_m <= 250_000.0
                   and (now - self._last_overhead_warn_at) >= 15.0):
@@ -509,18 +531,26 @@ class PlanetaryFlightMonitor:
         if (supercruise or glide_mode) and pitch_deg is not None:
             if pitch_deg <= -52.0 and (now - self._last_steep_warn_at) >= 6.0:
                 self._last_steep_warn_at = now
-                alerts.append((
-                    pick('하강 각도 너무 가파름, 기수를 올리세요', 'Descent angle too steep, pitch up'),
-                    WARNING,
-                    'planet:too_steep',
-                ))
+                if is_inverted:
+                    steep_msg = t(
+                        '하강 각도 너무 가파름, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 기수를 올리세요',
+                        'Descent angle too steep, ship inverted, roll {side} upright first, then pitch up',
+                        side=roll_upright_side,
+                    )
+                else:
+                    steep_msg = pick('하강 각도 너무 가파름, 기수를 올리세요', 'Descent angle too steep, pitch up')
+                alerts.append((steep_msg, WARNING, 'planet:too_steep'))
             elif glide_mode and pitch_deg >= -7.0 and (now - self._last_shallow_warn_at) >= 6.0:
                 self._last_shallow_warn_at = now
-                alerts.append((
-                    pick('하강 각도 너무 완만함, 기수를 약간 내리세요', 'Descent angle too shallow, pitch down slightly'),
-                    WARNING,
-                    'planet:too_shallow',
-                ))
+                if is_inverted:
+                    shallow_msg = t(
+                        '하강 각도 너무 완만함, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 기수를 약간 내리세요',
+                        'Descent angle too shallow, ship inverted, roll {side} upright first, then pitch down slightly',
+                        side=roll_upright_side,
+                    )
+                else:
+                    shallow_msg = pick('하강 각도 너무 완만함, 기수를 약간 내리세요', 'Descent angle too shallow, pitch down slightly')
+                alerts.append((shallow_msg, WARNING, 'planet:too_shallow'))
 
         # 5. Glide altitude milestones & completion
         if glide_mode and alt_m is not None and prev_alt is not None and alt_m < prev_alt and verbosity != 'quiet':
@@ -601,15 +631,19 @@ class PlanetaryFlightMonitor:
                     and speed_ms is not None and speed_ms >= 35.0
                     and (now - self._last_pullup_warn_at) >= 5.0):
                 self._last_pullup_warn_at = now
-                alerts.append((
-                    t(
+                if is_inverted:
+                    pullup_msg = t(
+                        '저고도 하강 주의! 고도 {alt}미터, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 기수를 올리세요',
+                        'Low altitude descent warning! Altitude {alt} meters, ship inverted, roll {side} upright first, then pull up',
+                        alt=max(0, int(round(alt_m))), side=roll_upright_side,
+                    )
+                else:
+                    pullup_msg = t(
                         '저고도 하강 주의! 고도 {alt}미터, 기수를 올리세요',
                         'Low altitude descent warning! Altitude {alt} meters, pull up',
                         alt=max(0, int(round(alt_m))),
-                    ),
-                    CRITICAL,
-                    'planet:pull_up',
-                ))
+                    )
+                alerts.append((pullup_msg, CRITICAL, 'planet:pull_up'))
             elif prev_alt is not None and alt_m < prev_alt and verbosity != 'quiet':
                 thresholds = GPWS_LANDING_THRESHOLDS_M if (landing_gear or lg_shown) else GPWS_CRUISE_THRESHOLDS_M
                 min_gap = 0.6 if alt_m <= 25.0 else 1.0

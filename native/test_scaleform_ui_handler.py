@@ -2712,7 +2712,7 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         self.assertIn('Dromi 3 a', txt_inv)
         self.assertIn('중력 0.41G', txt_inv)
         self.assertIn('고도 165m', txt_inv)
-        self.assertIn('피치 아래 11도', txt_inv)
+        self.assertIn('기수 수평 아래 11도', txt_inv)
         self.assertIn('기체 뒤집힘 오른쪽으로 롤 177도', txt_inv)
         self.assertIn('방위 40도', txt_inv)
         self.assertIn('질량 잠금', txt_inv)

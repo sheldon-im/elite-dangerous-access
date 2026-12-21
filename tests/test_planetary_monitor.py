@@ -686,6 +686,72 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
                 )
                 self.assertTrue(r_ch_fire.terrain_ready_chime)
 
+    def test_inverted_ship_pitch_advice_rolls_upright_first_ko_en(self):
+        cases = (
+            ('ko', '기체 뒤집힘', '오른쪽으로 롤해 정자세로 세운 뒤', '왼쪽으로 롤해 정자세로 세운 뒤'),
+            ('en', 'ship inverted', 'roll right upright first', 'roll left upright first'),
+        )
+        for lang, inv_tok, right_tok, left_tok in cases:
+            with self.subTest(lang=lang), use_language(lang):
+                # 1. Steep descent inverted right-roll-needed (-103 deg)
+                mon = PlanetaryFlightMonitor()
+                mon.update(
+                    _orb(pitch=-30.0, roll=0.0), body_name='Matet 3', altitude_m=80_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='120km'),
+                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=0.0,
+                )
+                r_steep = mon.update(
+                    _orb(pitch=-55.0, roll=-103.0), body_name='Matet 3', altitude_m=50_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='90km'),
+                    compass_snap=_cmp(in_front=True, el=-40.0), now_mono=2.0,
+                )
+                steep_txt = next(t for t, _, k in r_steep.alerts if k == 'planet:too_steep')
+                self.assertIn(inv_tok, steep_txt.lower())
+                self.assertIn(right_tok, steep_txt.lower())
+
+                # Boundary: |roll| == 90.0 is NOT inverted; |roll| == 90.5 IS inverted
+                mon_b = PlanetaryFlightMonitor()
+                mon_b.update(_orb(pitch=-30.0, roll=90.0), body_name='Matet 3', altitude_m=60_000.0, supercruise=True, now_mono=0.0)
+                r_90 = mon_b.update(_orb(pitch=-55.0, roll=90.0), body_name='Matet 3', altitude_m=50_000.0, supercruise=True, now_mono=1.0)
+                txt_90 = next(t for t, _, k in r_90.alerts if k == 'planet:too_steep')
+                self.assertNotIn(inv_tok, txt_90.lower())
+                r_905 = mon_b.update(_orb(pitch=-55.0, roll=90.5), body_name='Matet 3', altitude_m=49_000.0, supercruise=True, now_mono=8.0)
+                txt_905 = next(t for t, _, k in r_905.alerts if k == 'planet:too_steep')
+                self.assertIn(inv_tok, txt_905.lower())
+                self.assertIn(left_tok, txt_905.lower())
+
+                # 2. Shallow glide inverted (+145 deg -> roll left upright first)
+                mon_gl = PlanetaryFlightMonitor()
+                mon_gl.update(_orb(pitch=-35.0, roll=145.0), body_name='Matet 3', altitude_m=24_000.0, glide_mode=True, now_mono=0.0)
+                r_sh = mon_gl.update(_orb(pitch=-5.0, roll=145.0), body_name='Matet 3', altitude_m=22_000.0, glide_mode=True, now_mono=1.0)
+                sh_txt = next(t for t, _, k in r_sh.alerts if k == 'planet:too_shallow')
+                self.assertIn(inv_tok, sh_txt.lower())
+                self.assertIn(left_tok, sh_txt.lower())
+
+                # 3. Low-altitude pull-up inverted (-120 deg -> roll right upright first)
+                mon_pu = PlanetaryFlightMonitor()
+                mon_pu.update(_orb(pitch=-2.0, roll=-120.0), body_name='Matet 3', altitude_m=300.0, hud_snap=_hud(speed='15'), now_mono=0.0)
+                r_pu = mon_pu.update(_orb(pitch=-18.0, roll=-120.0), body_name='Matet 3', altitude_m=260.0, hud_snap=_hud(speed='120'), now_mono=1.0)
+                pu_txt = next(t for t, _, k in r_pu.alerts if k == 'planet:pull_up')
+                self.assertIn(inv_tok, pu_txt.lower())
+                self.assertIn(right_tok, pu_txt.lower())
+
+                # 4. Climb-hold warning inverted (+130 deg -> roll left upright first)
+                mon_cl = PlanetaryFlightMonitor()
+                mon_cl.update(_orb(pitch=25.0, roll=130.0), body_name='Matet 3', altitude_m=5_000.0, supercruise=True, hud_snap=_hud(cruise_dist='3.85Mm'), now_mono=0.0)
+                r_cl = mon_cl.update(_orb(pitch=5.0, roll=130.0), body_name='Matet 3', altitude_m=18_000.0, supercruise=True, hud_snap=_hud(cruise_dist='3.85Mm'), now_mono=2.0)
+                cl_txt = next(t for t, _, k in r_cl.alerts if k == 'planet:climb_hold')
+                self.assertIn(inv_tok, cl_txt.lower())
+                self.assertIn(left_tok, cl_txt.lower())
+
+                # 5. Glide-window dive cue inverted (-110 deg -> roll right upright first)
+                mon_gw = PlanetaryFlightMonitor()
+                mon_gw.update(_orb(pitch=0.0, roll=-110.0), body_name='Matet 3', altitude_m=60_000.0, supercruise=True, hud_snap=_hud(cruise_dist='250km'), compass_snap=_cmp(in_front=True, el=-15.0), now_mono=0.0)
+                r_gw = mon_gw.update(_orb(pitch=0.0, roll=-110.0), body_name='Matet 3', altitude_m=60_000.0, supercruise=True, hud_snap=_hud(cruise_dist='100km'), compass_snap=_cmp(in_front=True, el=-37.0), now_mono=2.0)
+                gw_txt = next(t for t, _, k in r_gw.alerts if k == 'planet:glide_window')
+                self.assertIn(inv_tok, gw_txt.lower())
+                self.assertIn(right_tok, gw_txt.lower())
+
 
 if __name__ == '__main__':
     unittest.main()

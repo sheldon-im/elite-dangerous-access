@@ -240,12 +240,12 @@ class Part1BilingualAndControlFlowTests(unittest.TestCase):
             self.assertFalse(_HANGUL_RE.search(txt_fb_en))
 
             txt_inv_en = format_orbital_hud(inv)
-            self.assertIn('Pitch down 12 degrees', txt_inv_en)
+            self.assertIn('Nose 12 degrees below horizon', txt_inv_en)
             self.assertIn('Inverted, roll right 175 degrees', txt_inv_en)
             self.assertIn('Heading 270 degrees west', txt_inv_en)
             self.assertFalse(_HANGUL_RE.search(txt_inv_en))
 
-            self.assertEqual(format_pitch_korean(0.0), 'Pitch level')
+            self.assertEqual(format_pitch_korean(0.0), 'Nose level')
             self.assertEqual(format_roll_korean(0.0), 'Roll level')
             self.assertEqual(format_heading_korean(180.0), 'Heading 180 degrees south')
             self.assertIn('not active', format_orbital_hud(OrbitalHudSnapshot(active=False)))

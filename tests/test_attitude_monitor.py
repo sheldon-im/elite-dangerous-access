@@ -27,7 +27,7 @@ class AttitudeSpeechMonitorTests(unittest.TestCase):
         self.assertEqual(len(alerts), 1)
         self.assertIn('기체 뒤집힘', alerts[0][0])
         self.assertIn('왼쪽으로 롤 177도', alerts[0][0])
-        self.assertIn('피치 아래 11도', alerts[0][0])
+        self.assertIn('기수 수평 아래 11도', alerts[0][0])
 
     def test_pitch_15_deg_steps_level_crossing_and_exact_settle_only_changed_axis(self):
         mon = AttitudeSpeechMonitor()
@@ -35,11 +35,11 @@ class AttitudeSpeechMonitorTests(unittest.TestCase):
 
         # Level crossing through 0 deg
         a1 = mon.update(_orb(pitch=0.5, roll=20.0, heading=40.0), now_mono=0.4)
-        self.assertEqual([t for t, _, _ in a1], ['피치 수평'])
+        self.assertEqual([t for t, _, _ in a1], ['기수 수평'])
 
         # Cross +15 deg -> exact 15 deg step
         a2 = mon.update(_orb(pitch=16.0, roll=20.0, heading=40.0), now_mono=0.9)
-        self.assertEqual([t for t, _, _ in a2], ['피치 위 15도'])
+        self.assertEqual([t for t, _, _ in a2], ['기수 수평 위 15도'])
 
         # Jittering around 15 deg does NOT chatter
         self.assertEqual(mon.update(_orb(pitch=14.9, roll=20.0, heading=40.0), now_mono=1.3), [])
@@ -47,12 +47,12 @@ class AttitudeSpeechMonitorTests(unittest.TestCase):
 
         # Cross +30 deg -> exact 30 deg step
         a3 = mon.update(_orb(pitch=31.0, roll=20.0, heading=40.0), now_mono=2.1)
-        self.assertEqual([t for t, _, _ in a3], ['피치 위 30도'])
+        self.assertEqual([t for t, _, _ in a3], ['기수 수평 위 30도'])
 
         # Stop moving at +34.2 deg; after 0.28s settle -> exact settled pitch only (no roll/heading!)
         self.assertEqual(mon.update(_orb(pitch=34.2, roll=20.0, heading=40.0), now_mono=2.3), [])
         a4 = mon.update(_orb(pitch=34.2, roll=20.0, heading=40.0), now_mono=2.65)
-        self.assertEqual([t for t, _, _ in a4], ['피치 위 34도'])
+        self.assertEqual([t for t, _, _ in a4], ['기수 수평 위 34도'])
 
     def test_inverted_recovery_and_combined_full_level_announcement(self):
         mon = AttitudeSpeechMonitor()
@@ -113,7 +113,7 @@ class AttitudeSpeechMonitorTests(unittest.TestCase):
         with use_language('en'):
             mon = AttitudeSpeechMonitor()
             inv = mon.update(_orb(pitch=-10.7, roll=176.7, heading=40.0), now_mono=0.0)
-            self.assertEqual([t for t, _, _ in inv], ['Ship inverted, roll left 177 degrees, Pitch down 11 degrees'])
+            self.assertEqual([t for t, _, _ in inv], ['Ship inverted, roll left 177 degrees, Nose 11 degrees below horizon'])
 
             up = mon.update(_orb(pitch=-11.0, roll=-72.0, heading=40.0), now_mono=0.5)
             self.assertEqual([t for t, _, _ in up], ['Upright recovered, Roll right 72 degrees'])
@@ -125,12 +125,36 @@ class AttitudeSpeechMonitorTests(unittest.TestCase):
             self.assertEqual([t for t, _, _ in full], ['Fully level'])
 
             p15 = mon.update(_orb(pitch=16.0, roll=1.0, heading=40.0), now_mono=2.0)
-            self.assertEqual([t for t, _, _ in p15], ['Pitch up 15 degrees'])
+            self.assertEqual([t for t, _, _ in p15], ['Nose 15 degrees above horizon'])
 
             mon_h = AttitudeSpeechMonitor()
             mon_h.update(_orb(pitch=0.0, roll=0.0, heading=6.0), now_mono=0.0)
             h0 = mon_h.update(_orb(pitch=0.0, roll=0.0, heading=356.0), now_mono=0.5)
             self.assertEqual([t for t, _, _ in h0], ['Heading 0 degrees North'])
+
+    def test_pitch_readings_stay_distinct_from_beacon_instructions_ko_en(self):
+        from elite_access.attitude_monitor import _fmt_pitch_deg
+        from elite_access.enhanced_beacon.speech import format_turn_directive
+        from native.scaleform.hud.orbital import format_pitch_korean
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                for deg in (15.0, -15.0, 30.0, -30.0):
+                    att_read = _fmt_pitch_deg(deg)
+                    hud_read = format_pitch_korean(deg)
+                    self.assertEqual(att_read, hud_read)
+                    beacon_cmd = format_turn_directive(
+                        SimpleNamespace(
+                            active=True,
+                            in_front=True,
+                            azimuth_deg=0.0,
+                            elevation_deg=deg,
+                            off_axis_deg=abs(deg),
+                        ),
+                    )
+                    self.assertNotEqual(att_read, beacon_cmd)
+                    self.assertNotEqual(hud_read, beacon_cmd)
+                self.assertEqual(_fmt_pitch_deg(0.0), format_pitch_korean(0.0))
 
 
 if __name__ == '__main__':
