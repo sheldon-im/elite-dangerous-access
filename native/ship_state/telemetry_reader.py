@@ -6,6 +6,7 @@ import struct
 from typing import Any
 
 from elite_access.native_client import NativeReadError
+from native.build_profiles import resolve_cargo_bay_offsets
 from native.collision_bridge import _is_orthonormal_basis
 from native.datastore_bridge import _is_plausible_user_ptr, _read_chunked
 from native.menu_watch_probe import PacketAnchorChanged
@@ -26,6 +27,7 @@ from .constants import (
     _COCKPIT_INFO_CTRL_VT_BY_BUILD,
     _COMP_ENTITY_OFFSET,
     _COMPONENT_SUBSPANS,
+    _component_subspan_for_build,
     _DC_ACTIVE_ID_OFF,
     _DC_AUTO_DOCK_OFF,
     _DC_AUTO_LAUNCH_OFF,
@@ -340,7 +342,7 @@ class ShipTelemetryReaderMixin:
             cached = self._comp_slot_cache.get(name)
             fast_off = cached[1] if (cached is not None and cached[0] == slab) else sp.instance_offset
             try:
-                sub_entry = _COMPONENT_SUBSPANS.get(name) if use_batch else None
+                sub_entry = _component_subspan_for_build(name, str(build_id)) if use_batch else None
                 if sub_entry is not None:
                     tot_sz, spans = sub_entry
                     owner_slot = mb + sp.pool_rva + sp.slab_offset
@@ -411,7 +413,8 @@ class ShipTelemetryReaderMixin:
 
         # Resolve components & batch Wave 2 1-hop dependent pointers + Cobra strings
         vh = _read_verified('VesselHeatComponent', 0x1A0)
-        cb = _read_verified('CargoBuckets', 0x300)
+        cb_off = resolve_cargo_bay_offsets(str(build_id))
+        cb = _read_verified('CargoBuckets', cb_off.read_size) if cb_off is not None else None
         sp_read = _read_verified('ShipPhysicsComponent', 0x480)
         ds = _read_verified('DefenceSystem', _DEFENCE_READ_SIZE)
         sp_comp = _read_verified('ShipPersonalisationComponent', _PERSONALISATION_READ_SIZE)
@@ -507,13 +510,14 @@ class ShipTelemetryReaderMixin:
                 )
 
         # 3. CargoBuckets
-        if cb is not None and _entity_matches(cb[1]):
+        if cb is not None and cb_off is not None and _entity_matches(cb[1]):
             _, buf = cb
-            cap = struct.unpack_from('<i', buf, _CARGO_CAP_OFF)[0]
-            used = struct.unpack_from('<i', buf, _CARGO_USED_OFF)[0]
-            mass = _clean_float(struct.unpack_from('<f', buf, _CARGO_MASS_OFF)[0], min_v=0.0, max_v=5000.0)
-            if 0 <= cap <= 2000 and 0 <= used <= 2000:
-                cargo_view = ShipCargoView(used=int(used), capacity=int(cap), mass_tonnes=mass or 0.0)
+            if len(buf) >= max(cb_off.cap_off, cb_off.used_off, cb_off.mass_off) + 4:
+                cap = struct.unpack_from('<i', buf, cb_off.cap_off)[0]
+                used = struct.unpack_from('<i', buf, cb_off.used_off)[0]
+                mass = _clean_float(struct.unpack_from('<f', buf, cb_off.mass_off)[0], min_v=0.0, max_v=5000.0)
+                if 0 <= cap <= 2000 and 0 <= used <= 2000:
+                    cargo_view = ShipCargoView(used=int(used), capacity=int(cap), mass_tonnes=mass or 0.0)
 
         # 4. ShipPhysicsComponent -> physics_body (4x4 matrix, linear/angular velocity, mass)
         if sp_read is not None and _entity_matches(sp_read[1]):

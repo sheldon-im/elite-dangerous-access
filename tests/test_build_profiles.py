@@ -16,11 +16,15 @@ sys.path[:0] = [str(ROOT / 'src'), str(ROOT)]
 from native.build_profiles import (
     BuildProfileError,
     MAX_PROFILE_BYTES,
+    clear_build_profile_cache,
     compute_content_sha256,
+    get_cached_build_profile,
     is_valid_build_id,
     load_build_profile,
     load_build_profile_from_file,
     parse_hex_int,
+    resolve_cargo_bay_offsets,
+    resolve_location_targeting_offsets,
     validate_profile_dict,
 )
 from native.collision_bridge import KNOWN_COLLISION_WARNING_POOLS_BY_BUILD
@@ -211,6 +215,35 @@ class BuildProfilesTests(unittest.TestCase):
         extra_pool['content_sha256'] = compute_content_sha256(extra_pool)
         with self.assertRaisesRegex(BuildProfileError, 'unexpected_pool_entry_key'):
             validate_profile_dict(extra_pool)
+
+        # Duplicate pool name within the same group
+        dup_pool = copy.deepcopy(base_dict)
+        dup_pool['pools']['route'].append(copy.deepcopy(dup_pool['pools']['route'][0]))
+        dup_pool['content_sha256'] = compute_content_sha256(dup_pool)
+        with self.assertRaisesRegex(BuildProfileError, 'duplicate_pool_name'):
+            validate_profile_dict(dup_pool)
+
+        # Missing explicit vtable_rva key on PoolEntry
+        no_vt_pool = copy.deepcopy(base_dict)
+        del no_vt_pool['pools']['route'][0]['vtable_rva']
+        no_vt_pool['content_sha256'] = compute_content_sha256(no_vt_pool)
+        with self.assertRaisesRegex(BuildProfileError, 'missing_pool_vtable_rva'):
+            validate_profile_dict(no_vt_pool)
+
+        # Deep immutability & cache lifecycle
+        clear_build_profile_cache()
+        cached_a = get_cached_build_profile(BUILD_4502)
+        cached_b = get_cached_build_profile(BUILD_4502)
+        self.assertIsNotNone(cached_a)
+        self.assertIs(cached_a, cached_b)
+        assert cached_a is not None
+        with self.assertRaises(TypeError):
+            cached_a.singletons['X'] = 1  # type: ignore[index]
+        with self.assertRaises(TypeError):
+            cached_a.struct_offsets['cargo_bay']['cap_rel_58'] = 0  # type: ignore[index]
+        clear_build_profile_cache()
+        self.assertIsNone(resolve_cargo_bay_offsets('0' * 64))
+        self.assertIsNone(resolve_location_targeting_offsets('0' * 64))
 
         # Inconsistent duplicated radar_visible_offset
         inconsistent = copy.deepcopy(base_dict)

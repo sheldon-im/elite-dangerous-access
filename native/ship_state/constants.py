@@ -6,6 +6,7 @@ import re
 import struct
 
 from elite_access.native_client import NativeReadError
+from native.build_profiles import resolve_cargo_bay_offsets, resolve_location_targeting_offsets
 from native.datastore_bridge import _is_plausible_user_ptr, _packet_invalidated
 from native.menu_watch_probe import PacketAnchorChanged
 from native.sensor_transforms import _read_batch_chunked
@@ -481,6 +482,33 @@ def _read_cobra_ref_strings_batch(
     return out
 
 
+def _component_subspan_for_build(
+    comp_name: str,
+    build_id: str,
+) -> tuple[int, tuple[tuple[int, int], ...]] | None:
+    """Return build-resolved ``(read_size, subspans)`` for ``comp_name``, failing closed."""
+    if comp_name == 'CargoBuckets':
+        cb_off = resolve_cargo_bay_offsets(build_id)
+        if cb_off is None:
+            return None
+        lo = min(cb_off.cap_off, cb_off.used_off, cb_off.mass_off)
+        hi = max(cb_off.cap_off, cb_off.used_off, cb_off.mass_off) + 4
+        if hi - lo <= 0x40:
+            cargo_spans: tuple[tuple[int, int], ...] = ((0x00, 0x40), (lo, hi - lo))
+        else:
+            cargo_spans = ((0x00, 0x40), (cb_off.cap_off, 4), (cb_off.used_off, 4), (cb_off.mass_off, 4))
+        return (cb_off.read_size, cargo_spans)
+    if comp_name == 'LocationTargetingSystem':
+        lts_off = resolve_location_targeting_offsets(build_id)
+        if lts_off is None:
+            return None
+        return (
+            lts_off.read_size,
+            ((0x00, 0x40), (lts_off.map_count_off, 0x18), (lts_off.locked_id_off, 4)),
+        )
+    return _COMPONENT_SUBSPANS.get(comp_name)
+
+
 def _prefetch_ship_components(
     session,
     *,
@@ -493,10 +521,14 @@ def _prefetch_ship_components(
     """Batch-read all steady-state ship components + cached HUD/InfoCtrl sub-spans in one wave."""
     w1_reqs: list[tuple[int, int, int, int, int]] = []
     w1_meta: list[tuple[str, int, int, int, tuple[tuple[int, int], ...], int | None, bool]] = []
-    for comp_name, (tot_sz, spans) in _COMPONENT_SUBSPANS.items():
+    for comp_name in _COMPONENT_SUBSPANS:
         entry = resolved_slabs.get(comp_name)
         if entry is None:
             continue
+        sub_entry = _component_subspan_for_build(comp_name, str(build_id))
+        if sub_entry is None:
+            continue
+        tot_sz, spans = sub_entry
         sp, slab = entry
         cached = comp_slot_cache.get(comp_name)
         fast_off = cached[1] if (cached is not None and cached[0] == slab) else sp.instance_offset

@@ -19,10 +19,12 @@ Pure read-only ``ModuleWatchSession`` reads only; fail-closed on unknown builds 
 """
 from __future__ import annotations
 
+import logging
 import struct
 from typing import Any
 
 from elite_access.native_client import NativeReadError
+from native.build_profiles import resolve_cargo_bay_offsets
 from native.datastore_bridge import _is_plausible_user_ptr, _read_chunked
 from native.menu_watch_probe import PacketAnchorChanged
 from native.ship_state.constants import (
@@ -73,12 +75,15 @@ _MOD_IF_DESC_REL_OFF = _MOD_ITEM_DESC_PTR_OFF - _MOD_SLOT_NAME_PTR_OFF  # 0x20
 _ITEM_DESC_SYMBOL_OFF = 0x80
 _MAX_MODULE_SLOTS = 128
 
+# Legacy ed5a8f8c CargoBayComponent offsets (kept for compatibility; runtime uses BuildProfile resolver).
+# Note: ``stolen`` flag (+0x38) remains pending live 4.5.0.2 gameplay confirmation.
 _CARGO_VEC_COUNT_OFF = 0x3D8
 _CARGO_VEC_DATA_OFF = 0x3E0
 _CARGO_ITEM_STRIDE = 0x60
 _CARGO_ITEM_NAME_OFF = 0x18
 _CARGO_ITEM_STOLEN_OFF = 0x38
 _MAX_CARGO_CANISTERS = 512
+_LOGGER = logging.getLogger(__name__)
 
 # Cosmetic / rig / external-FX slots excluded from player gameplay module list
 _IGNORED_SLOT_SUBSTRINGS: tuple[str, ...] = (
@@ -146,6 +151,7 @@ class NativeLoadoutCargoReader:
         # Signature cache: (mm_if, mod_arr, tuple_of_non_zero_(idx, mod_if)) -> tuple[ModuleItemView, ...]
         self._module_sig: tuple[Any, ...] | None = None
         self._cached_modules: tuple[ModuleItemView, ...] = ()
+        self._logged_cargo_reject_builds: set[str] = set()
 
     def invalidate(self) -> None:
         self.pool_registry.invalidate()
@@ -318,6 +324,15 @@ class NativeLoadoutCargoReader:
         specs = self._pools_by_build.get(build_id)
         if not specs:
             return None
+        cb_off = resolve_cargo_bay_offsets(build_id)
+        if cb_off is None:
+            if build_id not in self._logged_cargo_reject_builds:
+                self._logged_cargo_reject_builds.add(build_id)
+                _LOGGER.warning(
+                    'NativeLoadoutCargoReader rejected cargo read (build=%s reason=unsupported_cargo_build)',
+                    str(build_id)[:12],
+                )
+            return None
         mb = getattr(session, 'module_base', None)
         if not isinstance(mb, int) or mb <= 0:
             return None
@@ -339,11 +354,11 @@ class NativeLoadoutCargoReader:
 
         try:
             vec_raw = session.read(
-                cb_inst + _CARGO_VEC_COUNT_OFF,
+                cb_inst + cb_off.vec_count_off,
                 16,
                 cb_slot,
                 cb_slab,
-                (cb_inst - cb_slab) + _CARGO_VEC_DATA_OFF + 0x40,
+                (cb_inst - cb_slab) + cb_off.vec_data_off + 0x40,
             )
             if len(vec_raw) < 16:
                 return None
@@ -352,12 +367,12 @@ class NativeLoadoutCargoReader:
                 return ()
             if count > _MAX_CARGO_CANISTERS or not _is_plausible_user_ptr(data_ptr):
                 return None
-            total_bytes = count * _CARGO_ITEM_STRIDE
+            total_bytes = count * cb_off.entry_stride
             items_raw = _read_chunked(
                 session,
                 data_ptr,
                 total_bytes,
-                cb_inst + _CARGO_VEC_DATA_OFF,
+                cb_inst + cb_off.vec_data_off,
                 data_ptr,
                 total_bytes + 0x100,
             )
@@ -371,16 +386,16 @@ class NativeLoadoutCargoReader:
         str_cache: dict[int, str] = {}
         entries: list[tuple[str, bool]] = []
         for idx in range(count):
-            base = idx * _CARGO_ITEM_STRIDE
-            name_ptr = struct.unpack_from('<Q', items_raw, base + _CARGO_ITEM_NAME_OFF)[0]
-            stolen_flag = bool(items_raw[base + _CARGO_ITEM_STOLEN_OFF])
+            base = idx * cb_off.entry_stride
+            name_ptr = struct.unpack_from('<Q', items_raw, base + cb_off.name_ptr_off)[0]
+            stolen_flag = bool(items_raw[base + cb_off.stolen_off])
             if not _is_plausible_user_ptr(name_ptr):
                 continue
             nm = str_cache.get(name_ptr)
             if nm is None:
                 nm = _read_cobra_ref_string(
                     session,
-                    data_ptr + base + _CARGO_ITEM_NAME_OFF,
+                    data_ptr + base + cb_off.name_ptr_off,
                     name_ptr,
                     max_len=96,
                 )

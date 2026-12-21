@@ -5,6 +5,7 @@ import struct
 import time
 
 from elite_access.native_client import NativeReadError
+from native.build_profiles import resolve_location_targeting_offsets
 from native.datastore_bridge import _is_plausible_user_ptr, _read_chunked
 from native.menu_watch_probe import PacketAnchorChanged
 from .constants import (
@@ -101,15 +102,21 @@ class CockpitTelemetryMixin:
         lt_body_addr = 0
         lt_radius_m: float | None = None
 
-        lts = _read_verified('LocationTargetingSystem', 0x420)
-        if lts is not None and _entity_matches(lts[1]):
+        lts_off = resolve_location_targeting_offsets(str(build_id))
+        lts = _read_verified('LocationTargetingSystem', lts_off.read_size) if lts_off is not None else None
+        if (
+            lts is not None
+            and lts_off is not None
+            and _entity_matches(lts[1])
+            and len(lts[1]) >= max(lts_off.map_buf_off + 8, lts_off.locked_id_off + 4)
+        ):
             lts_inst, lts_buf = lts
             lts_sub_va = lts_inst + _SUB_OFF
-            locked_id = int(struct.unpack_from('<i', lts_buf, _LTS_LOCKED_ID_OFF)[0])
-            raw_cnt = struct.unpack_from('<Q', lts_buf, _LTS_MAP_COUNT_OFF)[0]
+            locked_id = int(struct.unpack_from('<i', lts_buf, lts_off.locked_id_off)[0])
+            raw_cnt = struct.unpack_from('<Q', lts_buf, lts_off.map_count_off)[0]
             sys_target_count = int(raw_cnt) if raw_cnt <= 4096 else 0
-            map_cap = struct.unpack_from('<Q', lts_buf, _LTS_MAP_CAP_OFF)[0]
-            map_buf_ptr = struct.unpack_from('<Q', lts_buf, _LTS_MAP_BUF_OFF)[0]
+            map_cap = struct.unpack_from('<Q', lts_buf, lts_off.map_cap_off)[0]
+            map_buf_ptr = struct.unpack_from('<Q', lts_buf, lts_off.map_buf_off)[0]
             if locked_id >= 0:
                 cached_meta = self._nav_target_meta_cache
                 if cached_meta is not None and cached_meta[0] == locked_id and cached_meta[1] == map_buf_ptr:
@@ -123,7 +130,7 @@ class CockpitTelemetryMixin:
                                 session,
                                 map_buf_ptr,
                                 total_map_bytes,
-                                lts_inst + _LTS_MAP_BUF_OFF,
+                                lts_inst + lts_off.map_buf_off,
                                 map_buf_ptr,
                                 total_map_bytes + 0x200,
                             )

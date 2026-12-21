@@ -8,11 +8,13 @@ invalid hex values, oversized files, and checksum mismatches fail closed.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import functools
 import hashlib
 import json
 import logging
 from pathlib import Path
 import re
+from types import MappingProxyType
 from typing import Any, Mapping
 
 SCHEMA_VERSION = 1
@@ -156,6 +158,69 @@ def compute_content_sha256(payload: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
+_LEGACY_BUILD_ED5A = 'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63'
+_SUB_OBJECT_OFFSET = 0x58
+
+
+@dataclass(frozen=True)
+class CargoBayOffsets:
+    """Resolved per-build struct offsets for CargoBuckets / CargoBayComponent."""
+
+    cap_off: int
+    used_off: int
+    mass_off: int
+    read_size: int
+    vec_count_off: int
+    vec_data_off: int
+    entry_stride: int
+    name_ptr_off: int
+    stolen_off: int
+
+
+@dataclass(frozen=True)
+class LocationTargetingOffsets:
+    """Resolved per-build struct offsets for LocationTargetingSystem."""
+
+    map_count_off: int
+    map_cap_off: int
+    map_buf_off: int
+    locked_id_off: int
+    read_size: int
+
+
+_LEGACY_CARGO_BAY_OFFSETS_BY_BUILD: dict[str, CargoBayOffsets] = {
+    _LEGACY_BUILD_ED5A: CargoBayOffsets(
+        cap_off=_SUB_OBJECT_OFFSET + 0x288,
+        used_off=_SUB_OBJECT_OFFSET + 0x28C,
+        mass_off=_SUB_OBJECT_OFFSET + 0x298,
+        read_size=0x300,
+        vec_count_off=0x3D8,
+        vec_data_off=0x3E0,
+        entry_stride=0x60,
+        name_ptr_off=0x18,
+        stolen_off=0x38,
+    ),
+}
+
+_LEGACY_LOCATION_TARGETING_OFFSETS_BY_BUILD: dict[str, LocationTargetingOffsets] = {
+    _LEGACY_BUILD_ED5A: LocationTargetingOffsets(
+        map_count_off=_SUB_OBJECT_OFFSET + 0x2C0,
+        map_cap_off=_SUB_OBJECT_OFFSET + 0x2C8,
+        map_buf_off=_SUB_OBJECT_OFFSET + 0x2D0,
+        locked_id_off=_SUB_OBJECT_OFFSET + 0x38C,
+        read_size=0x420,
+    ),
+}
+
+
+def _freeze_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return MappingProxyType({k: _freeze_value(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_value(v) for v in value)
+    return value
+
+
 def _encode_nested_hex(value: Any) -> Any:
     if isinstance(value, bool) or value is None or isinstance(value, str):
         return value
@@ -209,6 +274,7 @@ def _parse_pools(raw: Any) -> dict[str, tuple[PoolEntry, ...]]:
         if not isinstance(grp, str) or not grp or not isinstance(items, list) or not items:
             raise BuildProfileError(f'invalid_pool_group:{grp}')
         entries: list[PoolEntry] = []
+        seen_names: set[str] = set()
         for idx, item in enumerate(items):
             if not isinstance(item, Mapping):
                 raise BuildProfileError(f'invalid_pool_entry:{grp}[{idx}]')
@@ -218,6 +284,11 @@ def _parse_pools(raw: Any) -> dict[str, tuple[PoolEntry, ...]]:
             name = item.get('name')
             if not isinstance(name, str) or not name:
                 raise BuildProfileError(f'invalid_pool_name:{grp}[{idx}]')
+            if name in seen_names:
+                raise BuildProfileError(f'duplicate_pool_name:{grp}:{name}')
+            seen_names.add(name)
+            if 'vtable_rva' not in item:
+                raise BuildProfileError(f'missing_pool_vtable_rva:{grp}[{idx}]')
             vt_raw = item.get('vtable_rva')
             vtable_rva = (
                 None if vt_raw is None
@@ -310,12 +381,12 @@ def validate_profile_dict(
         build_id=build_id,
         game_version=game_version,
         content_sha256=checksum,
-        singletons=singletons,
-        pools=pools,
-        scalars=scalars,
-        bridges=bridges,
-        scaleform_vtables=scaleform_vtables,
-        struct_offsets=struct_offsets,
+        singletons=_freeze_value(singletons),
+        pools=_freeze_value(pools),
+        scalars=_freeze_value(scalars),
+        bridges=_freeze_value(bridges),
+        scaleform_vtables=_freeze_value(scaleform_vtables),
+        struct_offsets=_freeze_value(struct_offsets),
     )
 
 
@@ -382,17 +453,143 @@ def load_build_profile(
     return None
 
 
+@functools.lru_cache(maxsize=8)
+def _load_bundled_profile_cached(build_id: str) -> BuildProfile | None:
+    return load_build_profile(build_id)
+
+
+def get_cached_build_profile(build_id: str | None) -> BuildProfile | None:
+    """Return a cached, deeply immutable bundled ``BuildProfile`` for ``build_id``."""
+    if not is_valid_build_id(build_id):
+        return None
+    return _load_bundled_profile_cached(build_id)
+
+
+def clear_build_profile_cache() -> None:
+    """Clear cached bundled ``BuildProfile`` lookups."""
+    _load_bundled_profile_cached.cache_clear()
+
+
+def _opt_nonneg_int(mapping: Mapping[str, Any], key: str) -> int | None:
+    val = mapping.get(key)
+    if type(val) is int and val >= 0:
+        return val
+    return None
+
+
+def resolve_cargo_bay_offsets(
+    build_id: str | None,
+    *,
+    profile: BuildProfile | None = None,
+) -> CargoBayOffsets | None:
+    """Resolve verified CargoBuckets/CargoBayComponent offsets for ``build_id``.
+
+    Uses ``profile`` (or cached bundled profile) when present, falls back to the
+    explicit legacy ``ed5a8f8c...`` table when no profile exists, and fails closed
+    (``None``) on unverified, partial, or unknown builds.
+    """
+    if profile is None:
+        if not is_valid_build_id(build_id):
+            return None
+        profile = get_cached_build_profile(build_id)
+    if profile is not None:
+        cb = profile.struct_offsets.get('cargo_bay')
+        if not isinstance(cb, Mapping):
+            return None
+        cap_rel = _opt_nonneg_int(cb, 'cap_rel_58')
+        used_rel = _opt_nonneg_int(cb, 'used_rel_58')
+        mass_rel = _opt_nonneg_int(cb, 'mass_rel_58')
+        vec_count = _opt_nonneg_int(cb, 'vec_count')
+        vec_data = _opt_nonneg_int(cb, 'vec_data')
+        entry_stride = _opt_nonneg_int(cb, 'entry_stride')
+        name_ptr = _opt_nonneg_int(cb, 'name_ptr')
+        stolen_raw = cb.get('stolen', 0x38)
+        stolen = stolen_raw if (type(stolen_raw) is int and stolen_raw >= 0) else None
+        if None in (cap_rel, used_rel, mass_rel, vec_count, vec_data, entry_stride, name_ptr, stolen):
+            return None
+        assert cap_rel is not None and used_rel is not None and mass_rel is not None
+        assert vec_count is not None and vec_data is not None
+        assert entry_stride is not None and name_ptr is not None and stolen is not None
+        if vec_data != vec_count + 8 or entry_stride < 0x40 or name_ptr + 8 > entry_stride or stolen >= entry_stride:
+            return None
+        cap_off = _SUB_OBJECT_OFFSET + cap_rel
+        used_off = _SUB_OBJECT_OFFSET + used_rel
+        mass_off = _SUB_OBJECT_OFFSET + mass_rel
+        read_size = max(0x300, (max(cap_off, used_off, mass_off) + 4 + 0x1F) & ~0x1F)
+        return CargoBayOffsets(
+            cap_off=cap_off,
+            used_off=used_off,
+            mass_off=mass_off,
+            read_size=read_size,
+            vec_count_off=vec_count,
+            vec_data_off=vec_data,
+            entry_stride=entry_stride,
+            name_ptr_off=name_ptr,
+            stolen_off=stolen,
+        )
+    return _LEGACY_CARGO_BAY_OFFSETS_BY_BUILD.get(build_id) if isinstance(build_id, str) else None
+
+
+def resolve_location_targeting_offsets(
+    build_id: str | None,
+    *,
+    profile: BuildProfile | None = None,
+) -> LocationTargetingOffsets | None:
+    """Resolve verified LocationTargetingSystem offsets for ``build_id``.
+
+    Uses ``profile`` (or cached bundled profile) when present, falls back to the
+    explicit legacy ``ed5a8f8c...`` table when no profile exists, and fails closed
+    (``None``) on unverified, partial, or unknown builds.
+    """
+    if profile is None:
+        if not is_valid_build_id(build_id):
+            return None
+        profile = get_cached_build_profile(build_id)
+    if profile is not None:
+        lts = profile.struct_offsets.get('location_targeting')
+        if not isinstance(lts, Mapping):
+            return None
+        cnt_rel = _opt_nonneg_int(lts, 'map_count_rel_58')
+        cap_rel = _opt_nonneg_int(lts, 'map_cap_rel_58')
+        buf_rel = _opt_nonneg_int(lts, 'map_buf_rel_58')
+        lock_rel = _opt_nonneg_int(lts, 'locked_id_rel_58')
+        if None in (cnt_rel, cap_rel, buf_rel, lock_rel):
+            return None
+        assert cnt_rel is not None and cap_rel is not None and buf_rel is not None and lock_rel is not None
+        if cap_rel != cnt_rel + 8 or buf_rel != cnt_rel + 16:
+            return None
+        cnt_off = _SUB_OBJECT_OFFSET + cnt_rel
+        cap_off = _SUB_OBJECT_OFFSET + cap_rel
+        buf_off = _SUB_OBJECT_OFFSET + buf_rel
+        lock_off = _SUB_OBJECT_OFFSET + lock_rel
+        read_size = max(0x420, (max(buf_off + 8, lock_off + 4) + 0x3F) & ~0x1F)
+        return LocationTargetingOffsets(
+            map_count_off=cnt_off,
+            map_cap_off=cap_off,
+            map_buf_off=buf_off,
+            locked_id_off=lock_off,
+            read_size=read_size,
+        )
+    return _LEGACY_LOCATION_TARGETING_OFFSETS_BY_BUILD.get(build_id) if isinstance(build_id, str) else None
+
+
 __all__ = [
     'BUNDLED_PROFILES_DIR',
     'BuildProfile',
     'BuildProfileError',
+    'CargoBayOffsets',
+    'LocationTargetingOffsets',
     'MAX_PROFILE_BYTES',
     'PoolEntry',
     'SCHEMA_VERSION',
+    'clear_build_profile_cache',
     'compute_content_sha256',
+    'get_cached_build_profile',
     'is_valid_build_id',
     'load_build_profile',
     'load_build_profile_from_file',
     'parse_hex_int',
+    'resolve_cargo_bay_offsets',
+    'resolve_location_targeting_offsets',
     'validate_profile_dict',
 ]
