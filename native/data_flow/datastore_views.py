@@ -229,11 +229,15 @@ def parse_location_route_view(
 
     hops: list[RouteHop] = []
     rt = gm.get('RouteTracker')
-    raw_hops = []
-    if isinstance(rt, dict):
-        raw_hops = _as_items(rt.get('hops') or rt.get('route') or rt.get('systems') or rt)
-    elif isinstance(rt, list):
+    raw_hops: list[Any] | tuple[Any, ...] = ()
+    if isinstance(rt, (list, tuple)):
         raw_hops = rt
+    elif isinstance(rt, dict):
+        for key in ('hops', 'route', 'systems'):
+            cand = rt.get(key)
+            if isinstance(cand, (list, tuple)):
+                raw_hops = cand
+                break
     for entry in raw_hops:
         if isinstance(entry, str):
             nm = parse_clean_text(entry)
