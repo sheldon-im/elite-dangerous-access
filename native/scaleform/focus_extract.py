@@ -567,6 +567,11 @@ def _extract_focused_node_hit(
         expanded = states.get('_expanded')
         if extra_expanded is not None:
             expanded = extra_expanded
+        if root_class == 'MapUIApp' and short_cls in ('LHSMenuButton', 'RHSMenuButton'):
+            # MapUIApp drawer buttons inherit Toggle solely to highlight open menus.
+            toggled = None
+            if extra_expanded is None and toggled_raw is True:
+                expanded = True
         return {
             'section_name': section_name,
             'section_label': section_label,

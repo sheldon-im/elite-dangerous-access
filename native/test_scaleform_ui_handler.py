@@ -2432,7 +2432,8 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         hit_rhs = _walk_focus_tree(g2, nodes2[0x10], root_class='MapUIApp')
         self.assertIsNotNone(hit_rhs)
         self.assertEqual(hit_rhs['texts'], ('System Information', 'Dromi'))
-        self.assertTrue(hit_rhs['toggled'])
+        self.assertIsNone(hit_rhs['toggled'])
+        self.assertTrue(hit_rhs['expanded'])
 
         # 3. 3D/2D canvas selection fallback reads GMSystemSummaryComponentRHS + active route
         fb = _read_map_selection_fallback(g2, nodes2[0x10], None, is_system_map=False)
@@ -3830,7 +3831,8 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         g_d = _FakeGraph(d_nodes, d_objs, {0x70: [d_nodes[0x71]], 0x71: [d_nodes[0x72]]}, {})
         hit_mode = _walk_focus_tree(g_d, d_nodes[0x70], root_class='MapUIApp')
         self.assertEqual(hit_mode['texts'], ('Map mode', "Pilots' Federation"))
-        self.assertTrue(hit_mode['toggled'])
+        self.assertIsNone(hit_mode['toggled'])
+        self.assertTrue(hit_mode['expanded'])
 
         # Empty searchResultsList announces '검색 결과 없음' / 'No search results' instead of 'Search the galaxy...'.
         es_nodes = {
@@ -5101,6 +5103,80 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         cache.unqualified_traits.add(0x40)
         cache.clear(0x140000000)
         self.assertEqual(cache.unqualified_traits, set())
+
+    def test_map_ui_menu_button_reports_expanded_instead_of_selected(self):
+        cases = (
+            ('lhs_open', 'leftHandPanel', 'components::LeftHandPanel', 'components.itemRenderers::LHSMenuButton', {'subLabel': 'Map mode', 'label': "Pilots' Federation"}, True, True, None, True),
+            ('rhs_open', 'rightHandPanel', 'components::RightHandPanel', 'components.itemRenderers::RHSMenuButton', {'label': 'System info'}, True, True, None, True),
+            ('lhs_closed', 'leftHandPanel', 'components::LeftHandPanel', 'components.itemRenderers::LHSMenuButton', {'label': 'Bookmarks'}, False, True, None, None),
+            ('rhs_closed', 'rightHandPanel', 'components::RightHandPanel', 'components.itemRenderers::RHSMenuButton', {'label': 'System info'}, False, True, None, None),
+            ('checkbox_on', 'leftHandPanel', 'components::LeftHandPanel', 'core.components::CheckboxButton', None, True, True, True, None),
+            ('toggle_ds_on', 'leftHandPanel', 'components::LeftHandPanel', 'components.itemRenderers::ToggleDSButton', None, True, True, True, None),
+        )
+        for lang, expanded_tok, collapsed_tok, selected_tok in (
+            ('ko', '펼쳐짐', '접힘', '선택됨'),
+            ('en', 'expanded', 'collapsed', 'selected'),
+        ):
+            for (
+                case_name, panel_name, panel_cls, btn_cls, data,
+                toggled_val, toggleable_val, exp_toggled, exp_expanded,
+            ) in cases:
+                with self.subTest(lang=lang, case=case_name), use_language(lang):
+                    nodes = {
+                        0x01: {'address': 0x01, 'owner_slot': 1, 'name': None, 'kind': 'container', 'own_visible': True},
+                        0x02: {'address': 0x02, 'owner_slot': 2, 'name': panel_name, 'kind': 'container', 'own_visible': True},
+                        0x03: {'address': 0x03, 'owner_slot': 3, 'name': None, 'kind': 'container', 'own_visible': True},
+                        0x04: {'address': 0x04, 'owner_slot': 4, 'name': 'label', 'kind': 'text', 'own_visible': True},
+                    }
+                    values = {
+                        '_isFocused': True,
+                        '_enabled': True,
+                        '_toggleable': toggleable_val,
+                        '_toggled': toggled_val,
+                    }
+                    if data is not None:
+                        values['_data'] = data
+                    objs = {
+                        0x01: {'as3': 0x101, 'traits': 1, 'owner_slot': 1, 'display': 0x01, 'class': 'components::Content', 'own_visible': True, 'values': {'_isFocused': False, '_isChildFocused': True}},
+                        0x02: {'as3': 0x102, 'traits': 2, 'owner_slot': 2, 'display': 0x02, 'class': panel_cls, 'own_visible': True, 'values': {'_isFocused': False, '_isChildFocused': True}},
+                        0x03: {'as3': 0x103, 'traits': 3, 'owner_slot': 3, 'display': 0x03, 'class': btn_cls, 'own_visible': True, 'values': values},
+                    }
+                    children = {0x01: [nodes[0x02]], 0x02: [nodes[0x03]]}
+                    texts_map = {}
+                    if data is None:
+                        children[0x03] = [nodes[0x04]]
+                        texts_map[0x04] = 'Filter option'
+                    g = _FakeGraph(nodes, objs, children, texts_map)
+                    hit = _walk_focus_tree(g, nodes[0x01], root_class='MapUIApp')
+                    self.assertIsNotNone(hit)
+                    self.assertIs(hit['toggled'], exp_toggled)
+                    self.assertIs(hit['expanded'], exp_expanded)
+                    snap = UIFocusSnapshot(
+                        screen_kind='map_ui',
+                        root_class='MapUIApp',
+                        screen_label='Galaxy Map',
+                        section_name=hit['section_name'],
+                        section_label=hit['section_label'],
+                        popup_label=hit['popup_label'],
+                        control_name=hit['control_name'],
+                        control_class=hit['control_class'],
+                        texts=hit['texts'] or ('Menu',),
+                        toggled=hit['toggled'],
+                        expanded=hit['expanded'],
+                        enabled=hit['enabled'],
+                    )
+                    speech = format_ui_focus(snap)
+                    if exp_expanded is True:
+                        self.assertIn(expanded_tok, speech)
+                        self.assertNotIn(selected_tok, speech)
+                    elif exp_toggled is True:
+                        self.assertIn(selected_tok, speech)
+                        self.assertNotIn(expanded_tok, speech)
+                        self.assertNotIn(collapsed_tok, speech)
+                    else:
+                        self.assertNotIn(selected_tok, speech)
+                        self.assertNotIn(expanded_tok, speech)
+                        self.assertNotIn(collapsed_tok, speech)
 
 
 if __name__ == '__main__':
