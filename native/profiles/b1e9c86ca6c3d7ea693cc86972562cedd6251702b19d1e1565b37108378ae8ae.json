@@ -1,0 +1,556 @@
+{
+  "bridges": {
+    "collision_warning_pool": [
+      "0x606d270",
+      "0x30",
+      "0x80"
+    ],
+    "datastore": {
+      "pool_slab_rva": "0x603cb20",
+      "slab_instance_offset": "0xd8",
+      "vt_bool": "0x51c2eb0",
+      "vt_f32": "0x51c2c70",
+      "vt_i32": "0x51c2d90",
+      "vt_i64": "0x51c3f78",
+      "vt_list": "0x51c3060",
+      "vt_reactive": "0x51c3178",
+      "vt_str": "0x51c2b38",
+      "vt_u32": "0x51c2e20",
+      "vt_u64": "0x51c3ec0",
+      "vtable_rva": "0x5694b08"
+    },
+    "localisation": {
+      "collection_slot1_rva": "0x6f74d0",
+      "manager_ptr_rva": "0x5ff1f50",
+      "ovl_slot1_rva": "0x6f73f0",
+      "root_table_offset": "0x48",
+      "wrapper_slot1_rva": "0x6f73e0"
+    },
+    "sensor_recipes": {
+      "contacts_hash_offset": "0xf0",
+      "entity_handle_ent_offset": "0xc8",
+      "entity_interface_to_base_offset": "0x30",
+      "entity_vtable_rva": "0x51d9730",
+      "gunsight_alt_sub_vtable_rva": "0x54058e8",
+      "gunsight_alt_vtable_rva": "0x54056c0",
+      "gunsight_pool_rva": "0x607e960",
+      "gunsight_sub_vtable_rva": "0x54052d8",
+      "gunsight_tree_count_offset": "0x388",
+      "gunsight_tree_root_offset": "0x390",
+      "gunsight_vtable_rva": "0x5405118",
+      "own_xform_offset": "0x3f0",
+      "radar_obj_to_sensor_offset": "0x800",
+      "sensor_vtable_rva": "0x55c8c00",
+      "targeting_handle1_offset": "0x2e0",
+      "targeting_handle2_offset": "0x2f0",
+      "targeting_mode_offset": "0x2f8",
+      "targeting_offset": "0x480",
+      "xform_dyn_vel_offset": "0x2b8",
+      "xform_dynamic_vtable_rva": "0x55f5a30",
+      "xform_static_pos_offset": "0x178",
+      "xform_static_vtable_rva": "0x55f5ec0",
+      "xform_type_id_rva": "0x5fcb3b0"
+    },
+    "ship_docking_pool": [
+      "0x6070630",
+      "0x30",
+      "0x80",
+      "0x58",
+      "0x53c8710"
+    ],
+    "status": {
+      "pool_slab_rva": "0x6073110",
+      "slab_instance_offset": "0x80",
+      "vtable_rva": "0x53ee170"
+    }
+  },
+  "build_id": "b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae",
+  "content_sha256": "b119b2612ee9d4174d021cdfadf7f76c5182fac2c6c6aa3a08f4058ab3e7f4d8",
+  "game_version": "4.5.0.2",
+  "pools": {
+    "data_flow": [
+      {
+        "instance_offset": "0x80",
+        "name": "CockpitServicesActivity",
+        "pool_rva": "0x610d4d0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x56c6748"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "StationComponent",
+        "pool_rva": "0x6071a60",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53d8370"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "NonStationMissionsComponent",
+        "pool_rva": "0x6050250",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x5315b28"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "StationMissionHub",
+        "pool_rva": "0x6071f10",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53d97e8"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "MissionProgressionComponent",
+        "pool_rva": "0x5fc6e60",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x5310028"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "PlayerManager",
+        "pool_rva": "0x5ff2f40",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53524e8"
+      }
+    ],
+    "loadout": [
+      {
+        "instance_offset": "0x80",
+        "name": "CockpitDataComponent",
+        "pool_rva": "0x606d0d0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53e9958"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CargoBayComponent",
+        "pool_rva": "0x606ac50",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53be150"
+      }
+    ],
+    "mission": [
+      {
+        "instance_offset": "0x80",
+        "name": "CharacterMissionsComponent",
+        "pool_rva": "0x604fcd0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53114e8"
+      }
+    ],
+    "route": [
+      {
+        "instance_offset": "0x80",
+        "name": "PlayerRouteManager",
+        "pool_rva": "0x605ba70",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x5350588"
+      }
+    ],
+    "ship_component": [
+      {
+        "instance_offset": "0x80",
+        "name": "ShipPhysicsComponent",
+        "pool_rva": "0x60710b0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53ca318"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CollisionWarning",
+        "pool_rva": "0x606d270",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53eaac8"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "ShipDockingComponent",
+        "pool_rva": "0x6070630",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53c8710"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "ShipControl",
+        "pool_rva": "0x606c230",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53c6df0"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "EngineSystem",
+        "pool_rva": "0x606e260",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53edc80"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "ShipMassComponent",
+        "pool_rva": "0x6070cf0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53c9cb0"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "ShipStateComponent",
+        "pool_rva": "0x60716a0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53cb6c8"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "SpaceShip",
+        "pool_rva": "0x6071880",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53dd150"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "FuelManager",
+        "pool_rva": "0x6096e00",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x55c5d70"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "VesselHeatComponent",
+        "pool_rva": "0x6070bf0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53e0e20"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CargoBuckets",
+        "pool_rva": "0x606ac50",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53be150"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "DefenceSystem",
+        "pool_rva": "0x606dcc0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53eba38"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "ShipPersonalisationComponent",
+        "pool_rva": "0x60711d0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53ca8b8"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "ScanWarning",
+        "pool_rva": "0x6070060",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53dc7e8"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CausticDamageManager",
+        "pool_rva": "0x60965d0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x55c4390"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "ShipNightVision",
+        "pool_rva": "0x6070de0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53c9fa8"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "FuelScoopModuleComponent",
+        "pool_rva": "0x606e440",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53ee9c8"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "ShipHyperdriveComponent",
+        "pool_rva": "0x5ff4700",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53c97f0"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "DockingComputer",
+        "pool_rva": "0x600da80",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x52151a0"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "AutoCruise",
+        "pool_rva": "0x600d7b0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x5214738"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "TargettingSystem",
+        "pool_rva": "0x6072000",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53de6a0"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "LocationTargetingSystem",
+        "pool_rva": "0x606eda0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53f3158"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "VesselAltitudeComponent",
+        "pool_rva": "0x60713c0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53e0560"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "TerrainLandingEvaluationComponent",
+        "pool_rva": "0x608a410",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x5432f50"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "ShipDockingOffencesComponent",
+        "pool_rva": "0x6070740",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53c8cc8"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "ExternalToolsDataStore",
+        "pool_rva": "0x60730e0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53ee170"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CockpitOrbitalHudComponent",
+        "pool_rva": "0x607f1d0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x54061d8"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CockpitInterdictionComponent",
+        "pool_rva": "0x607ee10",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x54056c0"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CockpitGunsightComponent",
+        "pool_rva": "0x607e960",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x5405118"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CockpitDataComponent",
+        "pool_rva": "0x606d0d0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53e9958"
+      }
+    ],
+    "ui_component": [
+      {
+        "instance_offset": "0x80",
+        "name": "ExternalToolsDataStore",
+        "pool_rva": "0x60730e0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53ee170"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CockpitPanelVisibilityManager",
+        "pool_rva": "0x607f2c0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x5407870"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CockpitGunsightComponent",
+        "pool_rva": "0x607e960",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x5405118"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CockpitGunsightGlobal",
+        "pool_rva": "0x607dc40",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x5410af8"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CockpitOrbitalHudComponent",
+        "pool_rva": "0x607f1d0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x54061d8"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CockpitDataComponent",
+        "pool_rva": "0x606d0d0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53e9958"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "ExternalPanelMissionList",
+        "pool_rva": "0x601fe20",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x5310b98"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CharacterMissionsComponent",
+        "pool_rva": "0x5fc6e60",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x5310028"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "MissionManager",
+        "pool_rva": "0x600bea0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x5310438"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "GalacticMarketComponent",
+        "pool_rva": "0x604bc60",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x52f33a8"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "MarketPriceDataCache",
+        "pool_rva": "0x604be40",
+        "slab_offset": "0x30",
+        "vtable_rva": null
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "StationComponent",
+        "pool_rva": "0x6071a60",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53d8370"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "JournalLogging",
+        "pool_rva": "0x5fc5ed0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x51ce320"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "PlayerFSSDataStore",
+        "pool_rva": "0x605bf20",
+        "slab_offset": "0x30",
+        "vtable_rva": null
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CargoBuckets",
+        "pool_rva": "0x606ac50",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53be150"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "FuelManager",
+        "pool_rva": "0x6096e00",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x55c5d70"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "HeatManager",
+        "pool_rva": "0x60972c0",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x55c68b0"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "DockingComputer",
+        "pool_rva": "0x600da80",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x52151a0"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CompassComponent",
+        "pool_rva": "0x6018910",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x52a7cf0"
+      }
+    ]
+  },
+  "scalars": {
+    "cockpit_hud_vt": "0x53d2d28",
+    "cockpit_info_ctrl_vt": "0x53d4130",
+    "heat_mgr_vt": "0x55c69e0",
+    "info_bridge_vt": "0x56a1730",
+    "mm_if_vt": "0x56557e8",
+    "radar_visible_offset": "0x2f0"
+  },
+  "scaleform_vtables": {
+    "ScaleformContainer": "0x4e9d4c8",
+    "ScaleformMovieClipBridge": "0x4ea15c0",
+    "ScaleformTextBridge": "0x4ea30c8",
+    "ScaleformTextField": "0x58bbe50",
+    "UIButtonGroup": "0x5694788",
+    "UIInputInterface": "0x5694cc0",
+    "UIInputRegistry": "0x56947c8",
+    "UIManager": "0x5695230",
+    "UIResource": "0x5694e38",
+    "as3_traits_vtable": "0x4eaa590",
+    "display_as3_vtables": [
+      "0x4ec3fe0",
+      "0x4ec3e78"
+    ]
+  },
+  "schema_version": 1,
+  "singletons": {
+    "CollisionWarning": "0x53eaac8",
+    "DataStore": "0x5694b08",
+    "DockingHudCtrl": "0x53d4518",
+    "FSSCtrl": "0x5266d80",
+    "RadarRenderSystem": "0x55abbf8",
+    "ShipDockingComponent": "0x53c8840",
+    "ShipTargetHudCtrl": "0x53d2d28",
+    "StatusManager": "0x53ee170"
+  },
+  "struct_offsets": {
+    "cargo_bay": {
+      "cap_rel_58": "0x2d8",
+      "entry_stride": "0x60",
+      "iface_58_vtable": "0x53be290",
+      "mass_rel_58": "0x2e8",
+      "mission_id": "0x28",
+      "name_ptr": "0x18",
+      "primary_vtable": "0x53be150",
+      "used_rel_58": "0x2dc",
+      "vec_count": "0x428",
+      "vec_data": "0x430"
+    },
+    "location_targeting": {
+      "iface_58_vtable": "0x53f3298",
+      "locked_id_rel_58": "0x3ac",
+      "map_buf_rel_58": "0x2f0",
+      "map_cap_rel_58": "0x2e8",
+      "map_count_rel_58": "0x2e0",
+      "primary_vtable": "0x53f3158"
+    },
+    "radar_visible_offset": "0x2f0",
+    "route_sentinel_offset": "0x180"
+  }
+}
