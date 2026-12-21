@@ -12,13 +12,16 @@ This guide explains how the public `elite-dangerous-access` runtime repository i
 Everything needed to build, test, and extend the mod lives directly in tracked source files:
 
 - `src/elite_access/` — Product runtime (`runtime/`), UI polling/provider (`ui/`), official Journal/Status/Cargo/NavRoute/ModulesInfo readers, opt-in anonymized EDDN contributor (`eddn_contributor.py`, `eddn_schemas.py`), `/` modal dashboard (`dashboard.py`, `dashboard_input.py`), flight/planetary/attitude/docking/ship-computer monitors, pure-audio combat modules (`combat_audio.py`, `combat_sfx.py`, `combat_arbiter.py`, `combat_tactical_monitor.py`, `combat_survival_monitor.py`), Enhanced 3D HRTF beacons (`enhanced_beacon/`, `spatial_beacon.py`, `horizon_beacon.py`), Prism/NVDA speech service, `wxPython` window-only launcher GUI & integrated Frontier Launcher tabs (`launcher_window.py`, `launcher_tabs.py`, `launcher_tab_views.py`, `launcher_uia_proxy.py`), `EliteAccessKeyboard` v2 preset generator, and EN/KO i18n (`i18n.py`).
-- `native/` — Pure read-only C++ collector (`collector.cpp`), modular Scaleform AS3 UI & HUD package (`native/scaleform/`), unified read-only runtime hubs (`native/ui_root/` for `UIRootHub`, `native/ship_state/` for `ShipStateHub`, `native/data_flow/` for `DataFlowHub`), verified native 3D & telemetry bridges (`radar_bridge.py`, `sensor_bridge.py`, `collision_bridge.py`, `docking_bridge.py`, `datastore_bridge.py`, `status_bridge.py`, `localisation_bridge.py`, `frontier_tokens.py`), verified build-SHA-256 offset tables (`singleton_recipes.py`, `sensor_recipes.py`, `as3_catalog.py`), and synthetic offline unit tests (`test_*.py`).
+- `native/` — Pure read-only C++ collector (`collector.cpp`), declarative checksum-verified build profiles (`build_profiles.py`, `profiles/*.json`), per-feature build-support registry (`build_support.py`), modular Scaleform AS3 UI & HUD package (`native/scaleform/`), unified read-only runtime hubs (`native/ui_root/` for `UIRootHub`, `native/ship_state/` for `ShipStateHub`, `native/data_flow/` for `DataFlowHub`), verified native 3D & telemetry bridges (`radar_bridge.py`, `sensor_bridge.py`, `collision_bridge.py`, `docking_bridge.py`, `datastore_bridge.py`, `status_bridge.py`, `localisation_bridge.py`, `frontier_tokens.py`), verified build-SHA-256 offset tables (`singleton_recipes.py`, `sensor_recipes.py`, `as3_catalog.py`), and synthetic offline unit tests (`test_*.py`).
 - `runner/` — Read-only C++ desktop helper (`desktop.cpp`) for window/launcher UIA inspection and safe input observation.
-- `scripts/` — Reproducible portable release builder (`build_portable.ps1`).
-- `tests/` — Offline unit tests covering monitors, speech, dashboard, i18n, hotkeys, portable packaging, and runtime behavior.
+- `scripts/` — Reproducible portable release builder (`build_portable.ps1`), offline PR hygiene gate (`check_pr_hygiene.py`), and read-only contributor live diagnostic snapshot tool (`diagnose_live.py`).
+- `tests/` — Offline unit tests covering monitors, speech, dashboard, i18n, hotkeys, portable packaging, diagnostics, and runtime behavior.
 - `docs/` — Bilingual project roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) and known issues ([docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md)).
 
 Compiled artifacts (`build/`, `native/build/`), virtual environments (`.venv/`), and generated session data (`runtime/`) are excluded via `.gitignore`.
+
+### Public vs. Private Scope
+This public repository contains everything needed to build the runtime, run read-only diagnostics against your own running game, write synthetic offline tests, and submit pull requests—no external game dumps are required. Raw `.ovx`/`.abc` game asset extractors, whole-game reverse-engineering indexes, and automated input-driving live QA harnesses are intentionally kept outside this public repository to keep the project cleanly bounded and free of extracted game assets.
 
 ---
 
@@ -55,7 +58,7 @@ The runtime combines strictly read-only process telemetry with official game fil
 
 1. **Native Read-Only Memory Collector (`native/collector.cpp`):**
    - Opens `EliteDangerous64.exe` with `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE` only (`OwnedProcessHandle.attach_readonly` in `src/elite_access/process_control.py`).
-   - Uses batched read packets (`begin_fast`), pointer-anchor verification (`PacketAnchorChanged` fail-closed retry), and strict `EliteDangerous64.exe` SHA-256 build verification (`acfbf3b2...` Odyssey 4.5 / `Law & Disorder` for Scaleform AS3 & full telemetry, plus multi-build native hub/bridge support for `ed5a8f8c...` Odyssey 4.4.2.1) so offsets never apply to an unverified patch.
+   - Uses batched read packets (`begin_fast`), pointer-anchor verification (`PacketAnchorChanged` fail-closed retry), declarative checksum-verified `BuildProfile` JSON files (`native/build_profiles.py` loading `native/profiles/*.json`, currently `b1e9c86c...` Odyssey 4.5.0.2 with explicit legacy `ed5a8f8c...` 4.4.2.1 fallback tables), and per-feature capability gating via `native/build_support.py` (`menus`, `radar`, `contacts`, `docking`, `collision`, `ship_readouts`, `live_data`) so offsets never apply to an unverified patch.
 2. **Scaleform AS3 UI, Token Localization & `UIRootHub` (`native/scaleform/`, `native/ui_root/`, `native/localisation_bridge.py`, `native/frontier_tokens.py`, `src/elite_access/ui/`):**
    - Resolves the active Scaleform root from `GuiFocus` and modal priority (`DialogBoxApp` > `MainMenuApp` > station sub-apps / options / redeploy > `StationMenu2App` / cockpit panels > docked services).
    - Uses an O(1) `FocusManager.instance._currentFocus` fast path before falling back to a pruned display-tree walk.
@@ -106,8 +109,9 @@ The runtime combines strictly read-only process telemetry with official game fil
 When Frontier releases a new `EliteDangerous64.exe` patch, its SHA-256 changes and memory-dependent bridges fail closed by design until re-verified for that exact build.
 
 1. Official Journal, `Status.json`, `Cargo.json`, `NavRoute.json`, and `ModulesInfo.json` announcements continue working without memory offsets.
-2. Once verified for the new build SHA-256, update the build-bound tables in `native/singleton_recipes.py`, `native/sensor_recipes.py`, `native/datastore_bridge.py`, `native/docking_bridge.py`, `native/collision_bridge.py`, `native/status_bridge.py`, `native/localisation_bridge.py`, `native/ship_state/constants.py`, `native/ui_root/views.py`, `native/data_flow/*.py`, and `native/as3_catalog.py`.
-3. Run the full bilingual offline test suite and live read-only smoke verification before tagging a new portable release.
+2. Run `uv run python scripts/diagnose_live.py --no-live --exe "<path-to-EliteDangerous64.exe>"` (or run it without `--no-live` while the game is open) to check the new executable SHA-256 and see which `native/build_support.py` features are enabled or disabled.
+3. Add or update the checksum-verified `native/profiles/<build_id>.json` profile (`native/build_profiles.py` validates the schema and `content_sha256` on load), along with any remaining build-keyed bridge tables not yet consolidated into `BuildProfile`.
+4. Run the full bilingual offline test suite, `scripts/check_pr_hygiene.py`, and read-only live smoke checks via `scripts/diagnose_live.py` before tagging a new portable release.
 
 ---
 
@@ -127,6 +131,9 @@ uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_
 $env:ELITE_ACCESS_LANG='en'
 uv run python -m unittest discover -s tests -q
 uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+
+# PR hygiene check (800-line ceiling, bilingual doc sync, safety scan)
+uv run python scripts/check_pr_hygiene.py --base origin/main --head HEAD
 ```
 
 ### Live Testing Against a Running Game
@@ -143,6 +150,24 @@ uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_
 - **Important:** Restarting the worker inside the GUI window does **not** reload modified `.py` files. Close only the launcher window (`Alt+F4`) and run `EliteDangerousAccess.bat` again to pick up code changes while the game remains running.
 - Inspect live diagnostics and speech/focus timelines in `runtime/sessions/<session_id>/.../observations.jsonl`.
 - Override bundled combat SFX WAVs locally by pointing `ELITE_ACCESS_COMBAT_SFX_DIR` at a custom folder.
+
+### Read-Only Live Contributor Diagnostics (`scripts/diagnose_live.py`)
+`scripts/diagnose_live.py` reuses the already-public read-only collector, `BuildProfile`, `build_support`, and runtime hubs to capture a one-shot diagnostic report (and summarize recent `observations.jsonl` errors) with personal Windows user paths automatically redacted:
+
+```powershell
+# Offline build-support & log summary (no game required)
+uv run python scripts/diagnose_live.py --no-live --exe "<path-to-EliteDangerous64.exe>"
+
+# Live 1-shot snapshot against a running game (plain text or JSON)
+uv run python scripts/diagnose_live.py
+uv run python scripts/diagnose_live.py --only build,focus,ship --json
+```
+
+Recommended contributor workflow:
+1. Run `scripts/diagnose_live.py` (with `--json` if pasting sanitized output into an issue) to confirm the active `build_id`, feature-support flags, and live hub/focus output.
+2. Add a synthetic offline regression test reproducing the issue without committing game files or raw dumps.
+3. Verify syntax, bilingual `ko`/`en` tests, and `scripts/check_pr_hygiene.py`.
+4. Open a pull request using the repository's 5-question PR template.
 
 ### Building the Self-Contained Portable ZIP Locally
 To reproduce the GitHub Actions Windows x64 portable ZIP and run its isolated smoke test locally:

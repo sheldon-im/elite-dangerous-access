@@ -12,13 +12,16 @@
 모드를 빌드·테스트·확장하는 데 필요한 모든 정보는 Git에 추적된 소스 파일 안에 들어 있습니다.
 
 - `src/elite_access/` — 제품 런타임(`runtime/`), UI 폴링·제공자(`ui/`), 공식 Journal·Status·Cargo·NavRoute·ModulesInfo 리더, 자율 참여 익명 EDDN 업로더(`eddn_contributor.py`, `eddn_schemas.py`), `/` 모달 대시보드(`dashboard.py`, `dashboard_input.py`), 비행·행성·자세·도킹·함선 컴퓨터 모니터, 순수 오디오 전투 모듈(`combat_audio.py`, `combat_sfx.py`, `combat_arbiter.py`, `combat_tactical_monitor.py`, `combat_survival_monitor.py`), 향상된 3D HRTF 비콘(`enhanced_beacon/`, `spatial_beacon.py`, `horizon_beacon.py`), Prism/NVDA 음성 서비스, 창 전용 `wxPython` 실행기 GUI 및 통합 Frontier 런처 탭(`launcher_window.py`, `launcher_tabs.py`, `launcher_tab_views.py`, `launcher_uia_proxy.py`), `EliteAccessKeyboard` v2 프리셋 생성기, 한/영 다국어(`i18n.py`).
-- `native/` — 순수 읽기 전용 C++ 수집기(`collector.cpp`), 모듈화된 Scaleform AS3 UI·HUD 패키지(`native/scaleform/`), 단일 읽기 전용 런타임 허브(`native/ui_root/`의 `UIRootHub`, `native/ship_state/`의 `ShipStateHub`, `native/data_flow/`의 `DataFlowHub`), 검증된 네이티브 3D·텔레메트리 브리지(`radar_bridge.py`, `sensor_bridge.py`, `collision_bridge.py`, `docking_bridge.py`, `datastore_bridge.py`, `status_bridge.py`, `localisation_bridge.py`, `frontier_tokens.py`), 빌드 SHA-256 기반 검증 테이블(`singleton_recipes.py`, `sensor_recipes.py`, `as3_catalog.py`), 합성 오프라인 단위 테스트(`test_*.py`).
+- `native/` — 순수 읽기 전용 C++ 수집기(`collector.cpp`), 선언형 체크섬 검증 빌드 프로필(`build_profiles.py`, `profiles/*.json`), 기능별 지원 레지스트리(`build_support.py`), 모듈화된 Scaleform AS3 UI·HUD 패키지(`native/scaleform/`), 단일 읽기 전용 런타임 허브(`native/ui_root/`의 `UIRootHub`, `native/ship_state/`의 `ShipStateHub`, `native/data_flow/`의 `DataFlowHub`), 검증된 네이티브 3D·텔레메트리 브리지(`radar_bridge.py`, `sensor_bridge.py`, `collision_bridge.py`, `docking_bridge.py`, `datastore_bridge.py`, `status_bridge.py`, `localisation_bridge.py`, `frontier_tokens.py`), 빌드 SHA-256 기반 검증 테이블(`singleton_recipes.py`, `sensor_recipes.py`, `as3_catalog.py`), 합성 오프라인 단위 테스트(`test_*.py`).
 - `runner/` — 창·런처 UIA 검사와 안전한 입력 관찰을 위한 읽기 전용 C++ 데스크톱 헬퍼(`desktop.cpp`).
-- `scripts/` — 재현 가능한 포터블 릴리스 빌더(`build_portable.ps1`).
-- `tests/` — 모니터, 음성, 대시보드, 다국어, 단축키, 포터블 패키징, 런타임 동작을 검증하는 오프라인 단위 테스트.
+- `scripts/` — 재현 가능한 포터블 릴리스 빌더(`build_portable.ps1`), 오프라인 PR 위생 검사(`check_pr_hygiene.py`), 기여자용 읽기 전용 라이브 진단 스크립트(`diagnose_live.py`).
+- `tests/` — 모니터, 음성, 대시보드, 다국어, 단축키, 포터블 패키징, 진단, 런타임 동작을 검증하는 오프라인 단위 테스트.
 - `docs/` — 한/영 프로젝트 로드맵([docs/ROADMAP-kr.md](docs/ROADMAP-kr.md))과 알려진 이슈([docs/KNOWN-ISSUES-kr.md](docs/KNOWN-ISSUES-kr.md)).
 
 빌드 산출물(`build/`, `native/build/`), 가상환경(`.venv/`), 실행 중 생성 데이터(`runtime/`)는 `.gitignore`로 제외됩니다.
+
+### 공개 범위와 비공개 범위
+이 공개 저장소에는 런타임 빌드, 실행 중인 게임에 대한 읽기 전용 진단, 합성 오프라인 테스트 작성, PR 기여에 필요한 모든 파일이 포함되어 있으며 외부 게임 덤프는 필요하지 않습니다. 원시 `.ovx`/`.abc` 게임 에셋 추출기, 전체 게임 역공학 인덱스, 자동 입력을 보내는 라이브 QA 하네스는 추출된 게임 데이터 없이 저장소 경계를 깔끔하게 유지하기 위해 의도적으로 공개 범위 밖에 둡니다.
 
 ---
 
@@ -55,7 +58,7 @@ uv run python -m compileall -q native src tests access.py access_gui.py
 
 1. **네이티브 읽기 전용 메모리 수집기 (`native/collector.cpp`):**
    - `OwnedProcessHandle.attach_readonly`(`src/elite_access/process_control.py`)로 오직 `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE` 권한만 사용해 `EliteDangerous64.exe`에 연결합니다.
-   - 배치 패킷(`begin_fast`), 포인터 앵커 검증(`PacketAnchorChanged` 안전 재시도), 엄격한 `EliteDangerous64.exe` SHA-256 빌드 일치 검증(Scaleform AS3 및 전체 텔레메트리는 `acfbf3b2...` Odyssey 4.5 / `Law & Disorder`, 다중 빌드 네이티브 허브·브리지는 `ed5a8f8c...` Odyssey 4.4.2.1 병행 지원)을 통해 미검증 패치에 오프셋이 잘못 적용되는 일을 원천 차단합니다.
+   - 배치 패킷(`begin_fast`), 포인터 앵커 검증(`PacketAnchorChanged` 안전 재시도), 선언형 체크섬 검증 `BuildProfile` JSON(`native/build_profiles.py`가 `native/profiles/*.json`을 로드하며 현재 `b1e9c86c...` Odyssey 4.5.0.2 및 명시적 레거시 `ed5a8f8c...` 4.4.2.1 폴백 테이블 지원), 기능별 지원 게이팅(`native/build_support.py`: `menus`, `radar`, `contacts`, `docking`, `collision`, `ship_readouts`, `live_data`)을 통해 미검증 패치에 오프셋이 잘못 적용되는 일을 원천 차단합니다.
 2. **Scaleform AS3 UI, 토큰 현지화 및 `UIRootHub` (`native/scaleform/`, `native/ui_root/`, `native/localisation_bridge.py`, `native/frontier_tokens.py`, `src/elite_access/ui/`):**
    - `GuiFocus`와 모달 우선순위(`DialogBoxApp` > `MainMenuApp` > 정거장 하위 앱·옵션·재배치 > `StationMenu2App`·콕핏 패널 > 도킹 서비스)로 활성 Scaleform 루트를 선택합니다.
    - O(1) `FocusManager.instance._currentFocus` 고속 경로를 우선 사용하고, 필요 시 가지치기된 디스플레이 트리 탐색으로 폴백합니다.
@@ -106,8 +109,9 @@ uv run python -m compileall -q native src tests access.py access_gui.py
 Frontier가 새 `EliteDangerous64.exe` 패치를 배포하면 실행 파일 SHA-256이 바뀌고, 메모리 브리지는 안전을 위해 새 빌드가 검증될 때까지 자동으로 비활성화(fail-closed)됩니다.
 
 1. 공식 `Journal`, `Status.json`, `Cargo.json`, `NavRoute.json`, `ModulesInfo.json` 기반 안내는 메모리 오프셋 없이 계속 동작합니다.
-2. 새 빌드 SHA-256 검증이 끝나면 `native/singleton_recipes.py`, `native/sensor_recipes.py`, `native/datastore_bridge.py`, `native/docking_bridge.py`, `native/collision_bridge.py`, `native/status_bridge.py`, `native/localisation_bridge.py`, `native/ship_state/constants.py`, `native/ui_root/views.py`, `native/data_flow/*.py`, `native/as3_catalog.py`의 빌드별 테이블을 갱신합니다.
-3. 포터블 릴리스 태그를 올리기 전에 한/영 오프라인 전체 테스트와 읽기 전용 실게임 스모크 검증을 통과시킵니다.
+2. `uv run python scripts/diagnose_live.py --no-live --exe "<path-to-EliteDangerous64.exe>"`(또는 게임 실행 중 `--no-live` 없이 실행)으로 새 실행 파일 SHA-256과 `native/build_support.py` 기능별 활성·비활성 상태를 확인합니다.
+3. 체크섬이 검증된 `native/profiles/<build_id>.json` 프로필을 추가·갱신합니다(`native/build_profiles.py`가 로드 시 스키마와 `content_sha256`을 검증). 아직 `BuildProfile`로 통합되지 않은 빌드별 브리지 테이블도 함께 갱신합니다.
+4. 포터블 릴리스 태그를 올리기 전에 한/영 오프라인 전체 테스트, `scripts/check_pr_hygiene.py`, `scripts/diagnose_live.py` 기반 읽기 전용 실게임 스모크 검증을 통과시킵니다.
 
 ---
 
@@ -127,6 +131,9 @@ uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_
 $env:ELITE_ACCESS_LANG='en'
 uv run python -m unittest discover -s tests -q
 uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+
+# PR 위생 검사 (800줄 상한, 한/영 문서 동기화, 안전 스캔)
+uv run python scripts/check_pr_hygiene.py --base origin/main --head HEAD
 ```
 
 ### 실행 중인 게임과 함께 라이브 테스트하기
@@ -143,6 +150,24 @@ uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_
 - **중요:** GUI 창 안의 워커 재시작 버튼만 눌러서는 수정된 `.py` 파일이 다시 로드되지 않습니다. 게임은 그대로 두고 실행기 창만 `Alt+F4`로 닫은 뒤 `EliteDangerousAccess.bat`를 다시 실행하면 새 코드가 즉시 적용됩니다.
 - 라이브 포커스·발화·저널 로그는 `runtime/sessions/<session_id>/.../observations.jsonl`에서 확인할 수 있습니다.
 - 기본 전투 효과음 WAV를 로컬에서 교체해 테스트하려면 `ELITE_ACCESS_COMBAT_SFX_DIR` 환경 변수에 사용자 폴더 경로를 지정하면 됩니다.
+
+### 기여자용 읽기 전용 라이브 진단 (`scripts/diagnose_live.py`)
+`scripts/diagnose_live.py`는 이미 공개된 읽기 전용 수집기, `BuildProfile`, `build_support`, 런타임 허브를 재사용해 1회성 진단 리포트와 `observations.jsonl` 최근 오류 요약을 출력합니다. 개인 Windows 사용자 경로는 자동으로 가려집니다.
+
+```powershell
+# 오프라인 빌드 지원 및 로그 요약 확인 (게임 실행 불필요)
+uv run python scripts/diagnose_live.py --no-live --exe "<path-to-EliteDangerous64.exe>"
+
+# 실행 중인 게임에 대한 1회성 읽기 전용 스냅샷 (평문 또는 JSON)
+uv run python scripts/diagnose_live.py
+uv run python scripts/diagnose_live.py --only build,focus,ship --json
+```
+
+권장 기여 절차:
+1. `scripts/diagnose_live.py`(이슈 첨부 시 `--json`)로 현재 `build_id`, 기능 지원 상태, 포커스·허브 출력을 확인합니다.
+2. 게임 파일이나 원시 덤프 없이 문제를 재현하는 합성 오프라인 회귀 테스트를 추가합니다.
+3. 문법 검사, 한/영 오프라인 테스트, `scripts/check_pr_hygiene.py`를 모두 통과시킵니다.
+4. 저장소의 5개 질문 PR 템플릿에 맞춰 PR을 올립니다.
 
 ### 로컬에서 포터블 ZIP 직접 빌드하기
 GitHub Actions와 동일한 Windows x64 포터블 ZIP을 로컬에서 빌드하고 격리 스모크 테스트까지 실행하려면:
