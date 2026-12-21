@@ -229,7 +229,7 @@ def _peek_map_ui_context(
     return section_label, popup_label, tuple(merged), _merge_desc(description, desc_parts[:6])
 
 
-_BOOKMARK_CONTAINER_CLASSES = frozenset({'BookmarkListPanelComponent', 'ViewStack', 'VMenu'})
+_BOOKMARK_CONTAINER_CLASSES = frozenset({'BookmarkListPanelComponent', 'ViewStack'})
 _BOOKMARK_SKIP_CHILD_NAMES = frozenset({
     'backgroundIconAsset', 'background', 'backgroundFrame', 'gradient',
     'hitBox', 'vScrollbar', 'hScrollbar', 'track', 'thumb', 'arrow',
@@ -254,13 +254,14 @@ def _visible_row_children(graph: DiscoveryPacket, parent: dict) -> list[dict]:
 def _count_visible_bookmark_rows(
     graph: DiscoveryPacket, list_node: dict | None, cache: UISessionCache | None,
     *, max_nodes: int = 48, max_depth: int = 3,
-) -> int:
+) -> tuple[int, bool]:
     """Count visible BookmarkButton rows (or direct text-bearing row containers) in bookmarkList."""
     if list_node is None or list_node.get('own_visible') is False or list_node.get('kind') != 'container':
-        return 0
+        return 0, False
     queue: list[tuple[dict, int]] = [(list_node, 0)]
     seen: set[int] = set()
     bm_count = 0
+    truncated = False
     while queue and len(seen) < max_nodes:
         cur, depth = queue.pop(0)
         addr = cur['address']
@@ -280,16 +281,28 @@ def _count_visible_bookmark_rows(
                 raise
             except Exception:
                 children = ()
-            for ch in children[:32]:
-                if ch['address'] not in seen and ch.get('own_visible') is not False:
+            visible_children = [
+                ch for ch in children
+                if ch.get('own_visible') is not False and (ch.get('name') or '') not in _BOOKMARK_SKIP_CHILD_NAMES
+            ]
+            if len(visible_children) > 32:
+                truncated = True
+            for ch in visible_children[:32]:
+                if ch['address'] not in seen:
                     queue.append((ch, depth + 1))
+    if queue:
+        truncated = True
     if bm_count > 0:
-        return bm_count
+        return bm_count, truncated
 
+    per_child = 4
+    max_rows = max(1, max_nodes // per_child)
     top_children = _visible_row_children(graph, list_node)
     if len(top_children) == 1 and (top_children[0].get('name') or '') in ('_content', 'content'):
         top_children = _visible_row_children(graph, top_children[0])
-    return sum(1 for ch in top_children if _collect_named_texts(graph, ch, max_nodes=8))
+    fb_count = sum(1 for ch in top_children[:max_rows] if _collect_named_texts(graph, ch, max_nodes=per_child))
+    fb_truncated = len(top_children) > max_rows
+    return fb_count, fb_truncated
 
 
 def _peek_map_bookmark_panel_state(
@@ -300,7 +313,11 @@ def _peek_map_bookmark_panel_state(
 ) -> tuple[str | None, tuple[str, ...], str | None, bool]:
     """Read BookmarkListPanelComponent state when focus sits on its container during hydration."""
     node_name = node.get('name') or ''
-    if short_cls not in _BOOKMARK_CONTAINER_CLASSES and node_name not in ('panelsViewStack', 'bookmarkList'):
+    if not (
+        short_cls in _BOOKMARK_CONTAINER_CLASSES
+        or node_name in ('panelsViewStack', 'bookmarkList')
+        or (short_cls == 'VMenu' and node_name == '')
+    ):
         return section_label, texts, description, False
 
     bm_obj: dict | None = None
@@ -368,10 +385,17 @@ def _peek_map_bookmark_panel_state(
 
     if list_node is None and (bm_obj is not None or bm_node is not None):
         _, list_node = _read_ref_or_child_node(graph, bm_obj, bm_node, 'bookmarkList', cache, max_depth=2)
-    count = _count_visible_bookmark_rows(graph, list_node, cache, max_nodes=48, max_depth=3)
+    count, truncated = _count_visible_bookmark_rows(graph, list_node, cache, max_nodes=48, max_depth=3)
     if count > 0:
         if not can_replace:
             return section_label, texts, description, False
+        if truncated:
+            return (
+                section_label,
+                (_pick(f'북마크 {count}개 이상, 아래 키로 선택', f'{count}+ bookmarks, press Down to select'),),
+                description,
+                False,
+            )
         en_cue = '1 bookmark, press Down to select' if count == 1 else f'{count} bookmarks, press Down to select'
         return section_label, (_pick(f'북마크 {count}개, 아래 키로 선택', en_cue),), description, False
     if can_replace:

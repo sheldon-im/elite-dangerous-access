@@ -252,14 +252,16 @@ def _extract_focused_node_hit(
             section_label, popup_label, texts, description = _peek_map_ui_context(
                 graph, node, obj, short_cls, ancestors, section_label, popup_label, texts, description, cache,
             )
-            prefer_bm_summary = (
-                (node_name or '') in ('panelsViewStack', 'bookmarkList')
-                or short_cls in ('BookmarkListPanelComponent', 'ViewStack', 'VMenu')
-            )
-            section_label, texts, description, is_wait_state = _peek_map_bookmark_panel_state(
-                graph, node, obj, short_cls, ancestors, section_label, texts, description, cache,
-                prefer_bookmark_summary=prefer_bm_summary,
-            )
+            if popup_label is None:
+                prefer_bm_summary = (
+                    (node_name or '') in ('panelsViewStack', 'bookmarkList')
+                    or short_cls in ('BookmarkListPanelComponent', 'ViewStack')
+                    or (short_cls == 'VMenu' and (node_name or '') == '')
+                )
+                section_label, texts, description, is_wait_state = _peek_map_bookmark_panel_state(
+                    graph, node, obj, short_cls, ancestors, section_label, texts, description, cache,
+                    prefer_bookmark_summary=prefer_bm_summary,
+                )
 
     # Stage 2 root-scoped AS3-verified extractors.
     if root_class == 'LiveryApp':
