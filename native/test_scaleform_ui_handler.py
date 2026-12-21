@@ -5106,19 +5106,22 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
 
     def test_map_ui_menu_button_reports_expanded_instead_of_selected(self):
         cases = (
-            ('lhs_open', 'leftHandPanel', 'components::LeftHandPanel', 'components.itemRenderers::LHSMenuButton', {'subLabel': 'Map mode', 'label': "Pilots' Federation"}, True, True, None, True),
-            ('rhs_open', 'rightHandPanel', 'components::RightHandPanel', 'components.itemRenderers::RHSMenuButton', {'label': 'System info'}, True, True, None, True),
-            ('lhs_closed', 'leftHandPanel', 'components::LeftHandPanel', 'components.itemRenderers::LHSMenuButton', {'label': 'Bookmarks'}, False, True, None, None),
-            ('rhs_closed', 'rightHandPanel', 'components::RightHandPanel', 'components.itemRenderers::RHSMenuButton', {'label': 'System info'}, False, True, None, None),
-            ('checkbox_on', 'leftHandPanel', 'components::LeftHandPanel', 'core.components::CheckboxButton', None, True, True, True, None),
-            ('toggle_ds_on', 'leftHandPanel', 'components::LeftHandPanel', 'components.itemRenderers::ToggleDSButton', None, True, True, True, None),
+            ('lhs_open', 'leftHandPanel', 'components::LeftHandPanel', None, 'components.itemRenderers::LHSMenuButton', {'subLabel': 'Map mode', 'label': "Pilots' Federation"}, True, True, None, True),
+            ('lhs_level0_open', 'leftHandPanel', 'components::LeftHandPanel', ('menuBtnsLevel0', 'core.components::ScrollingList'), 'components.itemRenderers::LHSMenuButton', {'label': 'Bookmarks'}, True, True, None, True),
+            ('rhs_open', 'rightHandPanel', 'components::RightHandPanel', None, 'components.itemRenderers::RHSMenuButton', {'label': 'System info'}, True, True, None, True),
+            ('lhs_level1_menu_buttons_list', 'leftHandPanel', 'components::LeftHandPanel', ('menuButtonsList', 'components::MenuButtonsAndPanelListComponent'), 'components.itemRenderers::LHSMenuButton', {'label': 'BM Favourite'}, True, True, None, None),
+            ('lhs_level1_menu_btns_level1', 'leftHandPanel', 'components::LeftHandPanel', ('menuBtnsLevel1', 'core.components::ScrollingList'), 'components.itemRenderers::LHSMenuButton', {'label': 'BM Settlements Squadron'}, True, True, None, None),
+            ('lhs_closed', 'leftHandPanel', 'components::LeftHandPanel', None, 'components.itemRenderers::LHSMenuButton', {'label': 'Bookmarks'}, False, True, None, None),
+            ('rhs_closed', 'rightHandPanel', 'components::RightHandPanel', None, 'components.itemRenderers::RHSMenuButton', {'label': 'System info'}, False, True, None, None),
+            ('checkbox_on', 'leftHandPanel', 'components::LeftHandPanel', None, 'core.components::CheckboxButton', None, True, True, True, None),
+            ('toggle_ds_on', 'leftHandPanel', 'components::LeftHandPanel', None, 'components.itemRenderers::ToggleDSButton', None, True, True, True, None),
         )
         for lang, expanded_tok, collapsed_tok, selected_tok in (
             ('ko', '펼쳐짐', '접힘', '선택됨'),
             ('en', 'expanded', 'collapsed', 'selected'),
         ):
             for (
-                case_name, panel_name, panel_cls, btn_cls, data,
+                case_name, panel_name, panel_cls, list_anc, btn_cls, data,
                 toggled_val, toggleable_val, exp_toggled, exp_expanded,
             ) in cases:
                 with self.subTest(lang=lang, case=case_name), use_language(lang):
@@ -5141,7 +5144,13 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
                         0x02: {'as3': 0x102, 'traits': 2, 'owner_slot': 2, 'display': 0x02, 'class': panel_cls, 'own_visible': True, 'values': {'_isFocused': False, '_isChildFocused': True}},
                         0x03: {'as3': 0x103, 'traits': 3, 'owner_slot': 3, 'display': 0x03, 'class': btn_cls, 'own_visible': True, 'values': values},
                     }
-                    children = {0x01: [nodes[0x02]], 0x02: [nodes[0x03]]}
+                    if list_anc is not None:
+                        list_name, list_cls = list_anc
+                        nodes[0x05] = {'address': 0x05, 'owner_slot': 5, 'name': list_name, 'kind': 'container', 'own_visible': True}
+                        objs[0x05] = {'as3': 0x105, 'traits': 5, 'owner_slot': 5, 'display': 0x05, 'class': list_cls, 'own_visible': True, 'values': {'_isFocused': False, '_isChildFocused': True}}
+                        children = {0x01: [nodes[0x02]], 0x02: [nodes[0x05]], 0x05: [nodes[0x03]]}
+                    else:
+                        children = {0x01: [nodes[0x02]], 0x02: [nodes[0x03]]}
                     texts_map = {}
                     if data is None:
                         children[0x03] = [nodes[0x04]]

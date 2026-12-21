@@ -569,8 +569,15 @@ def _extract_focused_node_hit(
             expanded = extra_expanded
         if root_class == 'MapUIApp' and short_cls in ('LHSMenuButton', 'RHSMenuButton'):
             # MapUIApp drawer buttons inherit Toggle solely to highlight open menus.
+            # Level-1 MenuButtonsAndPanelListComponent sets allowMultipleSelection=true
+            # and flips _toggled on focus move alone before Space opens the subpanel.
             toggled = None
-            if extra_expanded is None and toggled_raw is True:
+            in_level1_menu_list = _find_ancestor(
+                ancestors,
+                classes=('MenuButtonsAndPanelListComponent',),
+                names=('menuButtonsList', 'menuBtnsLevel1'),
+            ) is not None
+            if extra_expanded is None and toggled_raw is True and not in_level1_menu_list:
                 expanded = True
         return {
             'section_name': section_name,
