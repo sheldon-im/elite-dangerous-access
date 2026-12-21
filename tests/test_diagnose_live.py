@@ -288,7 +288,7 @@ class DiagnoseLiveTests(unittest.TestCase):
             {'pid': 1234, 'creation': 999, 'path': r'C:\Games\EliteDangerous64.exe'},
         )
         with patch.object(diagnose_live, 'format_ui_focus', return_value='Mission Board button'), \
-             patch.object(diagnose_live, 'format_ui_root_context_summary', return_value='Station Menu'):
+             patch.object(diagnose_live, 'format_ui_root_context_summary', return_value='Station Menu') as mock_root_summary:
             results = diagnose_live.collect_live_sections(
                 REPO_ROOT,
                 ctx,
@@ -300,6 +300,8 @@ class DiagnoseLiveTests(unittest.TestCase):
 
         self.assertTrue(fake_reader.closed)
         self.assertEqual(fake_reader.seen_gui_focus, 5)
+        mock_root_summary.assert_called_once()
+        self.assertEqual(mock_root_summary.call_args.kwargs.get('active_root_class'), 'StationMenu2App')
         self.assertTrue(results['ship']['available'])
         self.assertIs(results['ship']['shields_up'], True)
         self.assertEqual(results['ship']['speed_m_s'], 150.0)
@@ -356,6 +358,76 @@ class DiagnoseLiveTests(unittest.TestCase):
         plain = diagnose_live.format_plain_report({'build': {'attached': True, 'build_id': BUILD_4502, 'supported_features': {f: True for f in FEATURES}}, **results})
         self.assertIn('Unavailable:', plain)
         self.assertNotIn('홍길동', plain)
+
+    def test_exe_and_live_discovery_oserror_fail_closed_with_sanitized_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'EliteDangerous64.exe'
+            exe.write_bytes(b'dummy')
+            with patch.object(
+                diagnose_live,
+                '_sha256_file',
+                side_effect=PermissionError(r'locked C:\Users\홍길동\EliteDangerous64.exe'),
+            ), redirect_stderr(io.StringIO()) as err:
+                rc = diagnose_live.main(['--project', str(REPO_ROOT), '--no-live', '--exe', str(exe)])
+            self.assertEqual(rc, 1)
+            self.assertNotIn('홍길동', err.getvalue())
+            self.assertIn('<user>', err.getvalue())
+
+            live_identity = {'pid': 4242, 'creation': 999, 'path': str(exe)}
+            with patch.object(diagnose_live, 'processes', return_value=[live_identity]), \
+                 patch.object(
+                     diagnose_live,
+                     '_sha256_file',
+                     side_effect=PermissionError(r'locked C:\Users\홍길동\EliteDangerous64.exe'),
+                 ), \
+                 redirect_stdout(io.StringIO()) as out:
+                rc_live = diagnose_live.main(['--project', str(REPO_ROOT), '--only', 'build,ship', '--json'])
+            self.assertEqual(rc_live, 0)
+            payload = json.loads(out.getvalue())
+            self.assertTrue(payload['build']['attached'])
+            self.assertIsNone(payload['build']['build_id'])
+            self.assertIn('<user>', payload['build']['build_error'])
+            self.assertNotIn('홍길동', payload['build']['build_error'])
+            self.assertEqual(payload['ship']['reason'], 'build_id_unavailable')
+            self.assertIn('<user>', payload['ship']['error'])
+            self.assertNotIn('홍길동', payload['ship']['error'])
+
+        with patch.object(diagnose_live, 'processes', side_effect=OSError(r'denied C:\Users\홍길동')), \
+             redirect_stdout(io.StringIO()) as out_proc:
+            rc_proc = diagnose_live.main(['--project', str(REPO_ROOT), '--only', 'build,ship', '--json'])
+        self.assertEqual(rc_proc, 0)
+        proc_payload = json.loads(out_proc.getvalue())
+        self.assertFalse(proc_payload['build']['attached'])
+        self.assertEqual(proc_payload['ship']['reason'], 'game_not_running')
+        self.assertIn('<user>', proc_payload['ship']['error'])
+        self.assertNotIn('홍길동', proc_payload['ship']['error'])
+
+    def test_plain_report_surfaces_sanitized_collector_build_and_log_errors(self) -> None:
+        report = {
+            'build': {
+                'attached': True,
+                'pid': 1234,
+                'build_id': None,
+                'build_error': r'PermissionError: locked C:\Users\홍길동\EliteDangerous64.exe',
+                'profile_loaded': False,
+                'collector_ready': False,
+                'collector_error': r'sha mismatch at C:\Users\홍길동\native\build\elite-native-collector.exe',
+                'collector_hint': 'Build with ./native/build.ps1 -Test',
+                'supported_features': {f: False for f in FEATURES},
+            },
+            'logs': {
+                'available': False,
+                'reason': 'observations_log_unreadable',
+                'error': r'denied C:\Users\홍길동\observations.jsonl',
+            },
+        }
+        plain = diagnose_live.format_plain_report(report)
+        self.assertIn('Build error:', plain)
+        self.assertIn('Collector error:', plain)
+        self.assertIn('Collector hint:', plain)
+        self.assertIn('Error:', plain)
+        self.assertNotIn('홍길동', plain)
+        self.assertIn('<user>', plain)
 
     def test_developer_guides_document_stage1_diagnostics_in_sync(self) -> None:
         required = (

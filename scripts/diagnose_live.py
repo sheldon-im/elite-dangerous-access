@@ -145,6 +145,7 @@ def inspect_build_section(
     build_id: str | None,
     game_identity: dict[str, Any] | None,
     profiles_dir: Path | None = None,
+    build_error: str | None = None,
 ) -> dict[str, Any]:
     """Summarize collector readiness, game process identity, and BuildProfile support."""
     bundled = _list_bundled_profiles(profiles_dir)
@@ -170,7 +171,7 @@ def inspect_build_section(
         }
 
     exe_name = Path(game_identity['path']).name if game_identity and game_identity.get('path') else None
-    return {
+    result: dict[str, Any] = {
         'attached': game_identity is not None,
         'pid': game_identity.get('pid') if game_identity else None,
         'exe_name': exe_name,
@@ -181,6 +182,9 @@ def inspect_build_section(
         'supported_features': feature_map,
         **collector_info,
     }
+    if build_error:
+        result['build_error'] = sanitize_text(build_error)
+    return result
 
 
 def _find_latest_observations(project: Path) -> Path | None:
@@ -427,6 +431,7 @@ def collect_live_sections(
     ship_snap = None
     live_status = None
     detected_gui_focus: int | None = None
+    detected_root_class: str | None = None
     try:
         if 'ship' in sections:
             if 'ship_readouts' not in supported:
@@ -472,6 +477,11 @@ def collect_live_sections(
                     else:
                         focus_snap = res[0]
                         rec = focus_snap.to_record() if hasattr(focus_snap, 'to_record') else {}
+                        raw_rc = getattr(focus_snap, 'root_class', None) or (
+                            rec.get('root_class') if isinstance(rec, dict) else None
+                        )
+                        if isinstance(raw_rc, str) and raw_rc:
+                            detected_root_class = raw_rc
                         try:
                             speech = format_ui_focus(focus_snap)
                         except Exception:
@@ -531,7 +541,10 @@ def collect_live_sections(
                             if getattr(root_snap, name, None) is not None
                         ]
                         try:
-                            summary = format_ui_root_context_summary(root_snap)
+                            summary = format_ui_root_context_summary(
+                                root_snap,
+                                active_root_class=detected_root_class,
+                            )
                         except Exception:
                             summary = None
                         results['ui_root'] = {
@@ -563,6 +576,8 @@ def format_plain_report(report: dict[str, Any]) -> str:
         if build.get('exe_name'):
             lines.append(f'Executable: {build["exe_name"]}')
         lines.append(f'Build ID: {build.get("build_id") or "unknown"}')
+        if build.get('build_error'):
+            lines.append(f'Build error: {build["build_error"]}')
         lines.append(
             f'Profile loaded: {build.get("profile_loaded")}'
             + (f' ({build["profile_game_version"]})' if build.get('profile_game_version') else '')
@@ -573,8 +588,11 @@ def format_plain_report(report: dict[str, Any]) -> str:
                 f'Collector binary: {build.get("collector_name")} '
                 f'(sha256 {build.get("collector_sha256_prefix")})'
             )
-        elif build.get('collector_hint'):
-            lines.append(f'Collector hint: {build["collector_hint"]}')
+        else:
+            if build.get('collector_error'):
+                lines.append(f'Collector error: {build["collector_error"]}')
+            if build.get('collector_hint'):
+                lines.append(f'Collector hint: {build["collector_hint"]}')
         feat_map = build.get('supported_features') or {}
         if feat_map:
             enabled = [k for k, v in feat_map.items() if v]
@@ -639,6 +657,8 @@ def format_plain_report(report: dict[str, Any]) -> str:
         lines.append('[Observations Log]')
         if not logs.get('available'):
             lines.append(f'Unavailable: {logs.get("reason")}')
+            if logs.get('error'):
+                lines.append(f'Error: {logs["error"]}')
         else:
             lines.append(
                 f'Records: {logs.get("total_records")}, Malformed: {logs.get("malformed_lines")}, '
@@ -697,6 +717,7 @@ def main(argv: list[str] | None = None, *, reader_factory=None) -> int:
     project = args.project.resolve()
     game_identity: dict[str, Any] | None = None
     build_id: str | None = None
+    live_error: str | None = None
 
     if args.build_id is not None:
         candidate = args.build_id.strip().lower()
@@ -706,19 +727,36 @@ def main(argv: list[str] | None = None, *, reader_factory=None) -> int:
         build_id = candidate
 
     if args.exe is not None:
-        if not args.exe.is_file():
-            print(f'Error: --exe file not found: {sanitize_text(str(args.exe))}', file=sys.stderr)
+        try:
+            if not args.exe.is_file():
+                print(f'Error: --exe file not found: {sanitize_text(str(args.exe))}', file=sys.stderr)
+                return 1
+            build_id = _sha256_file(args.exe)
+        except OSError as exc:
+            print(f'Error: --exe unreadable: {sanitize_text(str(exc))}', file=sys.stderr)
             return 1
-        build_id = _sha256_file(args.exe)
 
     if not args.no_live and (sections & {'build', 'ship', 'focus', 'data', 'ui_root'}):
-        found = processes('EliteDangerous64.exe')
+        try:
+            found = processes('EliteDangerous64.exe')
+        except OSError as exc:
+            found = []
+            live_error = f'{type(exc).__name__}: {sanitize_text(str(exc))}'
         if found:
             game_identity = found[0]
-            if build_id is None and game_identity.get('path'):
-                exe_path = Path(game_identity['path'])
-                if exe_path.is_file():
-                    build_id = _sha256_file(exe_path)
+            if build_id is None:
+                exe_path_raw = game_identity.get('path')
+                if exe_path_raw:
+                    exe_path = Path(exe_path_raw)
+                    try:
+                        if exe_path.is_file():
+                            build_id = _sha256_file(exe_path)
+                        else:
+                            live_error = 'game_exe_missing'
+                    except OSError as exc:
+                        live_error = f'{type(exc).__name__}: {sanitize_text(str(exc))}'
+                else:
+                    live_error = 'game_exe_missing'
 
     supported = supported_features(build_id)
     report: dict[str, Any] = {}
@@ -728,6 +766,7 @@ def main(argv: list[str] | None = None, *, reader_factory=None) -> int:
             project,
             build_id=build_id,
             game_identity=game_identity,
+            build_error=live_error,
         )
 
     live_wanted = sections & {'ship', 'focus', 'data', 'ui_root'}
@@ -736,21 +775,41 @@ def main(argv: list[str] | None = None, *, reader_factory=None) -> int:
             for name in ('ship', 'focus', 'data', 'ui_root'):
                 if name in sections:
                     report[name] = {'available': False, 'reason': 'skipped_no_live'}
-        elif game_identity is None or build_id is None:
+        elif game_identity is None:
             for name in ('ship', 'focus', 'data', 'ui_root'):
                 if name in sections:
-                    report[name] = {'available': False, 'reason': 'game_not_running'}
+                    entry: dict[str, Any] = {'available': False, 'reason': 'game_not_running'}
+                    if live_error:
+                        entry['error'] = live_error
+                    report[name] = entry
+        elif build_id is None:
+            for name in ('ship', 'focus', 'data', 'ui_root'):
+                if name in sections:
+                    entry = {'available': False, 'reason': 'build_id_unavailable'}
+                    if live_error:
+                        entry['error'] = live_error
+                    report[name] = entry
         else:
-            context = ProductContext.current(build_id, 'diagnose-live', 1, game_identity)
-            live_results = collect_live_sections(
-                project,
-                context,
-                sections=sections,
-                supported=supported,
-                gui_focus=args.gui_focus,
-                reader_factory=reader_factory,
-            )
-            report.update(live_results)
+            try:
+                context = ProductContext.current(build_id, 'diagnose-live', 1, game_identity)
+            except ValueError as exc:
+                for name in ('ship', 'focus', 'data', 'ui_root'):
+                    if name in sections:
+                        report[name] = {
+                            'available': False,
+                            'reason': 'invalid_game_identity',
+                            'error': sanitize_text(str(exc)),
+                        }
+            else:
+                live_results = collect_live_sections(
+                    project,
+                    context,
+                    sections=sections,
+                    supported=supported,
+                    gui_focus=args.gui_focus,
+                    reader_factory=reader_factory,
+                )
+                report.update(live_results)
 
     if 'logs' in sections:
         report['logs'] = summarize_observations_log(
