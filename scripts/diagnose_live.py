@@ -53,7 +53,14 @@ _DIAG_REASON_RE = re.compile(
     re.IGNORECASE,
 )
 _USER_PATH_RE = re.compile(
-    r'([A-Za-z]:)([\\/])Users\2(?!<user>|<name>|example|test)[A-Za-z0-9._\-]+',
+    r'([A-Za-z]:)([\\/]+)Users([\\/]+)'
+    r'(?:'
+    r'(?!(?:<user>|<name>|example|test)(?=[\\/]))'
+    r'[^\\/"\'<>\r\n|;,:=()\[\]{}]+?(?=\3)'
+    r'|'
+    r'(?!(?:<user>|<name>|example|test)(?:$|[\s\\/"\'<>\r\n|;,\)\]\}]))'
+    r'[^\s\\/"\'<>\r\n|;,\)\]\}]+'
+    r')',
     re.IGNORECASE,
 )
 _UI_ROOT_VIEW_ATTRS: tuple[str, ...] = (
@@ -72,7 +79,7 @@ _UI_ROOT_VIEW_ATTRS: tuple[str, ...] = (
 
 def sanitize_text(text: str) -> str:
     """Redact personal Windows user directory names before displaying or logging."""
-    return _USER_PATH_RE.sub(lambda m: f'{m.group(1)}{m.group(2)}Users{m.group(2)}<user>', text)
+    return _USER_PATH_RE.sub(lambda m: f'{m.group(1)}{m.group(2)}Users{m.group(3)}<user>', text)
 
 
 def _sanitize_obj(obj: Any) -> Any:
@@ -178,12 +185,23 @@ def inspect_build_section(
 
 def _find_latest_observations(project: Path) -> Path | None:
     sessions_dir = project / 'runtime' / 'sessions'
-    if not sessions_dir.is_dir():
+    try:
+        if not sessions_dir.is_dir():
+            return None
+        candidates = list(sessions_dir.rglob('observations.jsonl'))
+    except OSError:
         return None
-    candidates = list(sessions_dir.rglob('observations.jsonl'))
-    if not candidates:
-        return None
-    return max(candidates, key=lambda p: p.stat().st_mtime)
+    best_path: Path | None = None
+    best_mtime: float = -1.0
+    for candidate in candidates:
+        try:
+            mtime = candidate.stat().st_mtime
+        except OSError:
+            continue
+        if best_path is None or mtime > best_mtime:
+            best_path = candidate
+            best_mtime = mtime
+    return best_path
 
 
 def _is_diagnostic_record(record: dict[str, Any]) -> bool:
@@ -210,11 +228,19 @@ def summarize_observations_log(
     target = log_path if log_path is not None else _find_latest_observations(project)
     if target is None:
         return {'available': False, 'reason': 'no_observations_log_found'}
-    if not target.is_file():
+    try:
+        if not target.is_file():
+            return {
+                'available': False,
+                'reason': 'observations_log_missing',
+                'path': sanitize_text(str(target)),
+            }
+    except OSError as exc:
         return {
             'available': False,
-            'reason': 'observations_log_missing',
+            'reason': 'observations_log_unreadable',
             'path': sanitize_text(str(target)),
+            'error': sanitize_text(str(exc)),
         }
 
     total_records = 0
@@ -225,42 +251,50 @@ def summarize_observations_log(
     diag_counts: Counter[str] = Counter()
     recent_diag: deque[dict[str, Any]] = deque(maxlen=max(0, int(tail)))
 
-    with target.open('r', encoding='utf-8', errors='replace') as handle:
-        for raw_line in handle:
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                malformed_lines += 1
-                continue
-            if not isinstance(record, dict):
-                malformed_lines += 1
-                continue
-            total_records += 1
-            bid = record.get('build_id')
-            if isinstance(bid, str) and bid and bid not in seen_builds:
-                seen_builds.add(bid)
-                build_ids.append(bid)
-            obs_at = record.get('observed_at')
-            if isinstance(obs_at, str) and obs_at:
-                latest_observed_at = obs_at
-            if _is_diagnostic_record(record):
-                kind = str(record.get('kind') or 'unknown')
-                diag_counts[kind] += 1
-                payload = record.get('payload') if isinstance(record.get('payload'), dict) else {}
-                compact_payload: dict[str, Any] = {}
-                for key in ('reason', 'error', 'last_error', 'text', 'class_path', 'screen_kind', 'control_name'):
-                    if key in payload and payload[key] is not None:
-                        compact_payload[key] = _sanitize_obj(payload[key])
-                recent_diag.append({
-                    'seq': record.get('seq'),
-                    'observed_at': obs_at,
-                    'source': record.get('source'),
-                    'kind': kind,
-                    'payload': compact_payload,
-                })
+    try:
+        with target.open('r', encoding='utf-8', errors='replace') as handle:
+            for raw_line in handle:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    malformed_lines += 1
+                    continue
+                if not isinstance(record, dict):
+                    malformed_lines += 1
+                    continue
+                total_records += 1
+                bid = record.get('build_id')
+                if isinstance(bid, str) and bid and bid not in seen_builds:
+                    seen_builds.add(bid)
+                    build_ids.append(bid)
+                obs_at = record.get('observed_at')
+                if isinstance(obs_at, str) and obs_at:
+                    latest_observed_at = obs_at
+                if _is_diagnostic_record(record):
+                    kind = str(record.get('kind') or 'unknown')
+                    diag_counts[kind] += 1
+                    payload = record.get('payload') if isinstance(record.get('payload'), dict) else {}
+                    compact_payload: dict[str, Any] = {}
+                    for key in ('reason', 'error', 'last_error', 'text', 'class_path', 'screen_kind', 'control_name'):
+                        if key in payload and payload[key] is not None:
+                            compact_payload[key] = _sanitize_obj(payload[key])
+                    recent_diag.append({
+                        'seq': record.get('seq'),
+                        'observed_at': obs_at,
+                        'source': record.get('source'),
+                        'kind': kind,
+                        'payload': compact_payload,
+                    })
+    except OSError as exc:
+        return {
+            'available': False,
+            'reason': 'observations_log_unreadable',
+            'path': sanitize_text(str(target)),
+            'error': sanitize_text(str(exc)),
+        }
 
     return {
         'available': True,
@@ -312,7 +346,9 @@ def _summarize_ship_snapshot(ship_snap: Any) -> dict[str, Any]:
     nav_target = getattr(ship_snap, 'nav_target', None)
     components = getattr(ship_snap, 'active_components', None)
 
-    speed_m_s = getattr(engine, 'speed_m_s', None)
+    speed_m_s = getattr(ship_snap, 'best_speed_m_s', None)
+    if speed_m_s is None:
+        speed_m_s = getattr(engine, 'speed_m_s', None)
     if speed_m_s is None:
         speed_m_s = getattr(physics, 'speed_m_s', None)
 
@@ -327,7 +363,7 @@ def _summarize_ship_snapshot(ship_snap: Any) -> dict[str, Any]:
         'fuel_reservoir': getattr(fuel, 'reservoir_current', None),
         'hull_ratio': getattr(defence, 'hull_ratio', None),
         'shield_ratio': getattr(defence, 'shield_ratio', None),
-        'shield_up': getattr(defence, 'shield_up', None),
+        'shields_up': getattr(defence, 'shields_up', None),
         'fsd_state': getattr(fsd, 'state_name', None),
         'cargo_used': getattr(cargo, 'used', None),
         'cargo_capacity': getattr(cargo, 'capacity', None),
@@ -628,8 +664,9 @@ def build_parser() -> argparse.ArgumentParser:
         description='Read-only contributor diagnostic snapshot for EliteDangerousAccess.',
     )
     parser.add_argument('--project', type=Path, default=REPO_ROOT)
-    parser.add_argument('--build-id', help='Optional 64-hex EliteDangerous64.exe SHA-256 override.')
-    parser.add_argument('--exe', type=Path, help='Optional path to EliteDangerous64.exe to hash offline.')
+    override_group = parser.add_mutually_exclusive_group()
+    override_group.add_argument('--build-id', help='Optional 64-hex EliteDangerous64.exe SHA-256 override.')
+    override_group.add_argument('--exe', type=Path, help='Optional path to EliteDangerous64.exe to hash offline.')
     parser.add_argument('--no-live', action='store_true', help='Skip attaching to a running game process.')
     parser.add_argument(
         '--only',
@@ -651,6 +688,11 @@ def main(argv: list[str] | None = None, *, reader_factory=None) -> int:
         sections = _parse_sections(args.only)
     except ValueError as exc:
         parser.error(str(exc))
+
+    if (args.build_id is not None or args.exe is not None) and not args.no_live:
+        parser.error(
+            '--build-id and --exe require --no-live so offline overrides are never mixed with a live game process.'
+        )
 
     project = args.project.resolve()
     game_identity: dict[str, Any] | None = None

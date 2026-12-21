@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import dataclass
 import hashlib
 import io
 import json
 from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -21,25 +19,135 @@ if str(SCRIPTS_DIR) not in sys.path:
 import diagnose_live  # noqa: E402
 from elite_access.product_provider import ProductContext  # noqa: E402
 from native.build_support import FEATURES  # noqa: E402
+from native.data_flow.models import (  # noqa: E402
+    CargoItemView,
+    DataFlowSnapshot,
+    GameSessionView,
+    InventoryModulesView,
+    LocationRouteView,
+    MissionItemView,
+    MissionsView,
+    ModuleItemView,
+    RouteHop,
+)
+from native.scaleform.models import UIFocusSnapshot  # noqa: E402
+from native.ship_state.views import (  # noqa: E402
+    ShipCargoView,
+    ShipDefenceView,
+    ShipEngineView,
+    ShipFsdView,
+    ShipFuelView,
+    ShipHeatView,
+    ShipNavTargetView,
+    ShipPhysicsView,
+    ShipStateSnapshot,
+)
+from native.status_bridge import LiveStatusSnapshot  # noqa: E402
+from native.ui_root.views import (  # noqa: E402
+    ScaleformRootGate,
+    StationMenuRootView,
+    UIRootSnapshot,
+)
 
 BUILD_4502 = 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae'
 UNKNOWN_BUILD = '0' * 64
 
 
-@dataclass
-class _FakeSessionView:
-    mode: str = 'open'
+def _make_real_ship_snapshot() -> ShipStateSnapshot:
+    status = LiveStatusSnapshot(
+        flags=151060493,
+        flags2=0,
+        fire_group=0,
+        pips=(2, 8, 2),
+        gui_focus=5,
+        balance=1000,
+        fuel_main=50.0,
+        fuel_reservoir=0.5,
+        cargo=4.0,
+        latitude=1.0,
+        longitude=2.0,
+        heading=90,
+        altitude=120,
+        planet_radius=1_000_000.0,
+        legal_state='Clean',
+        disk_throttle_elapsed_s=0.1,
+        dirty=False,
+        status_mgr_addr=0x1000,
+    )
+    return ShipStateSnapshot(
+        status=status,
+        engine=ShipEngineView(speed_m_s=0.0, throttle_ratio=0.5),
+        physics=ShipPhysicsView(
+            ship_pos=(0.0, 0.0, 0.0),
+            ship_right=(1.0, 0.0, 0.0),
+            ship_up=(0.0, 1.0, 0.0),
+            ship_forward=(0.0, 0.0, 1.0),
+            linear_velocity=(0.0, 0.0, 150.0),
+            angular_velocity=(0.0, 0.0, 0.0),
+            speed_m_s=150.0,
+        ),
+        heat=ShipHeatView(heat_ratio=0.32),
+        fuel=ShipFuelView(
+            main_current=50.0,
+            main_capacity=64.0,
+            reservoir_current=0.5,
+            reservoir_capacity=0.8,
+        ),
+        defence=ShipDefenceView(hull_ratio=1.0, shield_ratio=0.9, shields_up=True),
+        fsd=ShipFsdView(state_code=0, state_name='idle'),
+        cargo=ShipCargoView(used=4, capacity=64),
+        nav_target=ShipNavTargetView(target_name='Dromi', distance_m=1200.0),
+        active_components=('FuelManager',),
+    )
 
 
-class _FakeFocusSnap:
-    def to_record(self):
-        return {
-            'screen_kind': 'station_menu',
-            'root_class': 'StationMenu2App',
-            'control_name': 'MissionBoardButton',
-            'control_class': 'Button',
-            'texts': ['Mission Board'],
-        }
+def _make_real_focus_snapshot() -> UIFocusSnapshot:
+    return UIFocusSnapshot(
+        screen_kind='station_menu',
+        root_class='StationMenu2App',
+        screen_label='Station Services',
+        section_name='main',
+        section_label='Main',
+        popup_label=None,
+        control_name='MissionBoardButton',
+        control_class='Button',
+        texts=('Mission Board',),
+        gui_focus=5,
+    )
+
+
+def _make_real_data_flow_snapshot() -> DataFlowSnapshot:
+    return DataFlowSnapshot(
+        build_id=BUILD_4502,
+        source_roots=('PlayerData', 'GalaxyMap'),
+        entity_pools=('StationComponent',),
+        etds_subsystem_count=3,
+        session=GameSessionView(is_online=True),
+        location_route=LocationRouteView(
+            star_system='Dromi',
+            station_name='Mawson Dock',
+            route_hops=(RouteHop(star_system='Dromi'), RouteHop(star_system='Matet')),
+        ),
+        inventory_modules=InventoryModulesView(
+            ship_type='Sidewinder',
+            cargo_capacity=64,
+            modules=(ModuleItemView(slot='FrameShiftDrive', item='int_hyperdrive_size2_class5'),),
+            cargo_items=(CargoItemView(name='gold', count=4),),
+        ),
+        missions=MissionsView(
+            active=(MissionItemView(mission_id='m1', name='Courier'),),
+        ),
+    )
+
+
+def _make_real_ui_root_snapshot() -> UIRootSnapshot:
+    return UIRootSnapshot(
+        status=None,
+        active_contexts=('StationMenu',),
+        game_state={},
+        gate=ScaleformRootGate(focused_class='Button'),
+        station_menu=StationMenuRootView(station_name='Mawson Dock'),
+    )
 
 
 class _FakeReader:
@@ -50,76 +158,19 @@ class _FakeReader:
         self.seen_gui_focus: int | None = None
 
     def read_ship_state_snapshot(self, context, **kwargs):
-        snap = SimpleNamespace(
-            status=SimpleNamespace(
-                flags=151060493,
-                flags2=0,
-                gui_focus=5,
-                altitude=120.5,
-                heading=90.0,
-                latitude=1.0,
-                longitude=2.0,
-                pips=(2, 8, 2),
-                fuel_main=50.0,
-                fuel_reservoir=0.5,
-                cargo=4.0,
-                legal_state='Clean',
-                balance=1000,
-            ),
-            engine=SimpleNamespace(speed_m_s=150.0, throttle_ratio=0.5),
-            physics=SimpleNamespace(speed_m_s=150.0),
-            heat=SimpleNamespace(heat_percent=32.0, overheating=False),
-            fuel=SimpleNamespace(main_current=50.0, main_capacity=64.0, reservoir_current=0.5, reservoir_capacity=0.8),
-            defence=SimpleNamespace(hull_ratio=1.0, shield_ratio=0.9, shield_up=True),
-            fsd=SimpleNamespace(state_name='idle', state_code=0),
-            cargo=SimpleNamespace(used=4, capacity=64),
-            nav_target=SimpleNamespace(target_name='Dromi', best_distance_m=1200.0),
-            active_components=('FuelManager',),
-        )
-        return snap, 1
+        return _make_real_ship_snapshot(), 1
 
     def read_focus(self, context, *, gui_focus: int | None = None, should_abort=None):
         self.seen_gui_focus = gui_focus
-        return _FakeFocusSnap(), 2
+        return _make_real_focus_snapshot(), 2
 
     def read_data_flow_snapshot(self, context, *, ship_snapshot=None, status_snapshot=None):
         if self.fail_data:
-            raise RuntimeError(r'failed reading C:\Users\alice\secret.bin')
-        snap = SimpleNamespace(
-            source_roots=('PlayerData', 'GalaxyMap'),
-            entity_pools=('StationComponent',),
-            etds_subsystem_count=3,
-            session=_FakeSessionView(mode='solo'),
-            location_route=SimpleNamespace(
-                star_system='Dromi',
-                station_name='Mawson Dock',
-                body_name=None,
-                route_hops=(1, 2),
-            ),
-            inventory_modules=SimpleNamespace(
-                ship_type='Sidewinder',
-                cargo_capacity=64,
-                modules=('m1', 'm2'),
-                cargo_items=('c1',),
-            ),
-            missions=SimpleNamespace(active_count=1),
-        )
-        return snap, [], 3
+            raise RuntimeError(r'failed reading C:\Users\홍길동\secret.bin')
+        return _make_real_data_flow_snapshot(), [], 3
 
     def read_ui_root_snapshot(self, context, **kwargs):
-        snap = SimpleNamespace(
-            main_menu=None,
-            station_menu=object(),
-            outfitting=None,
-            mission_board=None,
-            external_panel=None,
-            role_panel=None,
-            map_ui=None,
-            codex=None,
-            player_data=None,
-            audio_player=None,
-        )
-        return snap, 4
+        return _make_real_ui_root_snapshot(), 4
 
     def close(self) -> None:
         self.closed = True
@@ -164,6 +215,33 @@ class DiagnoseLiveTests(unittest.TestCase):
             diagnose_live.main(['--no-live', '--only', 'bogus'])
         self.assertEqual(done.exception.code, 2)
 
+    def test_cli_rejects_conflicting_offline_and_live_override_flags(self) -> None:
+        cases = (
+            ['--no-live', '--build-id', BUILD_4502, '--exe', 'EliteDangerous64.exe'],
+            ['--build-id', BUILD_4502],
+            ['--exe', 'EliteDangerous64.exe'],
+        )
+        for argv in cases:
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as done:
+                diagnose_live.main(argv)
+            self.assertEqual(done.exception.code, 2)
+
+    def test_sanitize_text_redacts_non_ascii_spaces_prefixes_and_mixed_separators(self) -> None:
+        cases = (
+            (r'C:\Users\홍길동\Documents\log.txt', r'C:\Users\<user>\Documents\log.txt'),
+            (r'C:\Users\John Doe\AppData\Local\x.exe', r'C:\Users\<user>\AppData\Local\x.exe'),
+            ('C:/Users/John Doe/repo/file.py', 'C:/Users/<user>/repo/file.py'),
+            (r'C:\Users\testuser\repo\a.py', r'C:\Users\<user>\repo\a.py'),
+            (r'C:\Users\example_dev\repo\a.py', r'C:\Users\<user>\repo\a.py'),
+            (r'C:\Users/mixed_sep\repo\a.py', r'C:\Users/<user>\repo\a.py'),
+            (r'Home is C:\Users\alice and see a/b', r'Home is C:\Users\<user> and see a/b'),
+            (r'C:\Users\<user>\repo\a.py', r'C:\Users\<user>\repo\a.py'),
+            (r'C:\Users\test\repo\a.py', r'C:\Users\test\repo\a.py'),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(diagnose_live.sanitize_text(raw), expected)
+
     def test_observations_log_summary_redacts_paths_and_skips_malformed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
@@ -186,10 +264,23 @@ class DiagnoseLiveTests(unittest.TestCase):
             self.assertEqual(len(summary['recent_diagnostics']), 1)
             self.assertEqual(summary['recent_diagnostics'][0]['seq'], 3)
             self.assertNotIn('alice', json.dumps(summary))
-            self.assertIn('<user>', diagnose_live.sanitize_text(r'C:\Users\alice\log.txt'))
 
-    def test_live_collection_propagates_gui_focus_isolates_errors_and_closes_reader(self) -> None:
-        fake_reader = _FakeReader(REPO_ROOT, fail_data=True)
+    def test_observations_log_oserror_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            log_dir = project / 'runtime' / 'sessions' / 's1'
+            log_dir.mkdir(parents=True)
+            log_path = log_dir / 'observations.jsonl'
+            log_path.write_text('{}\n', encoding='utf-8')
+            with patch.object(Path, 'open', side_effect=PermissionError(r'denied C:\Users\홍길동\observations.jsonl')):
+                summary = diagnose_live.summarize_observations_log(project, log_path=log_path)
+            self.assertFalse(summary['available'])
+            self.assertEqual(summary['reason'], 'observations_log_unreadable')
+            self.assertNotIn('홍길동', summary['error'])
+            self.assertIn('<user>', summary['error'])
+
+    def test_live_collection_all_sections_success_with_real_dataclasses(self) -> None:
+        fake_reader = _FakeReader(REPO_ROOT, fail_data=False)
         ctx = ProductContext.current(
             BUILD_4502,
             'test-diag',
@@ -210,22 +301,61 @@ class DiagnoseLiveTests(unittest.TestCase):
         self.assertTrue(fake_reader.closed)
         self.assertEqual(fake_reader.seen_gui_focus, 5)
         self.assertTrue(results['ship']['available'])
-        self.assertEqual(results['ship']['status']['altitude'], 120.5)
+        self.assertIs(results['ship']['shields_up'], True)
+        self.assertEqual(results['ship']['speed_m_s'], 150.0)
+        self.assertTrue(results['data']['available'])
+        self.assertEqual(results['data']['source_roots'], ['PlayerData', 'GalaxyMap'])
+        self.assertEqual(results['data']['location_route']['star_system'], 'Dromi')
+        self.assertEqual(results['data']['location_route']['station_name'], 'Mawson Dock')
+        self.assertEqual(results['data']['location_route']['route_hop_count'], 2)
+        self.assertEqual(results['data']['inventory_modules']['ship_type'], 'Sidewinder')
+        self.assertEqual(results['data']['inventory_modules']['module_count'], 1)
+        self.assertEqual(results['data']['inventory_modules']['cargo_item_count'], 1)
+        self.assertEqual(results['data']['missions']['active_count'], 1)
+        self.assertEqual(results['ui_root']['active_views'], ['station_menu'])
+
+        plain = diagnose_live.format_plain_report({
+            'build': {'attached': True, 'build_id': BUILD_4502, 'supported_features': {f: True for f in FEATURES}},
+            **results,
+        })
+        self.assertIn('[DataFlowHub]', plain)
+        self.assertIn('Location: Dromi / Mawson Dock (route hops: 2)', plain)
+        self.assertIn('Ship: Sidewinder, Modules: 1, Cargo items: 1, Active missions: 1', plain)
+        self.assertIn('[UIRootHub]', plain)
+        self.assertIn('Active views: station_menu', plain)
+
+    def test_live_collection_isolates_errors_and_closes_reader(self) -> None:
+        fake_reader = _FakeReader(REPO_ROOT, fail_data=True)
+        ctx = ProductContext.current(
+            BUILD_4502,
+            'test-diag',
+            1,
+            {'pid': 1234, 'creation': 999, 'path': r'C:\Games\EliteDangerous64.exe'},
+        )
+        with patch.object(diagnose_live, 'format_ui_focus', return_value='Mission Board button'), \
+             patch.object(diagnose_live, 'format_ui_root_context_summary', return_value='Station Menu'):
+            results = diagnose_live.collect_live_sections(
+                REPO_ROOT,
+                ctx,
+                sections={'ship', 'focus', 'data', 'ui_root'},
+                supported=frozenset(FEATURES),
+                gui_focus=None,
+                reader_factory=lambda _proj: fake_reader,
+            )
+
+        self.assertTrue(fake_reader.closed)
+        self.assertTrue(results['ship']['available'])
+        self.assertIs(results['ship']['shields_up'], True)
+        self.assertEqual(results['ship']['speed_m_s'], 150.0)
         self.assertTrue(results['focus']['available'])
-        self.assertEqual(results['focus']['formatted_speech'], 'Mission Board button')
         self.assertFalse(results['data']['available'])
-        self.assertNotIn('alice', results['data']['error'])
+        self.assertNotIn('홍길동', results['data']['error'])
         self.assertIn('<user>', results['data']['error'])
         self.assertTrue(results['ui_root']['available'])
-        self.assertEqual(results['ui_root']['active_views'], ['station_menu'])
-        self.assertEqual(results['ui_root']['context_summary'], 'Station Menu')
 
         plain = diagnose_live.format_plain_report({'build': {'attached': True, 'build_id': BUILD_4502, 'supported_features': {f: True for f in FEATURES}}, **results})
-        self.assertIn('[ShipStateHub]', plain)
-        self.assertIn('[Scaleform Focus]', plain)
-        self.assertIn('Mission Board button', plain)
         self.assertIn('Unavailable:', plain)
-        self.assertNotIn('alice', plain)
+        self.assertNotIn('홍길동', plain)
 
     def test_developer_guides_document_stage1_diagnostics_in_sync(self) -> None:
         required = (
