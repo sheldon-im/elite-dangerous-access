@@ -19,8 +19,9 @@ SCHEMA_VERSION = 1
 MAX_PROFILE_BYTES = 256 * 1024
 BUNDLED_PROFILES_DIR = Path(__file__).resolve().parent / 'profiles'
 
-_BUILD_ID_RE = re.compile(r'^[0-9a-f]{64}$')
-_HEX_INT_RE = re.compile(r'^0x[0-9a-fA-F]+$')
+_BUILD_ID_RE = re.compile(r'[0-9a-f]{64}')
+_HEX_INT_RE = re.compile(r'0x[0-9a-fA-F]{1,16}')
+_MAX_NESTING_DEPTH = 16
 _REQUIRED_SECTIONS = (
     'singletons',
     'pools',
@@ -29,6 +30,20 @@ _REQUIRED_SECTIONS = (
     'scaleform_vtables',
     'struct_offsets',
 )
+_ALLOWED_TOP_LEVEL_KEYS = frozenset({
+    'schema_version',
+    'build_id',
+    'game_version',
+    'content_sha256',
+    *_REQUIRED_SECTIONS,
+})
+_ALLOWED_POOL_ENTRY_KEYS = frozenset({
+    'name',
+    'pool_rva',
+    'vtable_rva',
+    'slab_offset',
+    'instance_offset',
+})
 _REQUIRED_POOL_GROUPS = (
     'route',
     'mission',
@@ -112,20 +127,32 @@ class BuildProfile:
 
 def is_valid_build_id(build_id: Any) -> bool:
     """Return True iff ``build_id`` is a 64-character lowercase hex SHA-256."""
-    return isinstance(build_id, str) and bool(_BUILD_ID_RE.match(build_id))
+    return isinstance(build_id, str) and bool(_BUILD_ID_RE.fullmatch(build_id))
 
 
 def parse_hex_int(value: Any, *, field: str) -> int:
-    """Parse a non-negative ``0x...`` hexadecimal offset/RVA string strictly."""
-    if not isinstance(value, str) or not _HEX_INT_RE.match(value):
+    """Parse a non-negative 64-bit ``0x...`` hexadecimal offset/RVA string strictly."""
+    if not isinstance(value, str) or not _HEX_INT_RE.fullmatch(value):
         raise BuildProfileError(f'invalid_hex:{field}')
     return int(value, 16)
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise BuildProfileError(f'invalid_json_constant:{token}')
 
 
 def compute_content_sha256(payload: Mapping[str, Any]) -> str:
     """Compute canonical SHA-256 over ``payload`` excluding ``content_sha256``."""
     body = {k: v for k, v in payload.items() if k != 'content_sha256'}
-    canonical = json.dumps(body, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    try:
+        canonical = json.dumps(
+            body,
+            sort_keys=True,
+            separators=(',', ':'),
+            allow_nan=False,
+        ).encode('utf-8')
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise BuildProfileError(f'unhashable_profile_payload:{exc}') from exc
     return hashlib.sha256(canonical).hexdigest()
 
 
@@ -152,7 +179,9 @@ def _parse_hex_map(raw: Any, *, section: str) -> dict[str, int]:
     return out
 
 
-def _parse_nested_hex(raw: Any, *, field: str) -> Any:
+def _parse_nested_hex(raw: Any, *, field: str, depth: int = 0) -> Any:
+    if depth > _MAX_NESTING_DEPTH:
+        raise BuildProfileError(f'nesting_too_deep:{field}')
     if isinstance(raw, Mapping):
         if not raw:
             raise BuildProfileError(f'empty_map:{field}')
@@ -160,12 +189,12 @@ def _parse_nested_hex(raw: Any, *, field: str) -> Any:
         for k, v in sorted(raw.items()):
             if not isinstance(k, str) or not k:
                 raise BuildProfileError(f'invalid_key:{field}')
-            out[k] = _parse_nested_hex(v, field=f'{field}.{k}')
+            out[k] = _parse_nested_hex(v, field=f'{field}.{k}', depth=depth + 1)
         return out
     if isinstance(raw, list):
         if not raw:
             raise BuildProfileError(f'empty_list:{field}')
-        return tuple(_parse_nested_hex(v, field=f'{field}[]') for v in raw)
+        return tuple(_parse_nested_hex(v, field=f'{field}[]', depth=depth + 1) for v in raw)
     return parse_hex_int(raw, field=field)
 
 
@@ -183,6 +212,9 @@ def _parse_pools(raw: Any) -> dict[str, tuple[PoolEntry, ...]]:
         for idx, item in enumerate(items):
             if not isinstance(item, Mapping):
                 raise BuildProfileError(f'invalid_pool_entry:{grp}[{idx}]')
+            for k in sorted(item.keys()):
+                if k not in _ALLOWED_POOL_ENTRY_KEYS:
+                    raise BuildProfileError(f'unexpected_pool_entry_key:{grp}[{idx}].{k}')
             name = item.get('name')
             if not isinstance(name, str) or not name:
                 raise BuildProfileError(f'invalid_pool_name:{grp}[{idx}]')
@@ -229,6 +261,9 @@ def validate_profile_dict(
     """Validate a decoded JSON dictionary into an immutable ``BuildProfile``."""
     if not isinstance(raw, Mapping):
         raise BuildProfileError('profile_not_object')
+    for key in sorted(raw.keys()):
+        if key not in _ALLOWED_TOP_LEVEL_KEYS:
+            raise BuildProfileError(f'unexpected_top_level_key:{key}')
     schema_version = raw.get('schema_version')
     if type(schema_version) is not int or schema_version != SCHEMA_VERSION:
         raise BuildProfileError(f'unsupported_schema_version:{schema_version!r}')
@@ -263,6 +298,12 @@ def validate_profile_dict(
     struct_offsets = _parse_nested_hex(raw['struct_offsets'], field='struct_offsets')
     if not isinstance(struct_offsets, dict):
         raise BuildProfileError('invalid_section:struct_offsets')
+    if (
+        'radar_visible_offset' in scalars
+        and 'radar_visible_offset' in struct_offsets
+        and scalars['radar_visible_offset'] != struct_offsets['radar_visible_offset']
+    ):
+        raise BuildProfileError('inconsistent_radar_visible_offset')
 
     return BuildProfile(
         schema_version=schema_version,
@@ -284,16 +325,21 @@ def load_build_profile_from_file(
     expected_build_id: str | None = None,
 ) -> BuildProfile:
     """Read, size-check, parse, and validate one ``BuildProfile`` JSON file."""
+    if not path.is_file():
+        raise BuildProfileError('profile_not_regular_file')
     try:
-        st = path.stat()
+        with path.open('rb') as fh:
+            raw_bytes = fh.read(MAX_PROFILE_BYTES + 1)
     except OSError as exc:
         raise BuildProfileError(f'unreadable_profile:{exc}') from exc
-    if st.st_size <= 0 or st.st_size > MAX_PROFILE_BYTES:
-        raise BuildProfileError(f'invalid_profile_size:{st.st_size}')
+    if len(raw_bytes) <= 0 or len(raw_bytes) > MAX_PROFILE_BYTES:
+        raise BuildProfileError(f'invalid_profile_size:{len(raw_bytes)}')
     try:
-        text = path.read_text(encoding='utf-8')
-        raw = json.loads(text)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        text = raw_bytes.decode('utf-8')
+        raw = json.loads(text, parse_constant=_reject_json_constant)
+    except BuildProfileError:
+        raise
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise BuildProfileError(f'malformed_profile_json:{exc}') from exc
     return validate_profile_dict(raw, expected_build_id=expected_build_id)
 

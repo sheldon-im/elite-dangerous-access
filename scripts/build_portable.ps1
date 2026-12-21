@@ -186,7 +186,7 @@ try {
         Where-Object { $_.Name -notlike 'test_*' -and $_.Name -notlike 're_*' } |
         ForEach-Object { Copy-Item -Path $_.FullName -Destination (Join-Path $stageNativeDir $_.Name) -Force }
 
-    foreach ($subDir in @('research-contracts', 'scaleform', 'ui_root', 'ship_state', 'data_flow')) {
+    foreach ($subDir in @('research-contracts', 'scaleform', 'ui_root', 'ship_state', 'data_flow', 'profiles')) {
         $srcSub = Join-Path $repoRoot "native\$subDir"
         if (Test-Path $srcSub) {
             Copy-CleanTree -Source $srcSub -Destination (Join-Path $stageNativeDir $subDir)
@@ -395,6 +395,9 @@ assert callable(native.data_flow.is_native_data_flow_build_supported)
 import native.radar_bridge
 import native.docking_bridge
 import native.collision_bridge
+from native.build_profiles import load_build_profile
+_bp = load_build_profile("b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae")
+assert _bp is not None and _bp.game_version == "4.5.0.2", f"bundled build profile missing: {_bp!r}"
 from elite_access.ui import _resolve_collector_binary
 
 root = Path(sys.argv[1]).resolve()

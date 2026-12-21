@@ -69,9 +69,13 @@ class BuildProfilesTests(unittest.TestCase):
         self.assertEqual(profile.build_id, BUILD_4502)
         self.assertEqual(profile.game_version, '4.5.0.2')
 
-        # Canonical round-trip preserves exact checksum and content.
+        # Canonical round-trip preserves exact checksum and LF-only bytes on disk.
         raw_roundtrip = json.loads(profile.to_canonical_json())
         self.assertEqual(validate_profile_dict(raw_roundtrip, expected_build_id=BUILD_4502), profile)
+        disk_path = ROOT / 'native' / 'profiles' / f'{BUILD_4502}.json'
+        disk_bytes = disk_path.read_bytes()
+        self.assertNotIn(b'\r', disk_bytes)
+        self.assertEqual(disk_bytes, profile.to_canonical_json().encode('utf-8'))
 
         # Singletons parity
         self.assertEqual(profile.singletons, KNOWN_SINGLETON_VTABLES_BY_BUILD[BUILD_4502])
@@ -145,13 +149,13 @@ class BuildProfilesTests(unittest.TestCase):
 
     def test_helpers_and_invalid_inputs_fail_closed(self) -> None:
         self.assertTrue(is_valid_build_id(BUILD_4502))
-        for bad_bid in ('', None, 123, BUILD_4502.upper(), BUILD_4502[:-1], 'g' * 64):
+        for bad_bid in ('', None, 123, BUILD_4502.upper(), BUILD_4502[:-1], 'g' * 64, BUILD_4502 + '\n'):
             self.assertFalse(is_valid_build_id(bad_bid))
             self.assertIsNone(load_build_profile(bad_bid))  # type: ignore[arg-type]
 
         self.assertIsNone(load_build_profile('0' * 64))
         self.assertEqual(parse_hex_int('0x2f0', field='x'), 0x2F0)
-        for bad_hex in ('2f0', '-0x10', '0xZZ', 0x2F0, True, None, ''):
+        for bad_hex in ('2f0', '-0x10', '0xZZ', 0x2F0, True, None, '', '0x2f0\n', '0x' + 'f' * 17):
             with self.subTest(bad_hex=bad_hex):
                 with self.assertRaises(BuildProfileError):
                     parse_hex_int(bad_hex, field='x')
@@ -193,13 +197,65 @@ class BuildProfilesTests(unittest.TestCase):
         with self.assertRaisesRegex(BuildProfileError, 'missing_pool_group'):
             validate_profile_dict(missing_grp)
 
-        # Malformed JSON and oversized file
+        # Unexpected top-level key
+        extra_top = copy.deepcopy(base_dict)
+        extra_top['unexpected'] = 'x'
+        extra_top['content_sha256'] = compute_content_sha256(extra_top)
+        with self.assertRaisesRegex(BuildProfileError, 'unexpected_top_level_key'):
+            validate_profile_dict(extra_top)
+
+        # Unexpected PoolEntry key
+        extra_pool = copy.deepcopy(base_dict)
+        extra_pool['pools']['route'][0]['extra_field'] = '0x1'
+        extra_pool['content_sha256'] = compute_content_sha256(extra_pool)
+        with self.assertRaisesRegex(BuildProfileError, 'unexpected_pool_entry_key'):
+            validate_profile_dict(extra_pool)
+
+        # Inconsistent duplicated radar_visible_offset
+        inconsistent = copy.deepcopy(base_dict)
+        inconsistent['struct_offsets']['radar_visible_offset'] = '0x2d0'
+        inconsistent['content_sha256'] = compute_content_sha256(inconsistent)
+        with self.assertRaisesRegex(BuildProfileError, 'inconsistent_radar_visible_offset'):
+            validate_profile_dict(inconsistent)
+
+        # Deeply nested struct_offsets rejected cleanly instead of RecursionError
+        nested: object = '0x1'
+        for _ in range(20):
+            nested = {'a': nested}
+        too_deep = copy.deepcopy(base_dict)
+        too_deep['struct_offsets']['deep'] = nested
+        too_deep['content_sha256'] = compute_content_sha256(too_deep)
+        with self.assertRaisesRegex(BuildProfileError, 'nesting_too_deep'):
+            validate_profile_dict(too_deep)
+
+        # Non-standard JSON float constant rejected during hashing
+        nan_doc = copy.deepcopy(base_dict)
+        nan_doc['game_version'] = float('nan')
+        with self.assertRaisesRegex(BuildProfileError, 'unhashable_profile_payload'):
+            compute_content_sha256(nan_doc)
+
+        # Malformed JSON, NaN/Infinity constants, extreme nesting, and oversized file
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
             bad_json = tdir / f'{BUILD_4502}.json'
             bad_json.write_text('{not json', encoding='utf-8')
             with self.assertRaisesRegex(BuildProfileError, 'malformed_profile_json'):
                 load_build_profile_from_file(bad_json, expected_build_id=BUILD_4502)
+
+            nan_json = tdir / f'{BUILD_4502}.json'
+            nan_json.write_text('{"schema_version": 1, "bad": NaN}', encoding='utf-8')
+            with self.assertRaisesRegex(BuildProfileError, 'invalid_json_constant'):
+                load_build_profile_from_file(nan_json, expected_build_id=BUILD_4502)
+
+            inf_json = tdir / f'{BUILD_4502}.json'
+            inf_json.write_text('{"schema_version": 1, "bad": Infinity}', encoding='utf-8')
+            with self.assertRaisesRegex(BuildProfileError, 'invalid_json_constant'):
+                load_build_profile_from_file(inf_json, expected_build_id=BUILD_4502)
+
+            rec_json = tdir / f'{BUILD_4502}.json'
+            rec_json.write_text('[' * 2000 + ']' * 2000, encoding='utf-8')
+            with self.assertRaisesRegex(BuildProfileError, 'malformed_profile_json'):
+                load_build_profile_from_file(rec_json, expected_build_id=BUILD_4502)
 
             oversized = tdir / f'{ALT_BUILD}.json'
             oversized.write_bytes(b' ' * (MAX_PROFILE_BYTES + 1))
