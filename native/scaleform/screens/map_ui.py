@@ -33,6 +33,7 @@ from native.scaleform.memory import (
     _read_field_fast,
     _read_reference_fast,
     _read_string_field_fast,
+    _safe_short_class_name,
 )
 from native.scaleform.models import UIReadAborted, UISessionCache
 from native.scaleform.resources import (
@@ -240,11 +241,11 @@ _BOOKMARK_SKIP_CHILD_NAMES = frozenset({
 def _visible_row_children(graph: DiscoveryPacket, parent: dict) -> list[dict]:
     try:
         return [
-            ch for ch in graph.menu.children(parent)[:32]
+            ch for ch in graph.menu.children(parent)
             if ch.get('kind') == 'container'
             and ch.get('own_visible') is not False
             and (ch.get('name') or '') not in _BOOKMARK_SKIP_CHILD_NAMES
-        ]
+        ][:32]
     except (NativeReadError, UIReadAborted, PacketAnchorChanged):
         raise
     except Exception:
@@ -270,7 +271,7 @@ def _count_visible_bookmark_rows(
         seen.add(addr)
         if addr != list_node['address'] and cur.get('kind') == 'container':
             cur_obj = _safe_from_display(graph, cur)
-            cur_short = _short_class_name(_cached_class_name(graph, cur_obj, cache)) if cur_obj is not None else ''
+            cur_short = _safe_short_class_name(graph, cur_obj, cache)
             if cur_short == 'BookmarkButton':
                 bm_count += 1
                 continue
@@ -341,7 +342,7 @@ def _peek_map_bookmark_panel_state(
         if vs_node is not None:
             c_obj, c_node = _find_visible_viewstack_child(graph, vs_obj, vs_node, cache)
             if c_node is not None:
-                c_short = _short_class_name(_cached_class_name(graph, c_obj, cache)) if c_obj is not None else ''
+                c_short = _safe_short_class_name(graph, c_obj, cache)
                 if c_short == 'BookmarkListPanelComponent':
                     bm_obj, bm_node = c_obj, c_node
                 elif c_short not in _MAP_LHS_PANEL_CLASSES:
