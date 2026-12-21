@@ -213,9 +213,13 @@ class NativeRouteReader4502Tests(unittest.TestCase):
         self.assertIsNone(route_sentinel_offset(None))
 
     def test_shifted_or_corrupted_header_fails_closed_and_logs_once(self) -> None:
+        sentinel = INST_ADDR + 0x180
         cases = (
             ('garbage_count', 0xFFFFFFFF, 0x24112F76C50, INST_ADDR + 0x150, 0x24112F76C50),
             ('garbage_ptr_zero_count', 0xFFFFFFFF, 0x24112F76C50, INST_ADDR + 0x150, 0),
+            ('self_next_nonzero_count', sentinel, 0x24112F76C50, INST_ADDR + 0x150, 3),
+            ('self_prev_nonzero_count', 0x24112F76C50, sentinel, INST_ADDR + 0x150, 3),
+            ('both_self_nonzero_count', sentinel, sentinel, INST_ADDR + 0x150, 3),
         )
         for label, h_next, h_prev, h_set, h_count in cases:
             with self.subTest(case=label):
@@ -230,8 +234,12 @@ class NativeRouteReader4502Tests(unittest.TestCase):
                 with self.assertLogs('native.data_flow.route_reader', level='WARNING') as cm:
                     self.assertIsNone(reader.read_in_packet(sess, {'build_id': BUILD_4502}, build_id=BUILD_4502))
                     self.assertIsNone(reader.read_in_packet(sess, {'build_id': BUILD_4502}, build_id=BUILD_4502))
+                    reader.invalidate()
+                    self.assertEqual(reader.reject_count, 0)
+                    self.assertIsNone(reader.last_reject_reason)
+                    self.assertIsNone(reader.read_in_packet(sess, {'build_id': BUILD_4502}, build_id=BUILD_4502))
                 self.assertEqual(reader.last_reject_reason, 'bad_header')
-                self.assertEqual(reader.reject_count, 2)
+                self.assertEqual(reader.reject_count, 1)
                 self.assertEqual(len(cm.output), 1)
 
 

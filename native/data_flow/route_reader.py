@@ -165,7 +165,6 @@ class NativeRouteReader:
         self._cached_hops = ()
         self.last_reject_reason = None
         self.reject_count = 0
-        self._logged_reject_keys.clear()
 
     def _sentinel_offset_for(self, build_id: str) -> int | None:
         off = self._sentinel_offsets_by_build.get(build_id)
@@ -243,6 +242,8 @@ class NativeRouteReader:
         if (
             hop_count == 0
             or hop_count > _MAX_ROUTE_HOPS
+            or head_next == sentinel
+            or head_prev == sentinel
             or not _is_plausible_user_ptr(head_next)
             or not _is_plausible_user_ptr(head_prev)
         ):
