@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT)]
@@ -287,6 +288,23 @@ class BuildProfilesTests(unittest.TestCase):
             self.assertEqual(fallback.game_version, '4.5.0.2')
             self.assertEqual(fallback.scalars['radar_visible_offset'], 0x2F0)
             self.assertEqual(len(cm.output), 1)
+
+            # PermissionError from path.is_file() on overlay fails closed and falls back cleanly.
+            real_is_file = Path.is_file
+
+            def _deny_overlay(self_path: Path) -> bool:
+                if self_path == ov_path:
+                    raise PermissionError('access denied')
+                return real_is_file(self_path)
+
+            with patch.object(Path, 'is_file', autospec=True, side_effect=_deny_overlay):
+                with self.assertRaisesRegex(BuildProfileError, 'unreadable_profile'):
+                    load_build_profile_from_file(ov_path, expected_build_id=BUILD_4502)
+                with self.assertLogs('native.build_profiles', level='WARNING') as perm_cm:
+                    perm_fallback = load_build_profile(BUILD_4502, overlay_dir=overlay)
+            assert perm_fallback is not None
+            self.assertEqual(perm_fallback.game_version, '4.5.0.2')
+            self.assertEqual(len(perm_cm.output), 1)
 
 
 if __name__ == '__main__':

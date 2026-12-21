@@ -325,11 +325,13 @@ def load_build_profile_from_file(
     expected_build_id: str | None = None,
 ) -> BuildProfile:
     """Read, size-check, parse, and validate one ``BuildProfile`` JSON file."""
-    if not path.is_file():
-        raise BuildProfileError('profile_not_regular_file')
     try:
+        if not path.is_file():
+            raise BuildProfileError('profile_not_regular_file')
         with path.open('rb') as fh:
             raw_bytes = fh.read(MAX_PROFILE_BYTES + 1)
+    except BuildProfileError:
+        raise
     except OSError as exc:
         raise BuildProfileError(f'unreadable_profile:{exc}') from exc
     if len(raw_bytes) <= 0 or len(raw_bytes) > MAX_PROFILE_BYTES:
@@ -366,11 +368,11 @@ def load_build_profile(
     candidates.append(('bundled', bdir / filename))
 
     for source, path in candidates:
-        if not path.is_file():
-            continue
         try:
+            if not path.is_file():
+                continue
             return load_build_profile_from_file(path, expected_build_id=build_id)
-        except BuildProfileError as exc:
+        except (BuildProfileError, OSError) as exc:
             _LOGGER.warning(
                 'Rejected %s BuildProfile (build=%s reason=%s)',
                 source,
