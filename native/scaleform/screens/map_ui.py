@@ -44,6 +44,7 @@ from native.scaleform.resources import (
 from native.scaleform.screens.map_panels import (
     _MAP_LHS_PANEL_CLASSES,
     _MAP_POPUP_CLASSES,
+    _find_visible_viewstack_child,
     _read_lhs_header_texts,
 )
 from native.ui_scheduler_discovery import read_ui_scheduler_components
@@ -226,6 +227,156 @@ def _peek_map_ui_context(
             merged.insert(0, mm_lbl)
 
     return section_label, popup_label, tuple(merged), _merge_desc(description, desc_parts[:6])
+
+
+_BOOKMARK_CONTAINER_CLASSES = frozenset({'BookmarkListPanelComponent', 'ViewStack', 'VMenu'})
+_BOOKMARK_SKIP_CHILD_NAMES = frozenset({
+    'backgroundIconAsset', 'background', 'backgroundFrame', 'gradient',
+    'hitBox', 'vScrollbar', 'hScrollbar', 'track', 'thumb', 'arrow',
+    'emptyState', 'lhsHeader',
+})
+
+
+def _visible_row_children(graph: DiscoveryPacket, parent: dict) -> list[dict]:
+    try:
+        return [
+            ch for ch in graph.menu.children(parent)[:32]
+            if ch.get('kind') == 'container'
+            and ch.get('own_visible') is not False
+            and (ch.get('name') or '') not in _BOOKMARK_SKIP_CHILD_NAMES
+        ]
+    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+        raise
+    except Exception:
+        return []
+
+
+def _count_visible_bookmark_rows(
+    graph: DiscoveryPacket, list_node: dict | None, cache: UISessionCache | None,
+    *, max_nodes: int = 48, max_depth: int = 3,
+) -> int:
+    """Count visible BookmarkButton rows (or direct text-bearing row containers) in bookmarkList."""
+    if list_node is None or list_node.get('own_visible') is False or list_node.get('kind') != 'container':
+        return 0
+    queue: list[tuple[dict, int]] = [(list_node, 0)]
+    seen: set[int] = set()
+    bm_count = 0
+    while queue and len(seen) < max_nodes:
+        cur, depth = queue.pop(0)
+        addr = cur['address']
+        if addr in seen or cur.get('own_visible') is False:
+            continue
+        seen.add(addr)
+        if addr != list_node['address'] and cur.get('kind') == 'container':
+            cur_obj = _safe_from_display(graph, cur)
+            cur_short = _short_class_name(_cached_class_name(graph, cur_obj, cache)) if cur_obj is not None else ''
+            if cur_short == 'BookmarkButton':
+                bm_count += 1
+                continue
+        if depth < max_depth and cur.get('kind') == 'container':
+            try:
+                children = graph.menu.children(cur)
+            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                raise
+            except Exception:
+                children = ()
+            for ch in children[:32]:
+                if ch['address'] not in seen and ch.get('own_visible') is not False:
+                    queue.append((ch, depth + 1))
+    if bm_count > 0:
+        return bm_count
+
+    top_children = _visible_row_children(graph, list_node)
+    if len(top_children) == 1 and (top_children[0].get('name') or '') in ('_content', 'content'):
+        top_children = _visible_row_children(graph, top_children[0])
+    return sum(1 for ch in top_children if _collect_named_texts(graph, ch, max_nodes=8))
+
+
+def _peek_map_bookmark_panel_state(
+    graph: DiscoveryPacket, node: dict, obj: dict | None, short_cls: str,
+    ancestors: tuple[tuple[dict, str | None], ...], section_label: str | None,
+    texts: tuple[str, ...], description: str | None, cache: UISessionCache | None,
+    *, prefer_bookmark_summary: bool = False,
+) -> tuple[str | None, tuple[str, ...], str | None, bool]:
+    """Read BookmarkListPanelComponent state when focus sits on its container during hydration."""
+    node_name = node.get('name') or ''
+    if short_cls not in _BOOKMARK_CONTAINER_CLASSES and node_name not in ('panelsViewStack', 'bookmarkList'):
+        return section_label, texts, description, False
+
+    bm_obj: dict | None = None
+    bm_node: dict | None = None
+    list_node: dict | None = node if node_name == 'bookmarkList' else None
+    if short_cls == 'BookmarkListPanelComponent':
+        bm_obj, bm_node = obj, node
+    else:
+        bm_anc = _find_ancestor(ancestors, classes=('BookmarkListPanelComponent',))
+        if bm_anc is not None:
+            bm_node = bm_anc[0]
+            bm_obj = _safe_from_display(graph, bm_node)
+
+    if bm_node is None and list_node is None:
+        if node_name == 'panelsViewStack' or short_cls == 'ViewStack':
+            vs_obj, vs_node = obj, node
+        else:
+            vs_anc = _find_ancestor(ancestors, names=('panelsViewStack',), classes=('ViewStack',))
+            vs_node = vs_anc[0] if vs_anc is not None else None
+            vs_obj = _safe_from_display(graph, vs_node) if vs_node is not None else None
+        if vs_node is not None:
+            c_obj, c_node = _find_visible_viewstack_child(graph, vs_obj, vs_node, cache)
+            if c_node is not None:
+                c_short = _short_class_name(_cached_class_name(graph, c_obj, cache)) if c_obj is not None else ''
+                if c_short == 'BookmarkListPanelComponent':
+                    bm_obj, bm_node = c_obj, c_node
+                elif c_short not in _MAP_LHS_PANEL_CLASSES:
+                    cand_obj, cand_node = _read_ref_or_child_node(
+                        graph, c_obj, c_node, 'bookmarkList', cache, max_depth=2,
+                    )
+                    if cand_obj is not None or cand_node is not None:
+                        bm_obj, bm_node, list_node = c_obj, c_node, cand_node
+
+    if bm_node is None and list_node is None:
+        return section_label, texts, description, False
+    if (bm_obj is not None or bm_node is not None) and (not section_label or section_label == 'Left panel'):
+        hdr = _read_lhs_header_texts(graph, bm_obj, bm_node, cache, prefer_main=False)
+        if hdr:
+            section_label = hdr[0]
+
+    can_replace = (not texts) or prefer_bookmark_summary
+    if bm_obj is not None or bm_node is not None:
+        empty_obj, empty_node = _read_ref_or_child_node(graph, bm_obj, bm_node, 'emptyState', cache, max_depth=2)
+        empty_hidden = (
+            (empty_node is not None and empty_node.get('own_visible') is False)
+            or (empty_obj is not None and (
+                empty_obj.get('own_visible') is False
+                or any(
+                    _read_field_fast(graph, empty_obj, vf, 'boolean', cache) is False
+                    for vf in ('includeInLayoutAndVisible', 'visible')
+                )
+            ))
+        )
+        if (empty_obj is not None or empty_node is not None) and not empty_hidden:
+            empty_parts: list[str] = []
+            for efld in ('emptyTitle', 'emptyDescription'):
+                val = _read_ref_or_child_text(graph, empty_obj, empty_node, efld, cache, max_depth=2)
+                if val and val not in empty_parts:
+                    empty_parts.append(val)
+            if not empty_parts and empty_node is not None:
+                raw_empty, _ = _order_and_clean_texts(_collect_named_texts(graph, empty_node, max_nodes=16))
+                empty_parts.extend(p for p in raw_empty if p not in empty_parts)
+            if empty_parts:
+                return section_label, (tuple(empty_parts) if can_replace else texts), description, False
+
+    if list_node is None and (bm_obj is not None or bm_node is not None):
+        _, list_node = _read_ref_or_child_node(graph, bm_obj, bm_node, 'bookmarkList', cache, max_depth=2)
+    count = _count_visible_bookmark_rows(graph, list_node, cache, max_nodes=48, max_depth=3)
+    if count > 0:
+        if not can_replace:
+            return section_label, texts, description, False
+        en_cue = '1 bookmark, press Down to select' if count == 1 else f'{count} bookmarks, press Down to select'
+        return section_label, (_pick(f'북마크 {count}개, 아래 키로 선택', en_cue),), description, False
+    if can_replace:
+        return section_label, (), description, True
+    return section_label, texts, description, False
 
 
 def _read_map_route_summary(

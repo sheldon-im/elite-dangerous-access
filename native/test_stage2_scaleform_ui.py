@@ -3540,6 +3540,126 @@ class Part3Stage2RootsAndExtractorsTests(unittest.TestCase):
                 buy_btn = format_ui_focus(s_buy, prev_obs=s1)
                 self.assertEqual(buy_btn, 'Fish, Buy, 1 / 26, 461 Cr')
 
+    def test_map_bookmark_panel_hydration_empty_count_button_and_panel_chrome(self):
+        # 1. Hydrating panelsViewStack -> BookmarkListPanelComponent with empty bookmarkList & hidden emptyState
+        def _make_bm_graph(*, empty_visible=False, rows=(), focus_on='panelsViewStack', use_bm_cls=True,
+                           empty_title='No bookmarks', empty_desc='Save a system to find it quickly.'):
+            nodes = {
+                0x01: _n(0x01, 'leftHandPanel'),
+                0x02: _n(0x02, 'panelsViewStack'),
+                0x03: _n(0x03, 'bmListPanel'),
+                0x04: _n(0x04, 'bookmarkList'),
+                0x05: _n(0x05, 'emptyState', visible=empty_visible),
+                0x06: _n(0x06, 'emptyTitle', kind='text'),
+                0x07: _n(0x07, 'emptyDescription', kind='text'),
+            }
+            objs = {
+                0x01: _o(0x01, 'map.components::LeftHandPanel', values={'_isChildFocused': True}),
+                0x02: _o(0x02, 'core.components::ViewStack',
+                         values={'_visibleIndex': 0, '_isFocused': focus_on == 'panelsViewStack',
+                                 '_isChildFocused': focus_on != 'panelsViewStack'}),
+                0x03: _o(0x03, 'map.components::BookmarkListPanelComponent',
+                         values={'_isFocused': focus_on == 'bmListPanel',
+                                 '_isChildFocused': focus_on in ('bookmarkList', 'row0')}),
+                0x04: _o(0x04, 'core.components::VMenu',
+                         values={'_isFocused': focus_on == 'bookmarkList',
+                                 '_isChildFocused': focus_on == 'row0'}),
+                0x05: _o(0x05, 'core.components::VBox',
+                         values={'includeInLayoutAndVisible': empty_visible}),
+            }
+            row_nodes = []
+            children = {
+                0x01: [nodes[0x02]],
+                0x02: [nodes[0x03]],
+                0x03: [nodes[0x04], nodes[0x05]],
+                0x05: [nodes[0x06], nodes[0x07]],
+            }
+            texts = {0x06: empty_title, 0x07: empty_desc}
+            for idx, rlabel in enumerate(rows):
+                rn_addr = 0x20 + idx * 2
+                rt_addr = rn_addr + 1
+                nodes[rn_addr] = _n(rn_addr, f'row{idx}')
+                nodes[rt_addr] = _n(rt_addr, 'labelField', kind='text')
+                objs[rn_addr] = _o(
+                    rn_addr,
+                    'map.components::BookmarkButton' if use_bm_cls else 'core.components::Box',
+                    values={'_isFocused': (focus_on == 'row0' and idx == 0)},
+                )
+                children[rn_addr] = [nodes[rt_addr]]
+                texts[rt_addr] = rlabel
+                row_nodes.append(nodes[rn_addr])
+            children[0x04] = row_nodes
+            return _FakeGraph(nodes, objs, children, texts), nodes
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                # Scenario 1: Hydrating empty bookmarkList with hidden emptyState -> is_wait_state=True, no fake 'No items'.
+                g_hyd, n_hyd = _make_bm_graph(empty_visible=False, rows=(), focus_on='panelsViewStack')
+                hit_hyd = _walk_focus_tree(g_hyd, n_hyd[0x01], root_class='MapUIApp')
+                self.assertIsNotNone(hit_hyd)
+                self.assertTrue(hit_hyd['is_wait_state'])
+                self.assertEqual(hit_hyd['texts'], ())
+                self.assertNotIn('항목 없음', hit_hyd['texts'])
+                self.assertNotIn('No items', hit_hyd['texts'])
+
+                # Scenario 1b: read_active_ui_focus preserves is_wait_state=True snapshot instead of dropping it to None.
+                map_root = _o(0x50, 'MapUIApp')
+                chosen = (2, 'MapUIApp', 'map_ui', ROOT_PRIORITY['MapUIApp'][2], g_hyd, {'root': '0x50'}, map_root)
+                fake_sess = SimpleNamespace(
+                    game={'pid': 1}, build_id=BUILD_ID, module_base=0x1000, supports_fast_packet=False,
+                    begin=lambda *a, **k: None,
+                )
+                fake_end = {'validated': True, 'identity_and_file_verified_at_end': True, 'elapsed_ms': 1}
+                with (
+                    patch('native.scaleform.focus.identity_key', return_value=(1,)),
+                    patch('native.scaleform.focus._select_active_root', return_value=chosen),
+                    patch('native.scaleform.focus._read_focus_via_focus_manager', return_value=hit_hyd),
+                    patch('native.scaleform.focus._finish_packet', return_value=fake_end),
+                ):
+                    snap = read_active_ui_focus(fake_sess, game={'pid': 1}, gui_focus=6)
+                self.assertIsNotNone(snap)
+                self.assertTrue(snap.is_wait_state)
+                self.assertEqual(snap.texts, ())
+
+                # Scenario 2: Visible emptyState -> real emptyTitle / emptyDescription, is_wait_state=False.
+                g_empty, n_empty = _make_bm_graph(empty_visible=True, rows=(), focus_on='panelsViewStack')
+                hit_empty = _walk_focus_tree(g_empty, n_empty[0x01], root_class='MapUIApp')
+                self.assertIsNotNone(hit_empty)
+                self.assertFalse(hit_empty['is_wait_state'])
+                self.assertEqual(hit_empty['texts'], ('No bookmarks', 'Save a system to find it quickly.'))
+
+                # Scenario 3: Populated bookmarkList (plural & singular) with container focus -> count + press-Down cue.
+                g_pop2, n_pop2 = _make_bm_graph(empty_visible=False, rows=('Sol', 'Achenar'), focus_on='panelsViewStack')
+                hit_pop2 = _walk_focus_tree(g_pop2, n_pop2[0x01], root_class='MapUIApp')
+                self.assertFalse(hit_pop2['is_wait_state'])
+                expected_2 = '북마크 2개, 아래 키로 선택' if lang == 'ko' else '2 bookmarks, press Down to select'
+                self.assertEqual(hit_pop2['texts'], (expected_2,))
+
+                g_pop1, n_pop1 = _make_bm_graph(empty_visible=False, rows=('Sol',), focus_on='bookmarkList', use_bm_cls=False)
+                hit_pop1 = _walk_focus_tree(g_pop1, n_pop1[0x01], root_class='MapUIApp')
+                self.assertFalse(hit_pop1['is_wait_state'])
+                expected_1 = '북마크 1개, 아래 키로 선택' if lang == 'ko' else '1 bookmark, press Down to select'
+                self.assertEqual(hit_pop1['texts'], (expected_1,))
+
+                # Scenario 4: Focused BookmarkButton preserves its own label and does not overwrite with count cue.
+                g_btn, n_btn = _make_bm_graph(empty_visible=False, rows=('Sol', 'Achenar'), focus_on='row0')
+                hit_btn = _walk_focus_tree(g_btn, n_btn[0x01], root_class='MapUIApp')
+                self.assertFalse(hit_btn['is_wait_state'])
+                self.assertEqual(hit_btn['texts'], ('Sol',))
+
+                # Scenario 5: Unrelated empty container under leftHandPanel / rightHandPanel never fabricates 'No items'.
+                for panel_name, panel_cls in (('leftHandPanel', 'LeftHandPanel'), ('rightHandPanel', 'RightHandPanel')):
+                    u_nodes = {0x01: _n(0x01, panel_name), 0x02: _n(0x02, 'emptyHolder')}
+                    u_objs = {
+                        0x01: _o(0x01, f'map.components::{panel_cls}', values={'_isChildFocused': True}),
+                        0x02: _o(0x02, 'core.components::VMenu', values={'_isFocused': True}),
+                    }
+                    u_graph = _FakeGraph(u_nodes, u_objs, {0x01: [u_nodes[0x02]], 0x02: []}, {})
+                    u_hit = _walk_focus_tree(u_graph, u_nodes[0x01], root_class='MapUIApp')
+                    self.assertIsNotNone(u_hit)
+                    self.assertFalse(u_hit['is_wait_state'])
+                    self.assertEqual(u_hit['texts'], ())
+
 
 if __name__ == '__main__':
     unittest.main()

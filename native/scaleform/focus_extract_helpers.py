@@ -37,9 +37,12 @@ def _should_peek_map_ui_context(
     ancestors: tuple[tuple[dict, str | None], ...],
 ) -> bool:
     """Return True iff MapUIApp context enrichment can match this node or its ancestors."""
-    if node_name in ('bonusResultButton', 'searchResultsList', 'searchField', 'minSlider', 'maxSlider'):
+    if node_name in (
+        'bonusResultButton', 'searchResultsList', 'searchField', 'minSlider', 'maxSlider',
+        'panelsViewStack', 'bookmarkList',
+    ):
         return True
-    if short_cls == 'SearchResultButton':
+    if short_cls in ('SearchResultButton', 'BookmarkListPanelComponent', 'ViewStack'):
         return True
     if _find_ancestor(ancestors, classes=tuple(_MAP_POPUP_CLASSES), names=_MAP_POPUP_NAMES) is not None:
         return True

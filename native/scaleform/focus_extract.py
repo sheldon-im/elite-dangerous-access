@@ -37,7 +37,7 @@ from native.scaleform.screens.cockpit_panels import (
 )
 from native.scaleform.screens.death_rebuy import _peek_death_insurance_context
 from native.scaleform.screens.map_panels import _peek_map_button_details, _peek_map_rhs_summary
-from native.scaleform.screens.map_ui import _peek_map_ui_context
+from native.scaleform.screens.map_ui import _peek_map_bookmark_panel_state, _peek_map_ui_context
 from native.scaleform.screens.new_commander import (
     _NEW_COMMANDER_WIZARD_ROOTS, _peek_new_commander_wizard_context,
 )
@@ -251,6 +251,14 @@ def _extract_focused_node_hit(
         if _should_peek_map_ui_context(node_name or '', short_cls, ancestors):
             section_label, popup_label, texts, description = _peek_map_ui_context(
                 graph, node, obj, short_cls, ancestors, section_label, popup_label, texts, description, cache,
+            )
+            prefer_bm_summary = (
+                (node_name or '') in ('panelsViewStack', 'bookmarkList')
+                or short_cls in ('BookmarkListPanelComponent', 'ViewStack', 'VMenu')
+            )
+            section_label, texts, description, is_wait_state = _peek_map_bookmark_panel_state(
+                graph, node, obj, short_cls, ancestors, section_label, texts, description, cache,
+                prefer_bookmark_summary=prefer_bm_summary,
             )
 
     # Stage 2 root-scoped AS3-verified extractors.
@@ -502,10 +510,16 @@ def _extract_focused_node_hit(
     if (
         not texts
         and not has_ctrl_fallback
+        and not is_wait_state
         and section_label is not None
         and short_cls not in ('LHSMenuButton', 'RHSMenuButton')
     ):
         for anc_node, anc_cls in reversed(ancestors):
+            if root_class == 'MapUIApp' and (
+                (anc_node.get('name') or '') in ('leftHandPanel', 'rightHandPanel')
+                or _short_class_name(anc_cls) in ('LeftHandPanel', 'RightHandPanel')
+            ):
+                continue
             sec_lbl, _ = _resolve_section_or_popup(anc_node.get('name'), anc_cls, root_class=root_class)
             if sec_lbl is not None and _short_class_name(anc_cls) not in _MISSION_DETAILS_CLASSES:
                 sec_texts, sec_desc = _collect_structured_texts(graph, anc_node, max_nodes=120)
@@ -538,7 +552,7 @@ def _extract_focused_node_hit(
     if focused_index is None and ancestors:
         focused_index = _resolve_scrolling_list_index(graph, node, short_cls, ancestors, cache)
 
-    if is_text_input or texts or has_ctrl_fallback or short_cls not in ('Box', 'VBox', 'HBox', 'Canvas'):
+    if is_text_input or is_wait_state or texts or has_ctrl_fallback or short_cls not in ('Box', 'VBox', 'HBox', 'Canvas'):
         state_specs = _build_state_specs(
             short_cls,
             root_class,

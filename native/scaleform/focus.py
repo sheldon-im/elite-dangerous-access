@@ -481,7 +481,8 @@ def _read_active_ui_focus_once(
         texts = tuple(merged)
 
     is_ti = bool(hit.get('is_text_input', False))
-    if not is_ti and not texts and _control_fallback_label(
+    is_wait = bool(hit.get('is_wait_state', False))
+    if not is_ti and not is_wait and not texts and _control_fallback_label(
         hit.get('control_name'), root_class=cls, section_name=hit.get('section_name'),
     ) is None:
         return None, False

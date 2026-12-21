@@ -210,12 +210,19 @@ class PollingMixin:
                     )
                     if outcome is not None:
                         snapshot, completed_ns = outcome
+                        screen_kind = getattr(snapshot, 'screen_kind', None)
                         transient_empty_section = (
-                            getattr(snapshot, 'screen_kind', None) == 'cockpit_panel'
+                            screen_kind == 'cockpit_panel'
                             and getattr(snapshot, 'control_name', None) is None
                             and getattr(snapshot, 'control_class', None) == getattr(snapshot, 'root_class', None)
                         )
-                        if transient_empty_section:
+                        transient_map_hydrate = (
+                            screen_kind == 'map_ui'
+                            and bool(getattr(snapshot, 'is_wait_state', False))
+                            and not (getattr(snapshot, 'texts', ()) or ())
+                        )
+                        if transient_empty_section or transient_map_hydrate:
+                            max_defers = 8 if transient_map_hydrate else self.EMPTY_SECTION_MAX_DEFERS
                             with self._lock:
                                 if self._gui_focus_epoch != gui_focus_epoch:
                                     continue
@@ -223,9 +230,10 @@ class PollingMixin:
                                 if self._empty_defer_key != defer_key:
                                     self._empty_defer_key = defer_key
                                     self._empty_defer_count = 0
-                                if (self._settle_retries > 0
-                                        and self._empty_defer_count < self.EMPTY_SECTION_MAX_DEFERS):
-                                    self._settle_retries -= 1
+                                retries_ok = True if transient_map_hydrate else (self._settle_retries > 0)
+                                if retries_ok and self._empty_defer_count < max_defers:
+                                    if self._settle_retries > 0:
+                                        self._settle_retries -= 1
                                     self._empty_defer_count += 1
                                     settle_wait = max(self.SETTLE_POLL_SECONDS, 0.025)
                                     defer_empty = True

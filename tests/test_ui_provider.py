@@ -2932,6 +2932,102 @@ class CollectorResolutionTests(unittest.TestCase):
                     stop.set()
                     self.assertTrue(prov.stop().complete)
 
+    def test_defers_transient_map_bookmark_hydration_up_to_8_ticks_without_changing_cockpit_cap(self):
+        from elite_access.input_observation import InputEpochGate
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                owned = object()
+                gate = InputEpochGate(CONTEXT, owned)
+                gate.bind()
+                gate.foreground(True, neutral=True)
+
+                hydrating = UIFocusSnapshot(
+                    screen_kind='map_ui', root_class='MapUIApp', screen_label='Galaxy Map',
+                    section_name='leftHandPanel', section_label='Bookmarks', popup_label=None,
+                    control_name='panelsViewStack', control_class='core.components::ViewStack',
+                    texts=(), is_wait_state=True, gui_focus=6,
+                )
+                cue = '북마크 2개, 아래 키로 선택' if lang == 'ko' else '2 bookmarks, press Down to select'
+                populated = UIFocusSnapshot(
+                    screen_kind='map_ui', root_class='MapUIApp', screen_label='Galaxy Map',
+                    section_name='leftHandPanel', section_label='Bookmarks', popup_label=None,
+                    control_name='panelsViewStack', control_class='core.components::ViewStack',
+                    texts=(cue,), is_wait_state=False, gui_focus=6,
+                )
+                state = {'polls': 0}
+
+                class _HydrateReader:
+                    def read_focus(self, context, *, gui_focus, should_abort=None):
+                        state['polls'] += 1
+                        if state['polls'] <= 6:
+                            return (hydrating, time.monotonic_ns())
+                        return (populated, time.monotonic_ns())
+
+                    def close(self):
+                        return CLOSED
+
+                provider = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _HydrateReader(),
+                )
+                provider.IDLE_POLL_SECONDS = 0.05
+                provider.SETTLE_POLL_SECONDS = 0.005
+                provider.bind_input_gate(gate)
+                provider.set_gui_focus(6)
+                stop = threading.Event()
+                provider.start(CONTEXT, owned_handle=owned, stop=stop)
+                try:
+                    self.assertEqual(provider.EMPTY_SECTION_MAX_DEFERS, 4)
+                    self.assertTrue(provider.publication_ready.wait(2.0))
+                    msgs = provider.poll_messages(verified_only=True)
+                    self.assertEqual(len(msgs), 1)
+                    self.assertIn(cue, msgs[0].text)
+                    self.assertNotIn('항목 없음', msgs[0].text)
+                    self.assertNotIn('No items', msgs[0].text)
+                    self.assertGreaterEqual(state['polls'], 7)
+                finally:
+                    stop.set()
+                    self.assertTrue(provider.stop().complete)
+
+                # Persistently hydrating map_ui frame is bounded at 8 deferrals (9 total reads before publishing).
+                owned2 = object()
+                gate2 = InputEpochGate(CONTEXT, owned2)
+                gate2.bind()
+                gate2.foreground(True, neutral=True)
+                persist_state = {'polls': 0}
+
+                class _PersistHydrateReader:
+                    def read_focus(self, context, *, gui_focus, should_abort=None):
+                        persist_state['polls'] += 1
+                        return (hydrating, time.monotonic_ns())
+
+                    def close(self):
+                        return CLOSED
+
+                provider2 = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _PersistHydrateReader(),
+                )
+                provider2.IDLE_POLL_SECONDS = 0.05
+                provider2.SETTLE_POLL_SECONDS = 0.005
+                provider2.bind_input_gate(gate2)
+                provider2.set_gui_focus(6)
+                stop2 = threading.Event()
+                provider2.start(CONTEXT, owned_handle=owned2, stop=stop2)
+                try:
+                    self.assertTrue(provider2.publication_ready.wait(2.0))
+                    msgs2 = provider2.poll_messages(verified_only=True)
+                    self.assertEqual(len(msgs2), 1)
+                    self.assertNotIn('항목 없음', msgs2[0].text)
+                    self.assertNotIn('No items', msgs2[0].text)
+                    self.assertEqual(persist_state['polls'], 9)
+                finally:
+                    stop2.set()
+                    self.assertTrue(provider2.stop().complete)
+
 
 if __name__ == '__main__':
     unittest.main()
