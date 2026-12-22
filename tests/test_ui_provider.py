@@ -3043,13 +3043,16 @@ class CollectorResolutionTests(unittest.TestCase):
                 gate = InputEpochGate(CONTEXT, owned)
                 gate.bind()
                 gate.foreground(True, neutral=True)
-                state = {'focus_calls': 0, 'status_calls': 0}
+                state = {'focus_calls': 0, 'aborted': 0, 'status_calls': 0}
+                allow_status_success = threading.Event()
 
                 class _ColdStartReader:
                     def read_live_status(self, context):
                         state['status_calls'] += 1
-                        if state['status_calls'] == 1:
-                            raise RuntimeError(r'collector failed at C:\Users\alice\secret\file.exe')
+                        if not allow_status_success.is_set():
+                            raise RuntimeError(
+                                r"collector failed at 'C:/Users/Alice Smith/file.exe' and D:\Program Files\Alice\bin.exe: denied"
+                            )
                         return None
 
                     def read_focus(self, context, *, gui_focus, should_abort=None):
@@ -3058,6 +3061,7 @@ class CollectorResolutionTests(unittest.TestCase):
                             # Simulate a key-up arriving mid-cold-start read (e.g. Alt release).
                             gate.event(0xA4, False)
                             if callable(should_abort) and should_abort():
+                                state['aborted'] += 1
                                 raise UIReadAborted()
                         return (s_main, time.monotonic_ns())
 
@@ -3078,21 +3082,23 @@ class CollectorResolutionTests(unittest.TestCase):
                     msgs = provider.poll_messages(verified_only=True)
                     self.assertEqual(len(msgs), 1)
                     self.assertIn('START', msgs[0].text)
-                    self.assertEqual(state['focus_calls'], 1)
+                    self.assertEqual(state['aborted'], 0)
+                    self.assertGreaterEqual(state['focus_calls'], 1)
                     st = provider.status()
                     self.assertGreaterEqual(st['focus_read_count'], 1)
                     self.assertEqual(st['last_observed_reason'], 'ui_focus:main_menu')
-                    # First read_live_status error was captured with path scrubbed.
+                    # Unconditionally verify first read_live_status error was captured and path-scrubbed.
                     err = st['native_status_last_error']
-                    if state['status_calls'] == 1:
-                        self.assertIsNotNone(err)
-                        self.assertNotIn('alice', err)
-                        self.assertIn('<path>', err)
-                    # Wait for a second read_live_status call to verify error clears on success.
-                    deadline = time.monotonic() + 1.5
-                    while state['status_calls'] < 2 and time.monotonic() < deadline:
+                    self.assertIsNotNone(err)
+                    self.assertIn('<path>', err)
+                    self.assertIn('denied', err)
+                    self.assertNotIn('Alice', err)
+                    self.assertNotIn('Program Files', err)
+                    # Allow read_live_status() to succeed and wait until error clears.
+                    allow_status_success.set()
+                    deadline = time.monotonic() + 2.0
+                    while provider.status()['native_status_last_error'] is not None and time.monotonic() < deadline:
                         time.sleep(0.02)
-                    self.assertGreaterEqual(state['status_calls'], 2)
                     self.assertIsNone(provider.status()['native_status_last_error'])
                     # Foreground loss resets reason, while preserving last_observed_reason.
                     gate.foreground(False)

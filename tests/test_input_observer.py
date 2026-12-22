@@ -380,9 +380,23 @@ class ObserverTests(unittest.TestCase):
             def __init__(self):
                 super().__init__()
                 self.down_vks = frozenset()
+                self._tick_gate = threading.Event()
+                self._tick_done = threading.Event()
+                self._stopped = threading.Event()
 
             def pressed_keyboard_vks(self):
                 return self.down_vks
+
+            def wait_for_messages(self, _timeout_s):
+                self._tick_done.set()
+                while not self._stopped.is_set():
+                    if self._tick_gate.wait(0.05):
+                        self._tick_gate.clear()
+                        return
+
+            def signal_stop(self):
+                self._stopped.set()
+                self._tick_gate.set()
 
         mono = [10.0]
         api = _PressedAPI()
@@ -397,30 +411,36 @@ class ObserverTests(unittest.TestCase):
         obs.STUCK_VK_GRACE_SECONDS = 0.05
         obs.start()
         self.addCleanup(lambda: obs.stop(1))
+        self.assertTrue(api._tick_done.wait(1.0), 'observer initial park timeout')
+
+        def step():
+            api._tick_done.clear()
+            api._tick_gate.set()
+            self.assertTrue(api._tick_done.wait(1.0), 'observer tick timeout')
 
         # 1. Brief key hold (< grace) blocks output_ready and arms cleanly on release.
-        api.hwnd = 20
         api.down_vks = frozenset({0x41})
-        obs._sample()
+        api.hwnd = 20
+        step()
         self.assertFalse(obs.output_ready())
         self.assertFalse(obs.status()['neutral'])
         self.assertEqual(obs.status()['neutral_ignored_vks_count'], 0)
         mono[0] += 0.02
-        obs._sample()
+        step()
         self.assertFalse(obs.output_ready())
         api.down_vks = frozenset()
-        obs._sample()
+        step()
         self.assertTrue(obs.output_ready())
         self.assertTrue(obs.status()['neutral'])
         self.assertEqual(obs.status()['neutral_ignored_vks_count'], 0)
 
         # 2. Persistent non-hooked VK (>= grace) promotes to ignored without leaking VK identity.
-        api.hwnd = 30
         api.down_vks = frozenset({0x42})
-        obs._sample()
+        api.hwnd = 30
+        step()
         self.assertFalse(obs.output_ready())
         mono[0] += 0.06
-        obs._sample()
+        step()
         self.assertTrue(obs.output_ready())
         st = obs.status()
         self.assertTrue(st['neutral'])
@@ -429,54 +449,71 @@ class ObserverTests(unittest.TestCase):
 
         # 3. Foreground loss keeps non-modifier stuck VK ignored, so regain arms immediately.
         api.hwnd = 40
-        obs._sample()
+        step()
         self.assertTrue(obs.output_ready())
         self.assertEqual(obs.status()['neutral_ignored_vks_count'], 1)
 
         # 4. Stuck modifier (0xA4) is cleared on foreground loss so Alt+Tab release is required.
-        api.hwnd = 50
         api.down_vks = frozenset({0xA4})
-        obs._sample()
+        api.hwnd = 50
+        step()
         self.assertFalse(obs.output_ready())
         mono[0] += 0.06
-        obs._sample()
+        step()
         self.assertTrue(obs.output_ready())
         self.assertEqual(obs.status()['neutral_ignored_vks_count'], 1)
         api.hwnd = 60
-        obs._sample()
+        step()
         self.assertFalse(obs.output_ready())
         self.assertEqual(obs.status()['neutral_ignored_vks_count'], 0)
         api.down_vks = frozenset()
-        obs._sample()
+        step()
+        self.assertTrue(obs.output_ready())
+
+        # 4b. output_ready() foreground-loss mismatch also clears suppressed modifier VK.
+        api.down_vks = frozenset({0xA4})
+        api.hwnd = 61
+        step()
+        self.assertFalse(obs.output_ready())
+        mono[0] += 0.06
+        step()
+        self.assertTrue(obs.output_ready())
+        self.assertEqual(obs.status()['neutral_ignored_vks_count'], 1)
+        api.hwnd = 999
+        self.assertFalse(obs.output_ready())
+        self.assertEqual(obs.status()['neutral_ignored_vks_count'], 0)
+        api.down_vks = frozenset()
+        api.hwnd = 61
+        step()
         self.assertTrue(obs.output_ready())
 
         # 5. Live hook event clears VK from ignored tracking, and unsticking clears too.
-        api.hwnd = 70
         api.down_vks = frozenset({0x43})
-        obs._sample()
+        api.hwnd = 70
+        step()
         mono[0] += 0.06
-        obs._sample()
+        step()
         self.assertEqual(obs.status()['neutral_ignored_vks_count'], 1)
         self.clock.advance()
         api.callback(0, 0x101, 0x43)
         self.assertEqual(obs.status()['neutral_ignored_vks_count'], 0)
 
-        api.hwnd = 80
         api.down_vks = frozenset({0x44})
-        obs._sample()
+        api.hwnd = 80
+        step()
         mono[0] += 0.06
-        obs._sample()
+        step()
         self.assertEqual(obs.status()['neutral_ignored_vks_count'], 1)
         api.down_vks = frozenset()
-        obs._sample()
+        step()
         self.assertEqual(obs.status()['neutral_ignored_vks_count'], 0)
 
         # 6. stop() clears ignored count back to 0.
-        api.hwnd = 90
         api.down_vks = frozenset({0x45})
-        obs._sample()
+        api.hwnd = 90
+        step()
         mono[0] += 0.06
-        obs._sample()
+        step()
         self.assertEqual(obs.status()['neutral_ignored_vks_count'], 1)
         self.assertTrue(obs.stop(1).complete)
         self.assertEqual(obs.status()['neutral_ignored_vks_count'], 0)

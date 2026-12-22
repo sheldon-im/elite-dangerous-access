@@ -473,6 +473,7 @@ class WindowsInputObserver:
                 return False
             if not self._target_hwnd or self._api.foreground() != self._target_hwnd:
                 self.gate.foreground(False)
+                self._clear_neutral_tracking(keep_non_modifier_stuck=True)
                 return False
             return gate_ok()
         except Exception as error:

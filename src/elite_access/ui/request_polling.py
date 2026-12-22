@@ -6,7 +6,9 @@ import time
 
 from native.data_flow import is_native_data_flow_build_supported
 
-_WIN_PATH_RE = re.compile(r'[A-Za-z]:\\[^\s\'",;)}\]]+')
+_WIN_PATH_RE = re.compile(
+    r"""(?:"[A-Za-z]:[\\/][^"\r\n]*"|'[A-Za-z]:[\\/][^'\r\n]*'|[A-Za-z]:[\\/][^'",;)}\]:\r\n]+)"""
+)
 
 
 class RequestPollingMixin:
