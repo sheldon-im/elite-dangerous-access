@@ -338,7 +338,7 @@ def _read_active_ui_focus_once(
                     sec_name, sec_label, sec_texts[:4] if sec_texts else (_pick('항목 없음', 'No items'),),
                 )
             elif (hit is None
-                  and screen_kind in ('commander_creation', 'dialog_overlay', 'menu')
+                  and screen_kind in ('commander_creation', 'dialog_overlay', 'menu', 'main_menu')
                   and start_node is not None):
                 st_texts, st_desc = _collect_structured_texts(graph, start_node, max_nodes=96)
                 clean_st = tuple(

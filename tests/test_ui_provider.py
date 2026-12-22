@@ -3028,6 +3028,169 @@ class CollectorResolutionTests(unittest.TestCase):
                     stop2.set()
                     self.assertTrue(provider2.stop().complete)
 
+    def test_cold_start_keyup_resilience_and_diagnostics_ko_en(self):
+        from elite_access.input_observation import InputEpochGate
+        from native.scaleform.models import UIReadAborted
+
+        s_main = UIFocusSnapshot(
+            screen_kind='main_menu', root_class='MainMenuApp', screen_label='Main Menu',
+            section_name=None, section_label=None, popup_label=None,
+            control_name='start', control_class='HomeButton', texts=('START',),
+        )
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                owned = object()
+                gate = InputEpochGate(CONTEXT, owned)
+                gate.bind()
+                gate.foreground(True, neutral=True)
+                state = {'focus_calls': 0, 'status_calls': 0}
+
+                class _ColdStartReader:
+                    def read_live_status(self, context):
+                        state['status_calls'] += 1
+                        if state['status_calls'] == 1:
+                            raise RuntimeError(r'collector failed at C:\Users\alice\secret\file.exe')
+                        return None
+
+                    def read_focus(self, context, *, gui_focus, should_abort=None):
+                        state['focus_calls'] += 1
+                        if state['focus_calls'] == 1:
+                            # Simulate a key-up arriving mid-cold-start read (e.g. Alt release).
+                            gate.event(0xA4, False)
+                            if callable(should_abort) and should_abort():
+                                raise UIReadAborted()
+                        return (s_main, time.monotonic_ns())
+
+                    def close(self):
+                        return CLOSED
+
+                provider = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _ColdStartReader(),
+                )
+                provider.IDLE_POLL_SECONDS = 0.03
+                provider.bind_input_gate(gate)
+                stop = threading.Event()
+                provider.start(CONTEXT, owned_handle=owned, stop=stop)
+                try:
+                    self.assertTrue(provider.publication_ready.wait(2.0))
+                    msgs = provider.poll_messages(verified_only=True)
+                    self.assertEqual(len(msgs), 1)
+                    self.assertIn('START', msgs[0].text)
+                    self.assertEqual(state['focus_calls'], 1)
+                    st = provider.status()
+                    self.assertGreaterEqual(st['focus_read_count'], 1)
+                    self.assertEqual(st['last_observed_reason'], 'ui_focus:main_menu')
+                    # First read_live_status error was captured with path scrubbed.
+                    err = st['native_status_last_error']
+                    if state['status_calls'] == 1:
+                        self.assertIsNotNone(err)
+                        self.assertNotIn('alice', err)
+                        self.assertIn('<path>', err)
+                    # Wait for a second read_live_status call to verify error clears on success.
+                    deadline = time.monotonic() + 1.5
+                    while state['status_calls'] < 2 and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertGreaterEqual(state['status_calls'], 2)
+                    self.assertIsNone(provider.status()['native_status_last_error'])
+                    # Foreground loss resets reason, while preserving last_observed_reason.
+                    gate.foreground(False)
+                    st_after = provider.status()
+                    self.assertEqual(st_after['reason'], 'observed_input_pending')
+                    self.assertEqual(st_after['last_observed_reason'], 'ui_focus:main_menu')
+                finally:
+                    stop.set()
+                    self.assertTrue(provider.stop().complete)
+
+    def test_main_menu_unfocused_fallback_publishes_cold_and_absorbs_transient_drop_ko_en(self):
+        from elite_access.input_observation import InputEpochGate
+
+        s_fallback = UIFocusSnapshot(
+            screen_kind='main_menu', root_class='MainMenuApp', screen_label='Main Menu',
+            section_name=None, section_label=None, popup_label=None,
+            control_name=None, control_class='MainMenuApp', texts=('START', 'SOCIAL', 'OPTIONS'),
+        )
+        s_start = UIFocusSnapshot(
+            screen_kind='main_menu', root_class='MainMenuApp', screen_label='Main Menu',
+            section_name=None, section_label=None, popup_label=None,
+            control_name='start', control_class='HomeButton', texts=('START',),
+        )
+        s_options = UIFocusSnapshot(
+            screen_kind='main_menu', root_class='MainMenuApp', screen_label='Main Menu',
+            section_name=None, section_label=None, popup_label=None,
+            control_name='options', control_class='HomeButton', texts=('OPTIONS',),
+        )
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                # 1. Cold start unfocused MainMenuApp publishes immediately.
+                owned1 = object()
+                gate1 = InputEpochGate(CONTEXT, owned1)
+                gate1.bind()
+                gate1.foreground(True, neutral=True)
+                p1 = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _FakeReader([s_fallback]),
+                )
+                p1.bind_input_gate(gate1)
+                stop1 = threading.Event()
+                p1.start(CONTEXT, owned_handle=owned1, stop=stop1)
+                try:
+                    self.assertTrue(p1.publication_ready.wait(2.0))
+                    m0 = p1.poll_messages(verified_only=True)
+                    self.assertEqual(len(m0), 1)
+                    self.assertIn('START', m0[0].text)
+                    self.assertIn('OPTIONS', m0[0].text)
+                finally:
+                    stop1.set()
+                    self.assertTrue(p1.stop().complete)
+
+                # 2. Transient 1-frame unfocused drop during submenu switch is absorbed.
+                owned2 = object()
+                gate2 = InputEpochGate(CONTEXT, owned2)
+                gate2.bind()
+                gate2.foreground(True, neutral=True)
+                seq = {'n': 0}
+
+                class _TransitionReader:
+                    def read_focus(self, context, *, gui_focus, should_abort=None):
+                        seq['n'] += 1
+                        if seq['n'] == 1:
+                            return (s_start, time.monotonic_ns())
+                        if seq['n'] == 2:
+                            return (s_fallback, time.monotonic_ns())
+                        return (s_options, time.monotonic_ns())
+
+                    def close(self):
+                        return CLOSED
+
+                p2 = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _TransitionReader(),
+                )
+                p2.IDLE_POLL_SECONDS = 0.015
+                p2.SETTLE_POLL_SECONDS = 0.005
+                p2.SUBMENU_TRANSITION_POLL_SECONDS = 0.01
+                p2.SUBMENU_TRANSITION_CONFIRM_S = 0.25
+                p2.bind_input_gate(gate2)
+                stop2 = threading.Event()
+                p2.start(CONTEXT, owned_handle=owned2, stop=stop2)
+                try:
+                    self.assertTrue(p2.publication_ready.wait(2.0))
+                    m_first = p2.poll_messages(verified_only=True)
+                    self.assertEqual([m.text for m in m_first], ['Main Menu, START'])
+                    p2.message_started(m_first[0])
+                    p2.message_finished(m_first[0], {'outcome': 'completed', 'status_code': 0}, True)
+                    p2.publication_ready.clear()
+                    self.assertTrue(p2.publication_ready.wait(2.0))
+                    m_next = p2.poll_messages(verified_only=True)
+                    self.assertEqual([m.text for m in m_next], ['OPTIONS'])
+                finally:
+                    stop2.set()
+                    self.assertTrue(p2.stop().complete)
+
 
 if __name__ == '__main__':
     unittest.main()

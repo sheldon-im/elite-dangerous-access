@@ -1,9 +1,12 @@
 """UIProvider native status polling and on-demand snapshot request handlers."""
 from __future__ import annotations
 
+import re
 import time
 
 from native.data_flow import is_native_data_flow_build_supported
+
+_WIN_PATH_RE = re.compile(r'[A-Za-z]:\\[^\s\'",;)}\]]+')
 
 
 class RequestPollingMixin:
@@ -21,6 +24,9 @@ class RequestPollingMixin:
                 loop_state.last_native_status_poll = now_ns_poll
                 try:
                     st_res = live_st_fn(self._context)
+                    if getattr(self, '_native_status_last_error', None) is not None:
+                        with self._lock:
+                            self._native_status_last_error = None
                     if st_res is not None:
                         st_snap, st_ns = st_res
                         if getattr(st_snap, 'is_transient_zero_frame', False):
@@ -52,8 +58,12 @@ class RequestPollingMixin:
                             with self._lock:
                                 self._last_native_status = None
                                 self._last_native_status_ns = None
-                except Exception:
-                    pass
+                except Exception as exc:
+                    safe_msg = _WIN_PATH_RE.sub('<path>', str(exc))[:160]
+                    with self._lock:
+                        self._native_status_last_error = (
+                            f'{type(exc).__name__}: {safe_msg}' if safe_msg else type(exc).__name__
+                        )
         with self._lock:
             active_scaleform_ui = (not self._paused_for_dashboard) and self._has_active_ui_locked()
             cur_settle = self._settle_retries

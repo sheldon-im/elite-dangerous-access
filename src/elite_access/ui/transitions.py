@@ -33,6 +33,10 @@ class TransitionsMixin:
         if (getattr(prev_obs, 'root_class', None) != 'MainMenuApp'
                 or getattr(snapshot, 'root_class', None) != 'MainMenuApp'):
             return False
+        if (getattr(snapshot, 'control_name', None) is None
+                and getattr(snapshot, 'control_class', None) == 'MainMenuApp'
+                and getattr(prev_obs, 'control_class', None) != 'MainMenuApp'):
+            return True
         prev_cls = (getattr(prev_obs, 'control_class', None) or '').rsplit('::', 1)[-1]
         cur_cls = (getattr(snapshot, 'control_class', None) or '').rsplit('::', 1)[-1]
         if prev_cls != 'HMenuGlowButton' or cur_cls != 'HMenuGlowButton':
@@ -293,6 +297,7 @@ class TransitionsMixin:
                 if ti_changed:
                     self.publication_ready.set()
                 self._reason, self._error_type = f'ui_focus:{snapshot.screen_kind}', None
+                self._last_observed_reason = self._reason
                 return False
             if self._is_nav_distance_only_refresh(self._prev_announced, snapshot):
                 self._transition_candidate_sig = None
@@ -309,6 +314,7 @@ class TransitionsMixin:
                 if ti_changed:
                     self.publication_ready.set()
                 self._reason, self._error_type = f'ui_focus:{snapshot.screen_kind}', None
+                self._last_observed_reason = self._reason
                 return False
             baseline = self._prev_announced if self._prev_announced is not None else self._current_snapshot
             mb_hydrating = self._needs_mission_board_entry_hydrate(baseline, snapshot)
@@ -343,6 +349,7 @@ class TransitionsMixin:
             if ti_changed:
                 self.publication_ready.set()
             self._reason, self._error_type = f'ui_focus:{snapshot.screen_kind}', None
+            self._last_observed_reason = self._reason
             is_outf = getattr(snapshot, 'root_class', None) == 'Outfitting3App'
             intra_outf_return = bool(is_outf and self._prev_announced is None and self._outfitting_header_announced)
             prev_for_format = (

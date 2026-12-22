@@ -5187,6 +5187,64 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
                         self.assertNotIn(expanded_tok, speech)
                         self.assertNotIn(collapsed_tok, speech)
 
+    def test_main_menu_unfocused_screen_text_fallback_ko_en(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from elite_access.i18n import use_language
+        from native.current_menu_probe import BUILD_ID
+        from native.scaleform.focus import read_active_ui_focus
+
+        game = {'pid': 123, 'creation': 456, 'path': str(Path(__file__).resolve())}
+
+        class _MockSession:
+            module_base = 0x140000000
+            build_id = BUILD_ID
+            closed = False
+            connection_failed = False
+            command_id = 0
+            def __init__(self):
+                self.game = game
+            def begin(self, max_cmds, max_ms):
+                pass
+            def end(self):
+                return {'validated': True, 'identity_and_file_verified_at_end': True, 'elapsed_ms': 1}
+
+        for lang in ('ko', 'en'):
+            for with_texts in (True, False):
+                with self.subTest(lang=lang, with_texts=with_texts), use_language(lang):
+                    nodes = {
+                        0x10: {'address': 0x10, 'owner_slot': 1, 'name': None, 'kind': 'container', 'own_visible': True},
+                        0x11: {'address': 0x11, 'owner_slot': 2, 'name': 'startLabel', 'kind': 'text', 'own_visible': True},
+                        0x12: {'address': 0x12, 'owner_slot': 3, 'name': 'socialLabel', 'kind': 'text', 'own_visible': True},
+                        0x13: {'address': 0x13, 'owner_slot': 4, 'name': 'optionsLabel', 'kind': 'text', 'own_visible': True},
+                    }
+                    objs = {
+                        0x10: {'as3': 0x100, 'traits': 1, 'owner_slot': 1, 'display': 0x10, 'class': 'MainMenuApp', 'values': {'isOpen': True}},
+                    }
+                    if with_texts:
+                        children = {0x10: [nodes[0x11], nodes[0x12], nodes[0x13]]}
+                        texts_map = {0x11: 'START', 0x12: 'SOCIAL', 0x13: 'OPTIONS'}
+                    else:
+                        children = {0x10: []}
+                        texts_map = {}
+                    g = _FakeGraph(nodes, objs, children, texts_map)
+                    chain = {'root': 0x10}
+                    chosen = (1, 'MainMenuApp', 'main_menu', 'Main Menu', g, chain, objs[0x10])
+                    with (
+                        patch('native.scaleform.focus._select_active_root', return_value=chosen),
+                        patch('native.scaleform.focus._read_focus_via_focus_manager', return_value=None),
+                    ):
+                        snap = read_active_ui_focus(_MockSession(), game=game)
+                    if with_texts:
+                        self.assertIsNotNone(snap)
+                        self.assertEqual(snap.screen_kind, 'main_menu')
+                        self.assertEqual(snap.root_class, 'MainMenuApp')
+                        self.assertEqual(snap.control_name, None)
+                        self.assertEqual(snap.control_class, 'MainMenuApp')
+                        self.assertEqual(snap.texts, ('START', 'SOCIAL', 'OPTIONS'))
+                    else:
+                        self.assertIsNone(snap)
+
 
 if __name__ == '__main__':
     unittest.main()

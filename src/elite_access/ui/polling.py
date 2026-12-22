@@ -128,9 +128,10 @@ class PollingMixin:
                     with self._lock:
                         gui_focus = self._gui_focus
                         gui_focus_epoch = self._gui_focus_epoch
+                        cold_start_ui = not self._cockpit_ui_absent_confirmed
                     active_ui_mode = (
                         self._input_gate is not None
-                        and self.has_active_ui_context()
+                        and (self.has_active_ui_context() or cold_start_ui)
                         and hasattr(self._input_gate, 'can_observe_ui')
                     )
                     ui_press_epoch = None
@@ -190,6 +191,8 @@ class PollingMixin:
                                 or self._gui_focus_epoch != _ge
                                 or not self._input_gate.current(_s)
                             )
+                    with self._lock:
+                        self._focus_read_count += 1
                     try:
                         try:
                             outcome = reader.read_focus(
@@ -437,7 +440,7 @@ class PollingMixin:
                                 last_ui_root_fail_class = None
                                 last_ui_root_fail_mono = 0.0
                                 self._last_ui_root_class = None
-                            self._reason = 'no_active_ui'
+                            self._reason = self._last_observed_reason = 'no_active_ui'
                             if self._settle_retries > 0:
                                 self._settle_retries -= 1
                                 delay = self.SETTLE_POLL_SECONDS
@@ -477,7 +480,7 @@ class PollingMixin:
                             self._settle_retries = max(self._settle_retries, 3)
                         else:
                             self._settle_retries = 0
-                        self._reason = reason
+                        self._reason = self._last_observed_reason = reason
                         self._error_type = type(error).__name__
                         if last_error_recorded != err_sig:
                             last_error_recorded = err_sig
@@ -498,7 +501,7 @@ class PollingMixin:
                 else error
             )
             with self._lock:
-                self._reason = 'ui_provider_unavailable'
+                self._reason = self._last_observed_reason = 'ui_provider_unavailable'
                 self._error_type = (
                     'RuntimeError'
                     if isinstance(cause, _HostVerificationError)
