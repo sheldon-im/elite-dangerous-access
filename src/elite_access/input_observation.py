@@ -351,5 +351,6 @@ class InputEpochGate:
                 'cutoff_perf_counter_ns': self._cutoff_perf_counter_ns,
                 'epoch_reason': self._epoch_reason, 'foreground_epoch': self._foreground_epoch,
                 'lifecycle_bound': self._bound, 'foreground': self._foreground,
+                'neutral': self._neutral,
                 'ready': self._ready(), 'keys_held': bool(self._held),
                 'stopped': self._stopped, 'error': self._error}

@@ -46,13 +46,12 @@ _VK_MODIFIERS = frozenset({0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5}
 # (0x01-0x06), gamepad virtual keys (0xC3-0xDA), or virtual HID keys cannot
 # permanently block InputEpochGate._neutral.
 _KEYBOARD_NEUTRAL_VKS: tuple[int, ...] = tuple(sorted({
-    0x08, 0x09, 0x0C, 0x0D, 0x10, 0x11, 0x12, 0x13, 0x14, 0x1B,
-    *range(0x20, 0x2F),
+    0x08, 0x09, 0x0D, 0x10, 0x11, 0x12, 0x1B,
+    *range(0x20, 0x29), 0x2E,
     *range(0x30, 0x3A),
-    *range(0x41, 0x5E),
+    *range(0x41, 0x5B),
     *range(0x60, 0x70),
-    *range(0x70, 0x88),
-    0x90, 0x91,
+    *range(0x70, 0x7C),
     *range(0xA0, 0xA6),
     *range(0xBA, 0xC1),
     *range(0xDB, 0xE0),
@@ -162,6 +161,14 @@ class _WindowsAPI:
         # was verified, then foreground/epoch are checked again before arming.
         return not any(self.user.GetAsyncKeyState(vk) & 0x8000 for vk in _KEYBOARD_NEUTRAL_VKS)
 
+    def pressed_keyboard_vks(self):
+        # Internal-only snapshot of keyboard VKs reporting the pressed bit (0x8000).
+        # Never logged, serialized, or exposed outside WindowsInputObserver.
+        return frozenset(
+            vk for vk in _KEYBOARD_NEUTRAL_VKS
+            if self.user.GetAsyncKeyState(vk) & 0x8000
+        )
+
     def key(self, lparam):
         # Only vkCode is dereferenced, never characters/scans/flags/extra data.
         ptr_type = self._dword_ptr
@@ -233,14 +240,17 @@ class _WindowsAPI:
 
 class WindowsInputObserver:
     _OWNER_CHECK_INTERVAL_S = 0.25
+    STUCK_VK_GRACE_SECONDS = 0.75
 
     def __init__(self, context, owned_handle, *, owner_check, stop,
                  owner_exit_check=None, dashboard_gate=None,
-                 _api_factory=_WindowsAPI, _clock_ns=time.perf_counter_ns):
+                 _api_factory=_WindowsAPI, _clock_ns=time.perf_counter_ns,
+                 _mono=time.monotonic):
         self.context, self.owned_handle = context, owned_handle
         self.gate = InputEpochGate(context, owned_handle, clock_ns=_clock_ns)
         self._owner_check, self._host_stop = owner_check, stop
         self._owner_exit_check, self._clock_ns = owner_exit_check, _clock_ns
+        self._mono = _mono
         self._dashboard_gate = dashboard_gate
         self._api_factory = _api_factory
         self._api = self._hook = self._thread = None
@@ -249,6 +259,11 @@ class WindowsInputObserver:
         self._api_is_own_synthetic = None
         self._api_modifiers = None
         self._api_alt_sides = None
+        self._api_pressed_keyboard_vks = None
+        self._neutral_lock = threading.Lock()
+        self._stuck_neutral_vks: set[int] = set()
+        self._neutral_vk_since: dict[int, float] = {}
+        self._neutral_ignored_vks_count: int = 0
         self._target_hwnd = 0
         self._last_owner_ok_mono = 0.0
         self._last_sampled_hwnd = None
@@ -275,6 +290,51 @@ class WindowsInputObserver:
         self._api_modifiers = mod_fn if callable(mod_fn) else None
         alt_fn = getattr(api, 'alt_sides', None)
         self._api_alt_sides = alt_fn if callable(alt_fn) else None
+        pressed_fn = getattr(api, 'pressed_keyboard_vks', None)
+        self._api_pressed_keyboard_vks = pressed_fn if callable(pressed_fn) else None
+
+    def _clear_neutral_tracking(self, *, keep_non_modifier_stuck: bool = False) -> None:
+        with self._neutral_lock:
+            self._neutral_vk_since.clear()
+            if keep_non_modifier_stuck:
+                self._stuck_neutral_vks.difference_update(_VK_MODIFIERS)
+            else:
+                self._stuck_neutral_vks.clear()
+            self._neutral_ignored_vks_count = len(self._stuck_neutral_vks)
+
+    def _note_live_hook_vk(self, vk: int) -> None:
+        with self._neutral_lock:
+            self._stuck_neutral_vks.discard(vk)
+            self._neutral_vk_since.pop(vk, None)
+            self._neutral_ignored_vks_count = len(self._stuck_neutral_vks)
+
+    def _evaluate_neutral_vks(self, down: frozenset[int], now_mono: float) -> bool:
+        with self._neutral_lock:
+            self._stuck_neutral_vks.intersection_update(down)
+            for vk in tuple(self._neutral_vk_since):
+                if vk not in down:
+                    self._neutral_vk_since.pop(vk, None)
+            blocking = down - self._stuck_neutral_vks
+            if not blocking:
+                self._neutral_vk_since.clear()
+                self._neutral_ignored_vks_count = len(self._stuck_neutral_vks)
+                return True
+            newly_stuck = []
+            for vk in blocking:
+                first = self._neutral_vk_since.get(vk)
+                if first is None:
+                    self._neutral_vk_since[vk] = now_mono
+                elif (now_mono - first) >= self.STUCK_VK_GRACE_SECONDS:
+                    newly_stuck.append(vk)
+            if newly_stuck:
+                self._stuck_neutral_vks.update(newly_stuck)
+                for vk in newly_stuck:
+                    self._neutral_vk_since.pop(vk, None)
+            self._neutral_ignored_vks_count = len(self._stuck_neutral_vks)
+            if not (down - self._stuck_neutral_vks):
+                self._neutral_vk_since.clear()
+                return True
+            return False
 
     def _signal_api_stop(self):
         api = self._api
@@ -331,6 +391,7 @@ class WindowsInputObserver:
             self._error_detail = detail
         if self._dashboard_gate is not None:
             self._dashboard_gate.force_close()
+        self._clear_neutral_tracking(keep_non_modifier_stuck=False)
         self.gate.fail(self._error)
         self._shutdown.set()
         self._signal_api_stop()
@@ -347,6 +408,7 @@ class WindowsInputObserver:
                 hwnd = api.foreground()
                 if not self._target_hwnd or hwnd != self._target_hwnd:
                     self.gate.foreground(False)
+                    self._clear_neutral_tracking(keep_non_modifier_stuck=True)
                     if self._dashboard_gate is not None:
                         self._dashboard_gate.force_close()
                 else:
@@ -358,6 +420,8 @@ class WindowsInputObserver:
                         own_synth_fn = self._api_is_own_synthetic
                         own_synthetic = bool(own_synth_fn(lparam)) if own_synth_fn is not None else False
                     is_down = message in KEY_DOWN
+                    if not own_synthetic:
+                        self._note_live_hook_vk(vk)
                     if self._dashboard_gate is not None and not own_synthetic:
                         if not is_down or vk in _VK_MODIFIERS:
                             live_mods = None
@@ -496,7 +560,7 @@ class WindowsInputObserver:
             raise RuntimeError('input_original_owner_changed')
 
     def _sample(self):
-        now_mono = time.monotonic()
+        now_mono = self._mono()
         owner_checked = False
         if (not self._started.is_set() or self._last_owner_ok_mono == 0.0
                 or (now_mono - self._last_owner_ok_mono) >= self._OWNER_CHECK_INTERVAL_S):
@@ -521,6 +585,7 @@ class WindowsInputObserver:
         self._stage = 'sample_gate'
         if target != self._target_hwnd:
             self.gate.foreground(False)
+            self._clear_neutral_tracking(keep_non_modifier_stuck=True)
             if self._dashboard_gate is not None:
                 self._dashboard_gate.force_close()
             self._target_hwnd = target
@@ -528,10 +593,22 @@ class WindowsInputObserver:
         if active and self.gate.needs_neutral():
             epoch = self.gate.status()['epoch']
             self._stage = 'sample_neutral'
-            neutral = self._api.neutral()
+            if self._api_pressed_keyboard_vks is not None:
+                down = frozenset(self._api_pressed_keyboard_vks())
+                neutral = self._evaluate_neutral_vks(down, now_mono)
+            else:
+                neutral = bool(self._api.neutral())
             if (neutral and hwnd == self._api.foreground()
                     and epoch == self.gate.status()['epoch']):
                 self.gate.arm_neutral(epoch)
+        elif (active and self._neutral_ignored_vks_count
+              and self._api_pressed_keyboard_vks is not None):
+            # Only poll when a VK is already suppressed so normal gameplay incurs
+            # zero extra GetAsyncKeyState calls; auto-clears once the VK unsticks.
+            down = frozenset(self._api_pressed_keyboard_vks())
+            with self._neutral_lock:
+                self._stuck_neutral_vks.intersection_update(down)
+                self._neutral_ignored_vks_count = len(self._stuck_neutral_vks)
 
     def _run(self):
         try:
@@ -561,6 +638,7 @@ class WindowsInputObserver:
         except BaseException as error:
             self._fail('input_observer_' + type(error).__name__, stage=self._stage, error=error)
         finally:
+            self._clear_neutral_tracking(keep_non_modifier_stuck=False)
             self.gate.stop()
             self._started.set()
             # Keep the original thread, hook and callback alive after failed
@@ -598,6 +676,7 @@ class WindowsInputObserver:
     def stop(self, timeout=.1):
         if self._dashboard_gate is not None:
             self._dashboard_gate.force_close()
+        self._clear_neutral_tracking(keep_non_modifier_stuck=False)
         self.gate.stop()
         self._shutdown.set()
         self._signal_api_stop()
@@ -615,4 +694,5 @@ class WindowsInputObserver:
             'cleanup_error': self._cleanup_error,
             'owner_exit_verified': self._owner_exit_verified,
             'owner_exit_transition': self.owner_exit_transition,
+            'neutral_ignored_vks_count': self._neutral_ignored_vks_count,
             'stop_race_observed': self._stop_observed, 'error_detail': self._error_detail}
