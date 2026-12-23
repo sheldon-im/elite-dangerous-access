@@ -299,6 +299,112 @@ class ReviewCursorTests(unittest.TestCase):
         self.assertFalse(worker.dashboard_gate.status()['review_v_active'])
         self.assertFalse(worker.dashboard_gate.status()['review_h_active'])
 
+    def test_horizontal_move_announces_row_header_after_table_switch_fallback(self) -> None:
+        item_a = GridTable(
+            key='shield_a',
+            row_headers=('Mass', 'Power Draw', 'Integrity'),
+            col_headers=('Equipped', 'Selected', 'Delta'),
+            rows=(
+                ('4.0 t', '5.0 t', '+1.0 t'),
+                ('0.30 MW', '0.50 MW', '+0.20 MW'),
+                ('100', '120', '+20'),
+            ),
+        )
+        # Item B drops 'Integrity', so preserved row index 2 clamps to row 1 ('Power Draw').
+        item_b = GridTable(
+            key='shield_b',
+            row_headers=('Mass', 'Power Draw'),
+            col_headers=('Equipped', 'Selected', 'Delta'),
+            rows=(
+                ('4.0 t', '6.0 t', '+2.0 t'),
+                ('0.30 MW', '0.80 MW', '+0.50 MW'),
+            ),
+        )
+        state = {'table': item_a}
+        surface = GridReviewSurface('outfitting', lambda _ctx: state['table'], preserve_position=True)
+        surface.sync(None)
+        self.assertEqual(surface.move('vertical', 1), 'Mass, Equipped: 4.0 t')
+        self.assertEqual(surface.move('vertical', 1), 'Power Draw: 0.30 MW')
+        self.assertEqual(surface.move('vertical', 1), 'Integrity: 100')
+
+        state['table'] = item_b
+        surface.sync(None)
+        # First horizontal move after switching tables must include the fallback row header.
+        self.assertEqual(surface.move('horizontal', 1), 'Power Draw, Selected: 0.80 MW')
+        # Subsequent horizontal moves on the same row stay concise.
+        self.assertEqual(surface.move('horizontal', 1), 'Delta: +0.50 MW')
+
+    def test_gate_and_poll_dashboard_reset_review_axes_when_out_of_cockpit(self) -> None:
+        import queue
+        from elite_access.runtime.dashboard_helpers import DashboardHelpersMixin
+
+        gate = DashboardKeyGate()
+        gate.configure(in_game_blocked=True)
+        # Subsequent axis configure without in_game_blocked must stay cleared while blocked.
+        gate.configure(review_v_active=True, review_h_active=True, review_v_repeat=True, review_h_repeat=True)
+        st = gate.status()
+        self.assertFalse(st['review_v_active'])
+        self.assertFalse(st['review_h_active'])
+        self.assertFalse(st['line_reader_active'])
+
+        calls: list[str] = []
+
+        class Worker(DashboardHelpersMixin):
+            def __init__(self) -> None:
+                self.dashboard = SimpleNamespace(is_open=False, close=lambda **kw: None)
+                self.dashboard_gate = SimpleNamespace(
+                    status=lambda: {},
+                    commands=queue.SimpleQueue(),
+                    close_from_worker=lambda: None,
+                )
+                self.engine = SimpleNamespace(bump_dashboard_revision=lambda: None)
+                self.stop = SimpleNamespace(is_set=lambda: False)
+                self.state = {}
+                self.in_cockpit = False
+
+            def _is_in_game_cockpit(self) -> bool:
+                return self.in_cockpit
+
+            def _sync_review_cursor(self) -> None:
+                calls.append('sync')
+
+            def _reset_review_cursor(self) -> None:
+                calls.append('reset')
+
+        w = Worker()
+        w._poll_dashboard()
+        self.assertEqual(calls, ['reset'])
+        w.in_cockpit = True
+        w._poll_dashboard()
+        self.assertEqual(calls, ['reset', 'sync'])
+
+    def test_router_replace_active_surface_resets_and_clears_active_ref(self) -> None:
+        resets: list[str] = []
+
+        class _CountingSurface:
+            def __init__(self, name: str, tag: str) -> None:
+                self.name = name
+                self._tag = tag
+
+            def sync(self, _ctx) -> ReviewAxes:
+                return ReviewAxes(vertical=True)
+
+            def move(self, _axis: str, _step: int) -> str:
+                return self._tag
+
+            def reset(self) -> None:
+                resets.append(self._tag)
+
+        router = ReviewCursorRouter((_CountingSurface('s1', 'old'),))
+        router.sync(None)
+        self.assertEqual(router.active_surface_name, 's1')
+        router.register(_CountingSurface('s1', 'new'))
+        self.assertEqual(resets, ['old'])
+        self.assertIsNone(router.active_surface_name)
+        self.assertEqual(router.axes, ReviewAxes())
+        router.sync(None)
+        self.assertEqual(router.move('vertical', 1).text, 'new')
+
 
 if __name__ == '__main__':
     unittest.main()

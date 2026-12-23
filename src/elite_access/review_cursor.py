@@ -245,10 +245,10 @@ class GridReviewSurface:
             if self._row < 0:
                 self._row = 0
                 self._col = 0
-                entered_from_unentered = True
+                include_row = True
                 self._pending_read_current = False
             else:
-                entered_from_unentered = False
+                include_row = self._pending_read_current
                 self._pending_read_current = False
                 self._col = max(0, min(self._col + step, max(0, len(table.rows[self._row]) - 1)))
             self._update_row_header(table)
@@ -256,7 +256,7 @@ class GridReviewSurface:
                 table,
                 self._row,
                 self._col,
-                include_row=entered_from_unentered,
+                include_row=include_row,
                 include_col=True,
             )
             self._announced_col = self._col
@@ -296,6 +296,10 @@ class ReviewCursorRouter:
 
     def register(self, surface: ReviewSurface, *, priority: int | None = None) -> None:
         """Register *surface*, replacing any existing surface with the same name."""
+        if self._active_surface is not None and self._active_surface.name == surface.name:
+            self._active_surface.reset()
+            self._active_surface = None
+            self._axes = ReviewAxes()
         self._surfaces = [s for s in self._surfaces if s.name != surface.name]
         if priority is None:
             self._surfaces.append(surface)

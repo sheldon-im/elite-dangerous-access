@@ -163,14 +163,14 @@ class DashboardKeyGate:
                 self._require_alt = bool(require_alt)
             if in_game_blocked is not None:
                 self._in_game_blocked = bool(in_game_blocked)
-                if self._in_game_blocked:
-                    self._held_flight_repeat_vks.clear()
-                    self._review_v_active = False
-                    self._review_h_active = False
-                    self._review_v_repeat = False
-                    self._review_h_repeat = False
-                    self._review_next_repeat_mono.clear()
-                    self._boost_override_until = 0.0
+            if self._in_game_blocked:
+                self._held_flight_repeat_vks.clear()
+                self._review_v_active = False
+                self._review_h_active = False
+                self._review_v_repeat = False
+                self._review_h_repeat = False
+                self._review_next_repeat_mono.clear()
+                self._boost_override_until = 0.0
             if text_input_blocked is not None:
                 self._text_input_blocked = bool(text_input_blocked)
                 if self._text_input_blocked:
