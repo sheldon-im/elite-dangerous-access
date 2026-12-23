@@ -1190,6 +1190,64 @@ class TestUpdaterCore(unittest.TestCase):
         self.assertEqual(updater.update_check_exit_code(updater.UpdateCheckResult('hotfix_available', inst, rem)), 10)
         self.assertEqual(updater.update_check_exit_code(updater.UpdateCheckResult('error', inst, error='x')), 1)
 
+    def test_atomic_write_json_retries_transient_sharing_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = _make_portable_dir(root / 'target', '1.0.0')
+            source = _make_portable_dir(root / 'source', '1.1.0')
+            expected = updater_apply.compute_content_sha256(source)
+            done_file = root / 'done.json'
+            real_replace = updater_apply.os.replace
+            counts = {'receipt': 0, 'done': 0}
+
+            def flaky_replace(src, dst):
+                dst_path = Path(dst)
+                if dst_path.name == updater_apply.INSTALLED_RECEIPT_REL.name and counts['receipt'] < 2:
+                    counts['receipt'] += 1
+                    err = PermissionError('locked receipt')
+                    err.winerror = 32  # type: ignore[attr-defined]
+                    raise err
+                if dst_path == done_file and counts['done'] < 2:
+                    counts['done'] += 1
+                    err = PermissionError('locked done file')
+                    err.winerror = 32  # type: ignore[attr-defined]
+                    raise err
+                return real_replace(src, dst)
+
+            with mock.patch.object(updater_apply.os, 'replace', side_effect=flaky_replace), \
+                 mock.patch.object(updater_apply.time, 'sleep', return_value=None):
+                res = updater_apply.apply_staged_update(
+                    target=target, source=source, expected_content_sha256=expected,
+                    receipt={'version': '1.1.0', 'tag': 'v1.1.0'}, done_file=done_file,
+                )
+            self.assertTrue(res['ok'], res)
+            self.assertFalse(res['rolled_back'])
+            self.assertEqual(counts['receipt'], 2)
+            self.assertEqual(counts['done'], 2)
+            self.assertTrue(done_file.is_file())
+            self.assertTrue(json.loads(done_file.read_text(encoding='utf-8'))['ok'])
+
+    def test_winhttp_truncated_response_and_missing_sha256sums_entry_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / 'trunc.bin'
+            dll = _FakeWinHttpDll(
+                headers='HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n',
+                chunks=[b'short-body'],
+            )
+            with self.assertRaises(updater_http.UpdaterHttpError) as ctx:
+                updater_http.WinHttpClient(dll=dll).download_file('https://github.com/a', dest)
+            self.assertEqual(ctx.exception.code, 'truncated_response')
+            self.assertFalse(dest.exists())
+
+            installed = _make_portable_dir(Path(td) / 'app', '1.0.0')
+            tr, _, _ = self._build_release_fixture(
+                Path(td) / 'rel', '1.1.0', include_manifest=False, include_sums=True,
+                sums_override=('a' * 64) + ' *other-file.zip\n',
+            )
+            chk = updater.check_for_update(installed, transport=tr)
+            self.assertEqual(chk.status, 'error')
+            self.assertTrue(chk.error)
+
 
 if __name__ == '__main__':
     unittest.main()

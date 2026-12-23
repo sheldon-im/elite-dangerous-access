@@ -169,15 +169,24 @@ def _is_pid_access_denied(pid: int) -> bool:
     return ctypes.get_last_error() == _ERROR_ACCESS_DENIED
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+def _atomic_write_json(path: Path, payload: dict[str, Any], *, retry_timeout_s: float = 5.0) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f'{path.name}.{uuid.uuid4().hex}.tmp')
+    deadline = time.monotonic() + max(0.0, retry_timeout_s)
     try:
         with tmp.open('x', encoding='utf-8', newline='\n') as stream:
             json.dump(payload, stream, ensure_ascii=False, allow_nan=False, indent=2)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, path)
+        while True:
+            try:
+                os.replace(tmp, path)
+                return
+            except OSError as err:
+                remaining = deadline - time.monotonic()
+                if not _is_retryable_os_error(err) or remaining <= 0:
+                    raise
+                time.sleep(min(_LOCK_RETRY_STEP_S, remaining))
     finally:
         with suppress(OSError):
             tmp.unlink(missing_ok=True)
@@ -336,19 +345,25 @@ def apply_staged_update(
         backup_dir.mkdir(parents=False, exist_ok=False)
         moved_backup: list[str] = []
         moved_target: list[str] = []
-        deadline = time.monotonic() + max(0.0, lock_retry_timeout_s)
+        swap_budget = max(0.0, lock_retry_timeout_s)
+        swap_start = time.monotonic()
+        deadline = swap_start + swap_budget
+        hard_cap = swap_start + swap_budget + (15.0 if swap_budget > 0.0 else 0.0)
+        entry_headroom = min(5.0, swap_budget)
         try:
             for name in replace_names:
                 if os.path.lexists(target / name):
-                    _move_with_retry(target / name, backup_dir / name, deadline)
+                    entry_deadline = max(deadline, min(hard_cap, time.monotonic() + entry_headroom))
+                    _move_with_retry(target / name, backup_dir / name, entry_deadline)
                     moved_backup.append(name)
             for name in new_entries:
+                entry_deadline = max(deadline, min(hard_cap, time.monotonic() + entry_headroom))
                 moved_target.append(name)
-                _move_with_retry(effective / name, target / name, deadline)
+                _move_with_retry(effective / name, target / name, entry_deadline)
             if receipt is not None:
                 rc = dict(receipt)
                 rc.setdefault('applied_at_utc', datetime.now(timezone.utc).isoformat())
-                _atomic_write_json(target / INSTALLED_RECEIPT_REL, rc)
+                _atomic_write_json(target / INSTALLED_RECEIPT_REL, rc, retry_timeout_s=entry_headroom)
         except Exception as swap_err:
             rb_errs: list[str] = []
             rb_deadline = time.monotonic() + max(5.0, min(lock_retry_timeout_s, 20.0))
@@ -380,7 +395,7 @@ def apply_staged_update(
             shutil.rmtree(copied_stage, ignore_errors=True)
         if done_file is not None:
             with suppress(OSError):
-                _atomic_write_json(Path(done_file), result)
+                _atomic_write_json(Path(done_file), result, retry_timeout_s=min(5.0, max(0.0, lock_retry_timeout_s)))
 
 
 def _sanitized_env() -> dict[str, str]:

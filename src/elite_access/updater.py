@@ -310,7 +310,11 @@ def _enrich_sha256sums(remote: RemoteRelease, transport: UpdaterTransport, timeo
         raise UpdaterHttpError(t('SHA256SUMS.txt를 가져오지 못했습니다 (HTTP {status}).',
                                  'Failed to fetch SHA256SUMS.txt (HTTP {status}).', status=resp.status),
                                status_code=resp.status, code=f'http_{resp.status}')
-    return replace(remote, sha256sums_zip_sha256=parse_sha256sums(resp.body.decode('utf-8-sig')).get(remote.zip_name)), resp.revocation_soft_failed
+    digest = parse_sha256sums(resp.body.decode('utf-8-sig')).get(remote.zip_name)
+    _require(digest is not None,
+             'SHA256SUMS.txt에서 릴리스 ZIP 해시를 찾지 못했습니다.',
+             'SHA256SUMS.txt did not contain an entry for the release ZIP.')
+    return replace(remote, sha256sums_zip_sha256=digest), resp.revocation_soft_failed
 
 def _cross_check_zip_digests(remote: RemoteRelease) -> str | None:
     digests = [d for d in (remote.manifest_zip_sha256, remote.sha256sums_zip_sha256, remote.api_zip_sha256) if d]

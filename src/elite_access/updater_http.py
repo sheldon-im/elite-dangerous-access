@@ -314,6 +314,12 @@ class WinHttpClient:
                 out_stream.write(data) if out_stream is not None else chunks.append(data)
                 if progress_cb is not None:
                     progress_cb(bytes_read, total)
+            if total is not None and 'content-encoding' not in resp_headers and bytes_read != total:
+                raise UpdaterHttpError(
+                    pick('응답이 중간에 끊어졌습니다.', 'Response was truncated before completion.'),
+                    status_code=status,
+                    code='truncated_response',
+                )
         except Exception:
             if out_stream is not None:
                 out_stream.close()
