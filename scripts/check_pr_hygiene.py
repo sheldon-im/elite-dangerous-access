@@ -192,12 +192,17 @@ def check_hygiene(
             )
 
     # 2. Bilingual English/Korean documentation pair sync (edits, deletions, and new public docs).
+    def _exists_at_head(rel: str) -> bool:
+        if head == 'HEAD':
+            return (repo_root / rel).is_file()
+        return _git_line_count(repo_root, head, rel) is not None
+
     for en_doc, ko_doc in BILINGUAL_DOC_PAIRS:
         in_base = (
             _git_line_count(repo_root, merge_base, en_doc) is not None
             and _git_line_count(repo_root, merge_base, ko_doc) is not None
         )
-        in_head = (repo_root / en_doc).is_file() and (repo_root / ko_doc).is_file()
+        in_head = _exists_at_head(en_doc) and _exists_at_head(ko_doc)
         if not (in_base or in_head):
             continue
         en_changed = en_doc in changed_all
@@ -208,9 +213,8 @@ def check_hygiene(
             violations.append(f'[bilingual-docs] {ko_doc} changed without companion {en_doc}.')
 
     if is_public:
-        known_doc_paths = {p for pair in BILINGUAL_DOC_PAIRS for p in pair}
         for status, rel in changed:
-            if status != 'A' or not rel.endswith('.md') or rel in known_doc_paths:
+            if status != 'A' or not rel.endswith('.md'):
                 continue
             p = Path(rel)
             if len(p.parts) == 1 or (len(p.parts) == 2 and p.parts[0] == 'docs'):
@@ -218,7 +222,7 @@ def check_hygiene(
                     companion = rel[:-6] + '.md'
                 else:
                     companion = rel[:-3] + '-kr.md'
-                if companion not in changed_paths and not (repo_root / companion).is_file():
+                if companion not in changed_paths and not _exists_at_head(companion):
                     violations.append(f'[bilingual-docs] {rel} added without companion {companion}.')
 
     # 3. Safety and hygiene scans on added lines.

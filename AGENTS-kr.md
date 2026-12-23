@@ -51,14 +51,19 @@ EliteDangerousAccess는 **Elite Dangerous** (Windows x64 Live 4.x)에서 NVDA �
 - **필수 오프라인 검증 (`.github/workflows/offline-ci.yml`과 동일):**
   1. 문법 검사:
      ```powershell
-     uv run python -m compileall -q native src tests access.py access_gui.py
+     uv run python -m compileall -q native src tests scripts access.py access_gui.py
      ```
-  2. `ELITE_ACCESS_LANG=ko`와 `ELITE_ACCESS_LANG=en` **양쪽**에서 전체 `tests/`와 핵심 네이티브 8종 테스트 통과:
+  2. `ELITE_ACCESS_LANG=ko`와 `ELITE_ACCESS_LANG=en` **양쪽**에서 전체 `tests/`와 활성 런타임 네이티브 20종 테스트 통과:
      ```powershell
      uv run python -m unittest discover -s tests -q
-     uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+     uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py native/test_as3_catalog.py native/test_current_menu_probe.py native/test_current_menu_reader.py native/test_focus_manager_domain.py native/test_focus_manager_static.py native/test_menu_discovery.py native/test_menu_watch_probe.py native/test_module_watch.py native/test_registered_ui_acquisition.py native/test_ui_button_ownership.py native/test_ui_scheduler_discovery.py native/test_ui_scheduler_registry.py -q
      ```
-  3. `native/collector.cpp`(`./native/build.ps1 -Test`) 또는 `runner/desktop.cpp`(`./runner/build.ps1`) 수정 시 C++ 헬퍼 재빌드 확인.
+  3. C++ 헬퍼 빌드 및 배치 프로토콜 검사(CI에서 모든 PR마다 실행되며, `native/collector.cpp` 또는 `runner/desktop.cpp` 수정 시 로컬에서도 필수):
+     ```powershell
+     ./native/build.ps1 -Test
+     ./runner/build.ps1
+     uv run python -m unittest native/test_collector_batch.py -q
+     ```
   4. 버그 수정 시 `ko`/`en` 양쪽에서 결함을 재현·검증하는 오프라인 회귀 테스트 추가.
 - **증거 정직성:** 오프라인 단위 테스트, 실게임 로그·메모리 확인, 플레이어 직접 NVDA 청취 확인을 명확히 구분하고, 실행하지 않은 검증을 통과했다고 보고하지 않습니다.
 

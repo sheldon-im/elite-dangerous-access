@@ -47,7 +47,7 @@ uv sync --python 3.11
 ./runner/build.ps1
 
 # 4. Run syntax check and bilingual offline tests (see Section 6)
-uv run python -m compileall -q native src tests access.py access_gui.py
+uv run python -m compileall -q native src tests scripts access.py access_gui.py
 ```
 
 ---
@@ -120,17 +120,22 @@ When Frontier releases a new `EliteDangerous64.exe` patch, its SHA-256 changes a
 ### Offline Verification Commands (Matching CI)
 ```powershell
 # Syntax check
-uv run python -m compileall -q native src tests access.py access_gui.py
+uv run python -m compileall -q native src tests scripts access.py access_gui.py
+
+# Build and test native C++ helpers and batch protocol
+./native/build.ps1 -Test
+./runner/build.ps1
+uv run python -m unittest native/test_collector_batch.py -q
 
 # Full offline tests (Korean)
 $env:ELITE_ACCESS_LANG='ko'
 uv run python -m unittest discover -s tests -q
-uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py native/test_as3_catalog.py native/test_current_menu_probe.py native/test_current_menu_reader.py native/test_focus_manager_domain.py native/test_focus_manager_static.py native/test_menu_discovery.py native/test_menu_watch_probe.py native/test_module_watch.py native/test_registered_ui_acquisition.py native/test_ui_button_ownership.py native/test_ui_scheduler_discovery.py native/test_ui_scheduler_registry.py -q
 
 # Full offline tests (English)
 $env:ELITE_ACCESS_LANG='en'
 uv run python -m unittest discover -s tests -q
-uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py native/test_as3_catalog.py native/test_current_menu_probe.py native/test_current_menu_reader.py native/test_focus_manager_domain.py native/test_focus_manager_static.py native/test_menu_discovery.py native/test_menu_watch_probe.py native/test_module_watch.py native/test_registered_ui_acquisition.py native/test_ui_button_ownership.py native/test_ui_scheduler_discovery.py native/test_ui_scheduler_registry.py -q
 
 # PR hygiene check (800-line ceiling, bilingual doc sync, safety scan)
 uv run python scripts/check_pr_hygiene.py --base origin/main --head HEAD

@@ -144,6 +144,24 @@ class PRHygieneTests(unittest.TestCase):
             head_pair = _git(root, 'rev-parse', 'HEAD')
             self.assertEqual(check_pr_hygiene.check_hygiene(root, base, head_pair, is_public=True), [])
 
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = _init_repo(root)
+            (root / 'CODE-QA.md').write_text('# Code QA\n', encoding='utf-8')
+            _git(root, 'add', 'CODE-QA.md')
+            _git(root, 'commit', '-m', 'add listed pair en only')
+            head_single = _git(root, 'rev-parse', 'HEAD')
+            pub_viols = check_pr_hygiene.check_hygiene(root, base, head_single, is_public=True)
+            self.assertTrue(any('CODE-QA-kr.md' in v for v in pub_viols), pub_viols)
+            int_viols = check_pr_hygiene.check_hygiene(root, base, head_single, is_public=False)
+            self.assertFalse(any('[bilingual-docs]' in v for v in int_viols), int_viols)
+            # Adding the companion in a later commit must not hide the violation at head_single.
+            (root / 'CODE-QA-kr.md').write_text('# 코드 QA\n', encoding='utf-8')
+            _git(root, 'add', 'CODE-QA-kr.md')
+            _git(root, 'commit', '-m', 'add listed pair ko later')
+            older_ref_viols = check_pr_hygiene.check_hygiene(root, base, head_single, is_public=True)
+            self.assertTrue(any('CODE-QA-kr.md' in v for v in older_ref_viols), older_ref_viols)
+
     def test_forbidden_patterns_and_public_private_re_import(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

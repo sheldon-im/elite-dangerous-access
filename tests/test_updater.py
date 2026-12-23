@@ -1248,6 +1248,107 @@ class TestUpdaterCore(unittest.TestCase):
             self.assertEqual(chk.status, 'error')
             self.assertTrue(chk.error)
 
+    def test_apply_swap_entry_headroom_hard_cap_and_zero_timeout(self) -> None:
+        # Case A: entry_headroom lets a late entry retry past swap_budget deadline.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = _make_portable_dir(root / 'target', '1.0.0')
+            source = _make_portable_dir(root / 'source', '1.1.0', extra_files={'late.txt': b'ok'})
+            expected = updater_apply.compute_content_sha256(source)
+            real_replace = updater_apply.os.replace
+            now = [100.0]
+            late_attempts = {'n': 0}
+            slept: list[float] = []
+
+            def fake_sleep(dt: float) -> None:
+                slept.append(dt)
+                now[0] += dt
+
+            def flaky_late(src, dst):
+                src_p = Path(src)
+                dst_p = Path(dst)
+                if dst_p.parent.name.startswith(updater_apply.BACKUP_PREFIX) and now[0] < 111.0:
+                    now[0] = 111.0  # Exhaust swap_budget deadline (100 + 10 = 110).
+                if src_p.name == 'late.txt' and dst_p.parent == target and late_attempts['n'] < 2:
+                    late_attempts['n'] += 1
+                    err = PermissionError('late transient lock')
+                    err.winerror = 32  # type: ignore[attr-defined]
+                    raise err
+                return real_replace(src, dst)
+
+            with mock.patch.object(updater_apply.time, 'monotonic', side_effect=lambda: now[0]), \
+                 mock.patch.object(updater_apply.time, 'sleep', side_effect=fake_sleep), \
+                 mock.patch.object(updater_apply.os, 'replace', side_effect=flaky_late):
+                res = updater_apply.apply_staged_update(
+                    target=target, source=source, expected_content_sha256=expected,
+                    lock_retry_timeout_s=10.0,
+                )
+            self.assertTrue(res['ok'], res)
+            self.assertEqual(late_attempts['n'], 2)
+            self.assertGreater(now[0], 111.0)
+            self.assertLessEqual(now[0], 125.0 + 1e-6)
+            self.assertTrue(slept)
+
+        # Case B: hard_cap bounds total retry time even when entry_headroom would extend further.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = _make_portable_dir(root / 'target', '1.0.0')
+            source = _make_portable_dir(root / 'source', '1.1.0', extra_files={'stuck.txt': b'no'})
+            expected = updater_apply.compute_content_sha256(source)
+            real_replace = updater_apply.os.replace
+            now = [100.0]
+
+            def fake_sleep_b(dt: float) -> None:
+                now[0] += dt
+
+            def stuck_late(src, dst):
+                src_p = Path(src)
+                dst_p = Path(dst)
+                if dst_p.parent.name.startswith(updater_apply.BACKUP_PREFIX) and now[0] < 124.5:
+                    now[0] = 124.5  # Near hard_cap (100 + 10 + 15 = 125).
+                if src_p.name == 'stuck.txt' and dst_p.parent == target:
+                    err = PermissionError('persistent lock')
+                    err.winerror = 32  # type: ignore[attr-defined]
+                    raise err
+                return real_replace(src, dst)
+
+            with mock.patch.object(updater_apply.time, 'monotonic', side_effect=lambda: now[0]), \
+                 mock.patch.object(updater_apply.time, 'sleep', side_effect=fake_sleep_b), \
+                 mock.patch.object(updater_apply.os, 'replace', side_effect=stuck_late):
+                res = updater_apply.apply_staged_update(
+                    target=target, source=source, expected_content_sha256=expected,
+                    lock_retry_timeout_s=10.0,
+                )
+            self.assertFalse(res['ok'])
+            self.assertTrue(res['rolled_back'], res)
+            self.assertLessEqual(now[0], 125.0 + 1e-6)
+
+        # Case C: lock_retry_timeout_s=0.0 fast-fails with zero sleeps.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = _make_portable_dir(root / 'target', '1.0.0')
+            source = _make_portable_dir(root / 'source', '1.1.0', extra_files={'zero.txt': b'z'})
+            expected = updater_apply.compute_content_sha256(source)
+            real_replace = updater_apply.os.replace
+            sleeps_c: list[float] = []
+
+            def fail_once(src, dst):
+                if Path(src).name == 'zero.txt' and Path(dst).parent == target:
+                    err = PermissionError('immediate lock')
+                    err.winerror = 32  # type: ignore[attr-defined]
+                    raise err
+                return real_replace(src, dst)
+
+            with mock.patch.object(updater_apply.time, 'sleep', side_effect=sleeps_c.append), \
+                 mock.patch.object(updater_apply.os, 'replace', side_effect=fail_once):
+                res = updater_apply.apply_staged_update(
+                    target=target, source=source, expected_content_sha256=expected,
+                    lock_retry_timeout_s=0.0,
+                )
+            self.assertFalse(res['ok'])
+            self.assertTrue(res['rolled_back'], res)
+            self.assertEqual(sleeps_c, [])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -68,6 +68,7 @@ class PortableReleasePipelineTests(unittest.TestCase):
         yml = (REPO_ROOT / '.github' / 'workflows' / 'release.yml').read_text(encoding='utf-8')
         self.assertIn('ELITE_ACCESS_LANG: ko', yml)
         self.assertIn('ELITE_ACCESS_LANG: en', yml)
+        self.assertIn('native/test_collector_batch.py', yml)
         self.assertIn('./scripts/build_portable.ps1 -Version $env:RELEASE_VERSION', yml)
         self.assertIn('REF_TYPE: ${{ github.ref_type }}', yml)
         self.assertIn('REF_NAME: ${{ github.ref_name }}', yml)

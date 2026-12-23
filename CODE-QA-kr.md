@@ -23,7 +23,7 @@
 
 아래 세 가지 검증 계층을 명확히 구분하며, 한 계층의 통과를 다른 계층의 대체로 보고하지 않습니다.
 
-1. **오프라인 자동 검증 (CI 및 로컬):** `ELITE_ACCESS_LANG=ko`와 `en` 양쪽에서 `compileall`, `tests/`, 핵심 `native/test_*.py` 8종 통과.
+1. **오프라인 자동 검증 (CI 및 로컬):** `ELITE_ACCESS_LANG=ko`와 `en` 양쪽에서 `compileall`(`scripts` 포함), C++ 헬퍼 빌드(`./native/build.ps1 -Test`, `./runner/build.ps1`) 및 `native/test_collector_batch.py`, `tests/`, 활성 런타임 `native/test_*.py` 20종 통과.
 2. **실게임 제품 모드 검증:** 수정 없는 제품 모드(`access.py` / `access-gui`)를 실행 중인 게임에 연결해 발화 로그, `Status.json`·Journal·Scaleform 텔레메트리, 지연 시간을 교차 확인.
 3. **플레이어 직접 NVDA 수용:** 실제 플레이 환경에서 음성 명료도, 3D 오디오 감각, 키보드 조작성을 직접 확인.
 
@@ -31,11 +31,11 @@
 
 ## 3. PR 통과 게이트 및 재검증 기반 종료
 
-1. `native`, `src`, `tests`, `access.py`, `access_gui.py` 전체 `compileall` 통과.
-2. 로컬 및 `.github/workflows/offline-ci.yml`에서 `ELITE_ACCESS_LANG=ko`와 `en` 양쪽 오프라인 테스트 통과.
+1. `native`, `src`, `tests`, `scripts`, `access.py`, `access_gui.py` 전체 `compileall` 통과.
+2. 로컬 및 `.github/workflows/offline-ci.yml`에서 `ELITE_ACCESS_LANG=ko`와 `en` 양쪽 오프라인 테스트(`tests/` 전체 및 활성 런타임 `native/test_*.py` 20종) 통과.
 3. 모든 버그 수정에는 보고된 결함을 재현하는 오프라인 회귀 단위 테스트 포함.
 4. PR 본문은 `.github/PULL_REQUEST_TEMPLATE.md`를 따르며 2단계 기준으로 이슈를 연결합니다.
    - **`Fixes #<이슈번호>`:** 1개 PR로 이슈 전체를 완결하며 오프라인 검증(문구·번역·원시 토큰·파서/정규식·검증된 덤프/플래그·빌드 테이블/설정) 또는 병합 전 실게임 검증이 완료된 경우 사용합니다.
    - **`Refs #<이슈번호>`:** 여러 PR로 나뉜 부분 해결, 병합 후 실게임 확인이 필요한 경우(타이밍·실시간 메모리·오디오 체감·미덤프 화면·타사 하드웨어 의존), 또는 `eda-qa-bot[bot]`이 관리하는 `qa-bug` 이슈에만 사용합니다.
-5. C++ 소스 변경 시 `native/build.ps1 -Test` 또는 `runner/build.ps1` 클린 빌드 확인, 그리고 한/영 문서 쌍 동시 갱신.
+5. C++ 헬퍼 빌드(`./native/build.ps1 -Test`, `./runner/build.ps1`)와 `native/test_collector_batch.py`가 모든 PR의 CI에서 통과해야 하며(C++ 소스 변경 시 로컬 재빌드 포함), 한/영 문서 쌍을 같은 PR에서 동시 갱신.
 6. 자동 QA 봇(`eda-code-qa-bot[bot]`, `eda-qa-bot[bot]`)은 정적 리뷰와 실게임 재검증 추적을 보조하며, 최종 병합과 릴리스 결정은 언제나 메인테이너가 수행합니다.

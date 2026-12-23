@@ -23,7 +23,7 @@ Every change must preserve five non-negotiable contracts:
 
 Distinguish clearly between three verification layers and never claim one substitutes for another:
 
-1. **Offline Automated Verification (CI & Local):** `compileall`, `tests/`, and the 8 core `native/test_*.py` suites passing under both `ELITE_ACCESS_LANG=ko` and `ELITE_ACCESS_LANG=en`.
+1. **Offline Automated Verification (CI & Local):** `compileall` (including `scripts`), C++ helper builds (`./native/build.ps1 -Test`, `./runner/build.ps1`) and `native/test_collector_batch.py`, `tests/`, and all 20 active-runtime `native/test_*.py` suites passing under both `ELITE_ACCESS_LANG=ko` and `ELITE_ACCESS_LANG=en`.
 2. **Live Product-Mode Verification:** Observing unmodified product mode (`access.py` / `access-gui`) against a running game instance across speech logs, `Status.json`/Journal/Scaleform telemetry, and latency bounds.
 3. **Direct NVDA Player Acceptance:** Direct player verification of real-world usability, speech clarity, and 3D audio ergonomics.
 
@@ -31,11 +31,11 @@ Distinguish clearly between three verification layers and never claim one substi
 
 ## 3. PR Pass Gates & Retest-Gated Closure
 
-1. `compileall` succeeds across `native`, `src`, `tests`, `access.py`, and `access_gui.py`.
-2. Offline test suites pass under both `ELITE_ACCESS_LANG=ko` and `ELITE_ACCESS_LANG=en` locally and in `.github/workflows/offline-ci.yml`.
+1. `compileall` succeeds across `native`, `src`, `tests`, `scripts`, `access.py`, and `access_gui.py`.
+2. Offline test suites (all `tests/` and the 20 active-runtime `native/test_*.py` suites) pass under both `ELITE_ACCESS_LANG=ko` and `ELITE_ACCESS_LANG=en` locally and in `.github/workflows/offline-ci.yml`.
 3. Every bug fix includes an offline regression unit test reproducing the reported failure.
 4. PR bodies follow `.github/PULL_REQUEST_TEMPLATE.md` and link issues using the 2-tier rule:
    - Use **`Fixes #<issue>`** when one PR resolves the entire issue and is either deterministically verified offline (wording/i18n, placeholder cleanup, pure parser/regex, verified Scaleform dump/flag logic, config/build-table checks) or already live-verified before merge.
    - Use **`Refs #<issue>`** only for partial multi-PR slices, fixes requiring post-merge live confirmation (runtime timing, live memory, audio ergonomics, un-dumped live screens, or third-party hardware), or `qa-bug` issues tracked by `eda-qa-bot[bot]`.
-5. Native C++ helpers (`native/build.ps1 -Test` or `runner/build.ps1`) rebuild cleanly when C++ sources change, and companion English/Korean documentation files stay in sync in the same PR.
+5. Native C++ helpers (`./native/build.ps1 -Test`, `./runner/build.ps1`) and `native/test_collector_batch.py` pass on every PR in CI (and locally when C++ sources change), and companion English/Korean documentation files stay in sync in the same PR.
 6. Automated QA checks (`eda-code-qa-bot[bot]` / `eda-qa-bot[bot]`) assist with static review and live retest tracking; final merge and release decisions always belong to the maintainer.

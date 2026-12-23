@@ -40,6 +40,12 @@ jobs:
           }
           uv run python -m compileall -q @compileTargets
 
+      - name: Build and test native C++ helpers
+        run: |
+          ./native/build.ps1 -Test
+          ./runner/build.ps1
+          uv run python -m unittest native/test_collector_batch.py -q
+
       - name: Run offline unit tests (Korean locale)
         env:
           ELITE_ACCESS_LANG: ko

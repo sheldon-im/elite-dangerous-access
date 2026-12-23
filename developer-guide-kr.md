@@ -47,7 +47,7 @@ uv sync --python 3.11
 ./runner/build.ps1
 
 # 4. 문법 검사 및 한/영 오프라인 테스트 (6절 참고)
-uv run python -m compileall -q native src tests access.py access_gui.py
+uv run python -m compileall -q native src tests scripts access.py access_gui.py
 ```
 
 ---
@@ -120,17 +120,22 @@ Frontier가 새 `EliteDangerous64.exe` 패치를 배포하면 실행 파일 SHA-
 ### 오프라인 검증 명령 (CI 동일)
 ```powershell
 # 문법 검사
-uv run python -m compileall -q native src tests access.py access_gui.py
+uv run python -m compileall -q native src tests scripts access.py access_gui.py
+
+# C++ 헬퍼 빌드 및 배치 프로토콜 테스트
+./native/build.ps1 -Test
+./runner/build.ps1
+uv run python -m unittest native/test_collector_batch.py -q
 
 # 전체 오프라인 테스트 (한국어)
 $env:ELITE_ACCESS_LANG='ko'
 uv run python -m unittest discover -s tests -q
-uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py native/test_as3_catalog.py native/test_current_menu_probe.py native/test_current_menu_reader.py native/test_focus_manager_domain.py native/test_focus_manager_static.py native/test_menu_discovery.py native/test_menu_watch_probe.py native/test_module_watch.py native/test_registered_ui_acquisition.py native/test_ui_button_ownership.py native/test_ui_scheduler_discovery.py native/test_ui_scheduler_registry.py -q
 
 # 전체 오프라인 테스트 (영어)
 $env:ELITE_ACCESS_LANG='en'
 uv run python -m unittest discover -s tests -q
-uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py native/test_as3_catalog.py native/test_current_menu_probe.py native/test_current_menu_reader.py native/test_focus_manager_domain.py native/test_focus_manager_static.py native/test_menu_discovery.py native/test_menu_watch_probe.py native/test_module_watch.py native/test_registered_ui_acquisition.py native/test_ui_button_ownership.py native/test_ui_scheduler_discovery.py native/test_ui_scheduler_registry.py -q
 
 # PR 위생 검사 (800줄 상한, 한/영 문서 동기화, 안전 스캔)
 uv run python scripts/check_pr_hygiene.py --base origin/main --head HEAD

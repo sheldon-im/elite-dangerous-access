@@ -104,7 +104,7 @@ class AdapterFixtures(unittest.TestCase):
         self.no_process = patch('subprocess.Popen', side_effect=AssertionError('process_creation_forbidden'))
         self.no_process.start(); self.addCleanup(self.no_process.stop)
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
-        self.project = Path(self.tmp.name)
+        self.project = Path(self.tmp.name).resolve()
         for name in ('native/registered_ui_acquisition.py', 'native/registered_ui_probe.py',
                      'native/module_watch.py', 'src/elite_access/menu_acquisition.py'):
             path = self.project / name; path.parent.mkdir(parents=True, exist_ok=True)
