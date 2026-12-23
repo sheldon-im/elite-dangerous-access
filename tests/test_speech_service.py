@@ -381,6 +381,173 @@ class SpeechServiceTests(unittest.TestCase):
             backend.speak_release.set()
             self.assertTrue(svc.stop(2.0)['complete'])
 
+    def test_prism_backend_invalidates_on_speak_exception_and_recovers_after_cooldown(self):
+        from elite_access.speech_service import SpeechBackendUnavailable
+
+        now = [100.0]
+        created: list[object] = []
+
+        class _FlakyBackendImpl(_FakePrismBackendImpl):
+            def __init__(self, fail_once=False):
+                super().__init__(name='NVDA')
+                self.fail_once = fail_once
+
+            def speak(self, text: str, interrupt: bool = False) -> None:
+                if self.fail_once:
+                    self.fail_once = False
+                    raise RuntimeError('nvda restarted')
+                super().speak(text, interrupt=interrupt)
+
+        first = _FlakyBackendImpl(fail_once=True)
+        second = _FlakyBackendImpl(fail_once=False)
+        backends = [first, second]
+
+        class _RotatingPrismModule:
+            def Context(self):
+                def _create():
+                    impl = backends.pop(0)
+                    created.append(impl)
+                    return impl
+                return SimpleNamespace(create_best=_create, create=lambda _bid: _create())
+
+        backend = PrismBackend(_prism_module=_RotatingPrismModule(), _mono=lambda: now[0])
+        self.assertTrue(backend.available())
+        self.assertEqual(len(created), 1)
+
+        with self.assertRaises(SpeechBackendUnavailable):
+            backend.speak('Before restart')
+        self.assertIsNone(backend._backend)
+
+        # Within 0.5s cooldown: does not re-create backend or hammer Prism.
+        now[0] += 0.2
+        self.assertFalse(backend.available())
+        with self.assertRaises(SpeechBackendUnavailable):
+            backend.speak('During cooldown')
+        self.assertEqual(len(created), 1)
+
+        # After cooldown elapses: reconnects cleanly to the new backend instance.
+        now[0] += 0.4
+        self.assertEqual(backend.speak('After restart', interrupt=True), 0)
+        self.assertEqual(len(created), 2)
+        self.assertIs(backend._backend, second)
+        self.assertEqual(second.spoken, [('After restart', True)])
+
+    def test_stop_does_not_deadlock_when_speak_stalls_on_backend_lock(self):
+        import time
+
+        class _StallingBackend:
+            name = 'fake:stalling'
+            last_error = None
+
+            def __init__(self):
+                self.entered = threading.Event()
+                self.release = threading.Event()
+                self.stops = 0
+
+            def available(self):
+                return True
+
+            def speak(self, text, *, interrupt=False):
+                self.entered.set()
+                self.release.wait(2.0)
+                return 0
+
+            def braille(self, text):
+                return 0
+
+            def stop(self):
+                self.stops += 1
+                return 0
+
+        backend = _StallingBackend()
+        svc = SpeechService(backend, is_current=lambda _m: True)
+        try:
+            svc.enqueue([_msg('Stalled', key='stall-1')])
+            self.assertTrue(backend.entered.wait(1.0))
+            t0 = time.monotonic()
+            proof = svc.stop(0.08)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 0.5)
+            self.assertFalse(proof['complete'])
+            self.assertTrue(proof['worker_alive'])
+            self.assertTrue(proof['recovery_required'])
+            self.assertEqual(backend.stops, 0)
+        finally:
+            backend.release.set()
+            self.assertTrue(svc.stop(1.0)['complete'])
+
+    def test_interrupt_focus_and_refresh_cancel_state_when_backend_lock_is_busy(self):
+        import time
+
+        class _BusyBackend:
+            name = 'fake:busy'
+            last_error = None
+
+            def __init__(self):
+                self.entered = threading.Event()
+                self.release = threading.Event()
+                self.stops = 0
+
+            def available(self):
+                return True
+
+            def speak(self, text, *, interrupt=False):
+                self.entered.set()
+                self.release.wait(2.0)
+                return 0
+
+            def braille(self, text):
+                return 0
+
+            def stop(self):
+                self.stops += 1
+                return 0
+
+        # 1. interrupt_focus cancels pending focus and marks _active_cancelled_seq without deadlocking.
+        backend = _BusyBackend()
+        svc = SpeechService(backend, is_current=lambda _m: True)
+        try:
+            svc.enqueue([_msg('ActiveFocus', key='f-active', scope='current_menu')])
+            self.assertTrue(backend.entered.wait(1.0))
+            active_seq = svc.status() and svc._active_seq
+            self.assertIsNotNone(active_seq)
+            # Queue a newer focus item while active focus is stalled on _backend_lock.
+            svc.enqueue([_msg('PendingFocus', key='f-pending', scope='current_menu')])
+            t0 = time.monotonic()
+            stopped = svc.interrupt_focus(reason='navigation_keydown')
+            elapsed = time.monotonic() - t0
+            self.assertFalse(stopped)
+            self.assertLess(elapsed, 0.5)
+            self.assertEqual(backend.stops, 0)
+            with svc._cond:
+                self.assertNotIn(('focus', ''), svc._pending)
+                self.assertEqual(svc._active_cancelled_seq, active_seq)
+        finally:
+            backend.release.set()
+            self.assertTrue(svc.stop(1.0)['complete'])
+
+        # 2. refresh() marks _active_cancelled_seq even when _backend_lock is stalled.
+        backend2 = _BusyBackend()
+        valid = {'r-active': True}
+        svc2 = SpeechService(backend2, is_current=lambda m: valid.get(m.key, False))
+        try:
+            svc2.enqueue([_msg('ActiveRefresh', key='r-active', scope='current_menu')])
+            self.assertTrue(backend2.entered.wait(1.0))
+            active_seq2 = svc2._active_seq
+            self.assertIsNotNone(active_seq2)
+            valid['r-active'] = False
+            t0 = time.monotonic()
+            status = svc2.refresh()
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 0.5)
+            self.assertEqual(backend2.stops, 0)
+            self.assertEqual(status['active_key'], 'r-active')
+            with svc2._cond:
+                self.assertEqual(svc2._active_cancelled_seq, active_seq2)
+        finally:
+            backend2.release.set()
+            self.assertTrue(svc2.stop(1.0)['complete'])
+
 
 if __name__ == '__main__':
     unittest.main()
