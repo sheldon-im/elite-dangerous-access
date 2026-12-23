@@ -60,6 +60,8 @@ _KEYBOARD_NEUTRAL_VKS: tuple[int, ...] = tuple(sorted({
 _EXIT_WAIT_NS = 250_000_000
 _EXIT_POLL_SECONDS = .01
 _EXIT_MAX_CHECKS = 26
+_ERROR_INVALID_WINDOW_HANDLE = 1400
+_ERROR_INVALID_HOOK_HANDLE = 1404
 
 
 @dataclass(frozen=True)
@@ -153,7 +155,10 @@ class _WindowsAPI:
     def window_pid(self, hwnd):
         pid = self.W.DWORD()
         if not self.user.GetWindowThreadProcessId(hwnd, self.C.byref(pid)):
-            raise self.C.WinError(self.C.get_last_error())
+            err = self.C.get_last_error()
+            if err in (0, _ERROR_INVALID_WINDOW_HANDLE):
+                return 0
+            raise self.C.WinError(err)
         return pid.value
 
     def neutral(self):
@@ -575,10 +580,23 @@ class WindowsInputObserver:
             self._check_owner_in_sample()
             self._last_owner_ok_mono = now_mono
             owner_checked = True
-        self._last_sampled_hwnd = hwnd
+            self._stage = 'sample_foreground'
+            hwnd = self._api.foreground()
+            hwnd_changed = (hwnd != self._last_sampled_hwnd)
         if hwnd_changed or owner_checked:
             self._stage = 'sample_window_pid'
-            active = bool(hwnd and self._api.window_pid(hwnd) == self.context.pid)
+            if hwnd:
+                try:
+                    pid = self._api.window_pid(hwnd)
+                except OSError as error:
+                    if _winerror(getattr(error, 'winerror', None)) != _ERROR_INVALID_WINDOW_HANDLE:
+                        raise
+                    pid = 0
+                active = bool(pid and pid == self.context.pid)
+                self._last_sampled_hwnd = None if pid == 0 else hwnd
+            else:
+                active = False
+                self._last_sampled_hwnd = hwnd
             self._last_sampled_active = active
         else:
             active = self._last_sampled_active
@@ -650,6 +668,12 @@ class WindowsInputObserver:
                     self._hook = None
                     self._cleanup_error = None
                 except BaseException as error:
+                    if (isinstance(error, OSError)
+                            and _winerror(getattr(error, 'winerror', None)) == _ERROR_INVALID_HOOK_HANDLE):
+                        # ERROR_INVALID_HOOK_HANDLE (1404): hook was already removed by the OS.
+                        self._hook = None
+                        self._cleanup_error = None
+                        break
                     self._cleanup_error = 'input_unhook_' + type(error).__name__
                     try:
                         self._api.pump()

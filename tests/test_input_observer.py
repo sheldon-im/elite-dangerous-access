@@ -517,3 +517,169 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(obs.status()['neutral_ignored_vks_count'], 1)
         self.assertTrue(obs.stop(1).complete)
         self.assertEqual(obs.status()['neutral_ignored_vks_count'], 0)
+
+    def test_windows_api_window_pid_treats_invalid_handle_as_zero_and_raises_other_errors(self):
+        import ctypes as C
+        from ctypes import wintypes as W
+        from unittest.mock import Mock
+        from elite_access.windows_input_observer import _WindowsAPI
+
+        api = _WindowsAPI.__new__(_WindowsAPI)
+        api.C = Mock()
+        api.C.byref = C.byref
+        api.C.WinError = lambda err: OSError(err, f'winerror_{err}')
+        api.W = W
+        api.user = Mock()
+        api.user.GetWindowThreadProcessId.return_value = 0
+
+        for code in (0, 1400):
+            with self.subTest(last_error=code):
+                api.C.get_last_error.return_value = code
+                self.assertEqual(api.window_pid(1234), 0)
+
+        api.C.get_last_error.return_value = 5
+        err = OSError(5, 'access_denied')
+        err.winerror = 5
+        api.C.WinError = lambda _e: err
+        with self.assertRaises(OSError) as ctx:
+            api.window_pid(1234)
+        self.assertEqual(ctx.exception.winerror, 5)
+
+    def test_sample_treats_zero_pid_and_winerror_1400_as_inactive_and_resamples_foreground(self):
+        class _TransientAPI(FakeAPI):
+            def __init__(self):
+                super().__init__()
+                self.pid_error = None
+                self.hwnd_seq = []
+
+            def foreground(self):
+                self.calls.append(('foreground', threading.get_ident()))
+                if self.hwnd_seq:
+                    return self.hwnd_seq.pop(0)
+                return self.hwnd
+
+            def window_pid(self, hwnd):
+                self.calls.append(('pid', hwnd))
+                if self.pid_error is not None:
+                    raise self.pid_error
+                return self.pid
+
+        # 1. WinError 1400 resets _last_sampled_hwnd and marks inactive without fatal error.
+        api = _TransientAPI()
+        obs = WindowsInputObserver(
+            CONTEXT, self.owner,
+            owner_check=lambda _c, _h: True,
+            stop=threading.Event(),
+            _api_factory=lambda: api,
+            _clock_ns=self.clock,
+        )
+        obs._OWNER_CHECK_INTERVAL_S = 60.0
+        obs._api = api
+        obs._started.set()
+        obs.gate.bind()
+        obs._sample()
+        self.assertTrue(obs.gate.can_observe())
+        self.assertEqual(obs._last_sampled_hwnd, 10)
+
+        err_1400 = OSError(1400, 'invalid_window_handle')
+        err_1400.winerror = 1400
+        api.hwnd = 55
+        api.pid_error = err_1400
+        obs._sample()
+        self.assertIsNone(obs.status()['error'])
+        self.assertFalse(obs.gate.can_observe())
+        self.assertIsNone(obs._last_sampled_hwnd)
+        self.assertEqual(obs._target_hwnd, 0)
+
+        # Next sample recovers cleanly when foreground returns valid game window.
+        api.pid_error = None
+        api.hwnd = 10
+        obs._sample()
+        self.assertIsNone(obs.status()['error'])
+        self.assertTrue(obs.gate.can_observe())
+        self.assertEqual(obs._last_sampled_hwnd, 10)
+
+        # 2. pid == 0 is likewise treated as inactive and resets _last_sampled_hwnd.
+        api.hwnd = 66
+        api.pid = 0
+        obs._sample()
+        self.assertIsNone(obs.status()['error'])
+        self.assertFalse(obs.gate.can_observe())
+        self.assertIsNone(obs._last_sampled_hwnd)
+        self.assertEqual(obs._target_hwnd, 0)
+
+        # 3. foreground() is re-sampled after _check_owner_in_sample().
+        api.pid = 11
+        api.hwnd = 10
+        obs._sample()
+        self.assertEqual(obs._last_sampled_hwnd, 10)
+        api.hwnd_seq = [77, 10]
+        obs._sample()
+        self.assertEqual(obs._last_sampled_hwnd, 10)
+        self.assertTrue(obs.gate.can_observe())
+
+        # 4. Non-1400 OSError still raises (fail-closed).
+        err_5 = OSError(5, 'access_denied')
+        err_5.winerror = 5
+        api.hwnd = 88
+        api.pid_error = err_5
+        with self.assertRaises(OSError) as ctx:
+            obs._sample()
+        self.assertEqual(ctx.exception.winerror, 5)
+
+    def test_unhook_winerror_1404_exits_cleanly_while_other_winerror_retries(self):
+        class _UnhookErrAPI(FakeAPI):
+            def __init__(self, first_winerror):
+                super().__init__()
+                self.first_winerror = first_winerror
+                self.closed = False
+                self.unhook_attempts = 0
+
+            def unhook(self, hook):
+                self.unhook_attempts += 1
+                self.calls.append(('unhook', threading.get_ident()))
+                if not self.remove_allowed.is_set():
+                    err = OSError(self.first_winerror, 'unhook_err')
+                    err.winerror = self.first_winerror
+                    raise err
+
+            def close(self):
+                self.closed = True
+
+        # ERROR_INVALID_HOOK_HANDLE (1404): treated as already unhooked; _api.close() runs.
+        api_1404 = _UnhookErrAPI(1404)
+        obs_1404 = WindowsInputObserver(
+            CONTEXT, self.owner,
+            owner_check=lambda _c, _h: True,
+            stop=threading.Event(),
+            _api_factory=lambda: api_1404,
+            _clock_ns=self.clock,
+        )
+        obs_1404.start()
+        proof = obs_1404.stop(1.0)
+        self.assertTrue(proof.complete)
+        self.assertTrue(proof.hook_removed)
+        self.assertIsNone(proof.error)
+        self.assertIsNone(obs_1404._hook)
+        self.assertTrue(api_1404.closed)
+        self.assertEqual(api_1404.unhook_attempts, 1)
+
+        # Other WinError (e.g. 5): keeps hook/thread alive and retries until allowed.
+        api_5 = _UnhookErrAPI(5)
+        obs_5 = WindowsInputObserver(
+            CONTEXT, self.owner,
+            owner_check=lambda _c, _h: True,
+            stop=threading.Event(),
+            _api_factory=lambda: api_5,
+            _clock_ns=self.clock,
+        )
+        obs_5.start()
+        proof_pending = obs_5.stop(0.08)
+        self.assertFalse(proof_pending.complete)
+        self.assertFalse(proof_pending.hook_removed)
+        self.assertTrue(obs_5._thread.is_alive())
+        self.assertFalse(api_5.closed)
+        api_5.remove_allowed.set()
+        self.assertTrue(obs_5.stop(1.0).complete)
+        self.assertTrue(api_5.closed)
+        self.assertGreaterEqual(api_5.unhook_attempts, 2)
