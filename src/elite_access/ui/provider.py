@@ -61,6 +61,7 @@ class UIProvider(
         self._wake = threading.Event()
         self.publication_ready = threading.Event()
         self._thread: threading.Thread | None = None
+        self._reader = None
         self._context: ProductContext | None = None
         self._owned_handle = None
         self._host_stop: threading.Event | None = None
@@ -536,4 +537,17 @@ class UIProvider(
         with self._lock:
             if thread is not None and thread.is_alive():
                 return ProviderStopProof(pending_jobs=1, detail='worker_still_running')
-            return self._proof
+            reader = self._reader
+            proof = self._proof
+        if reader is not None and not proof.complete:
+            try:
+                proof = reader.close()
+            except Exception as error:
+                proof = ProviderStopProof(detail='ui_provider_close_' + type(error).__name__)
+            with self._lock:
+                if not self._proof.complete:
+                    self._proof = proof
+                    if proof.complete:
+                        self._reader = None
+                return self._proof
+        return proof

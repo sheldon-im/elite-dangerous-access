@@ -22,6 +22,7 @@ class _DefaultScaleformReader:
         if proj_str not in sys.path:
             sys.path.insert(0, proj_str)
         self._session = None
+        self._close_pending = False
         self._cache = None
         self._root_hub = None
         self._ship_hub = None
@@ -34,6 +35,7 @@ class _DefaultScaleformReader:
                 self._session.packet_id is not None
                 and not self._session.connection_failed
                 and not self._session.closed
+                and not self._close_pending
                 and getattr(self._session, 'supports_packet_discard', False)
             ):
                 try:
@@ -44,8 +46,12 @@ class _DefaultScaleformReader:
                 self._session.packet_id is not None
                 or self._session.connection_failed
                 or self._session.closed
+                or self._close_pending
             ):
-                self.close()
+                proof = self.close()
+                if not proof.complete:
+                    from ..native_client import NativeReadError
+                    raise NativeReadError(f'collector_close_incomplete:{proof.detail}')
         if self._session is None:
             from native.module_watch import ModuleWatchSession
             from native.scaleform.models import UISessionCache
@@ -547,7 +553,6 @@ class _DefaultScaleformReader:
 
     def close(self) -> ProviderStopProof:
         session = self._session
-        self._session = None
         self._cache = None
         if self._root_hub is not None:
             self._root_hub.invalidate()
@@ -559,6 +564,7 @@ class _DefaultScaleformReader:
             self._data_hub.invalidate()
             self._data_hub = None
         if session is None:
+            self._close_pending = False
             return ProviderStopProof(
                 no_attach_verified=True,
                 recovery_required=False,
@@ -566,10 +572,23 @@ class _DefaultScaleformReader:
             )
         try:
             session.__exit__(None, None, None)
-            return ProviderStopProof(
-                no_attach_verified=True,
-                recovery_required=False,
-                detail='read_only_collector_closed_no_game_exit_requested',
-            )
         except Exception as error:
+            self._close_pending = True
             return ProviderStopProof(detail='ui_provider_close_' + type(error).__name__)
+        if (
+            getattr(session, 'child', None) is not None
+            or (
+                getattr(session, 'reader_thread', None) is not None
+                and session.reader_thread.is_alive()
+            )
+            or getattr(session, 'closed', True) is not True
+        ):
+            self._close_pending = True
+            return ProviderStopProof(pending_jobs=1, detail='ui_provider_close_incomplete')
+        self._session = None
+        self._close_pending = False
+        return ProviderStopProof(
+            no_attach_verified=True,
+            recovery_required=False,
+            detail='read_only_collector_closed_no_game_exit_requested',
+        )

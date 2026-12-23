@@ -74,6 +74,8 @@ class PollingMixin:
         try:
             self._host()
             reader = self._reader_factory(self.project)
+            with self._lock:
+                self._reader = reader
             while not self._cancel.is_set() and (self._host_stop is None or not self._host_stop.is_set()):
                 try:
                     self._host()
@@ -512,12 +514,19 @@ class PollingMixin:
                     winmm_timer.timeEndPeriod(1)
                 except Exception:
                     pass
-            proof = (
-                reader.close()
-                if reader is not None
-                else ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='ui_provider_not_opened')
-            )
+            if reader is not None:
+                try:
+                    proof = reader.close()
+                except Exception as error:
+                    proof = ProviderStopProof(detail='ui_provider_close_' + type(error).__name__)
+            else:
+                proof = ProviderStopProof(
+                    no_attach_verified=True,
+                    recovery_required=False,
+                    detail='ui_provider_not_opened',
+                )
             with self._lock:
+                self._reader = None if proof.complete else reader
                 self._clear_live_locked(keep_history=False)
                 self._proof = proof
                 if self._cancel.is_set() or (self._host_stop is not None and self._host_stop.is_set()):

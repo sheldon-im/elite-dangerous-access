@@ -1045,6 +1045,72 @@ class WakeAndReaderHotpathTests(unittest.TestCase):
                 if snap is not None:
                     self.assertIsNotNone(res)
 
+    def test_reader_close_retains_session_on_failure_and_blocks_replacement_spawn(self) -> None:
+        from elite_access.native_client import NativeReadError
+        from elite_access.ui import collector_loader, reader as ui_reader
+
+        class _FlakyExitSession:
+            def __init__(self, *, exit_raises=False, leave_child=False, leave_open=False, live_thread=False) -> None:
+                self.packet_id = None
+                self.connection_failed = True
+                self.closed = False
+                self.supports_packet_discard = False
+                self.exit_raises = exit_raises
+                self.leave_child = leave_child
+                self.leave_open = leave_open
+                self.child = object() if leave_child else None
+                self.reader_thread = SimpleNamespace(is_alive=lambda: live_thread) if live_thread else None
+                self.exit_calls = 0
+
+            def __exit__(self, *_args):
+                self.exit_calls += 1
+                if self.exit_raises:
+                    raise OSError('collector_terminate_failed')
+                if not self.leave_open:
+                    self.closed = True
+                if not self.leave_child:
+                    self.child = None
+
+        # Case 1: __exit__ raises -> retain same session, block replacement spawn, retry closes same session.
+        r = ui_reader._DefaultScaleformReader(Path('C:/synthetic'))
+        sess = _FlakyExitSession(exit_raises=True)
+        r._session = sess
+        proof1 = r.close()
+        self.assertFalse(proof1.complete)
+        self.assertIs(r._session, sess)
+        self.assertEqual(sess.exit_calls, 1)
+
+        with patch.object(collector_loader, '_resolve_collector_binary') as spawn_mock:
+            with self.assertRaises(NativeReadError):
+                r._ensure_session(CONTEXT)
+        spawn_mock.assert_not_called()
+        self.assertIs(r._session, sess)
+        self.assertEqual(sess.exit_calls, 2)
+
+        sess.exit_raises = False
+        proof2 = r.close()
+        self.assertTrue(proof2.complete)
+        self.assertIsNone(r._session)
+        self.assertEqual(sess.exit_calls, 3)
+
+        # Case 2: __exit__ returns cleanly but leaves child / open / live thread -> still incomplete & retained.
+        for label, kw in (
+            ('child_present', dict(leave_child=True)),
+            ('still_open', dict(leave_open=True)),
+            ('reader_thread_alive', dict(live_thread=True)),
+        ):
+            with self.subTest(case=label):
+                r2 = ui_reader._DefaultScaleformReader(Path('C:/synthetic'))
+                s2 = _FlakyExitSession(**kw)
+                r2._session = s2
+                p = r2.close()
+                self.assertFalse(p.complete)
+                self.assertIs(r2._session, s2)
+                with patch.object(collector_loader, '_resolve_collector_binary') as spawn_mock:
+                    with self.assertRaises(NativeReadError):
+                        r2._ensure_session(CONTEXT)
+                spawn_mock.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

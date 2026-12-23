@@ -594,17 +594,40 @@ class PollLoopMixin:
                     self.pause(reason='resume_failed')
             common.atomic_json(self.session / 'receipts' / file.name, receipt, replace_existing=False)
 
-    def maintain_recovery(self):
+    RECOVERY_MAX_ATTEMPTS = 5
+    RECOVERY_PENDING_MAX_ATTEMPTS = 20
+
+    def maintain_recovery(self, *, max_attempts: int | None = None):
         # Disk/trace failures cannot release the original process capability
         # while a provider or hotkey worker still needs cleanup.
+        attempts = 0
+        non_pending_attempts = 0
         while (not self.cleanup_proof.complete or self.hotkeys is not None or self.speech is not None
                 or self.input_observer is not None) and (
                 self.owned_handle is not None or self.provider is not None or self.acquisition is not None
                 or self.hotkeys is not None or self.speech is not None or self.input_observer is not None):
+            attempts += 1
             try:
                 self.publish(PRODUCT_RECOVERY, required=False)
                 self.process_commands()
                 self.pause(reason='recovery_retry', speech_timeout=.05)
             except Exception as error:
                 self.state['recovery_control_error'] = type(error).__name__
+            if (self.cleanup_proof.complete and self.hotkeys is None
+                    and self.speech is None and self.input_observer is None):
+                break
+            if self.state.get('cleanup_pending') is not True:
+                non_pending_attempts += 1
+            if max_attempts is not None:
+                exhausted = attempts >= max_attempts
+            else:
+                exhausted = (
+                    attempts >= self.RECOVERY_PENDING_MAX_ATTEMPTS
+                    or non_pending_attempts >= self.RECOVERY_MAX_ATTEMPTS
+                )
+            if exhausted:
+                self.state['recovery_exhausted'] = True
+                self.state['recovery_attempts'] = attempts
+                self.publish(PRODUCT_RECOVERY, required=False)
+                break
             time.sleep(.1)

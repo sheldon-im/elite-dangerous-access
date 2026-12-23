@@ -358,9 +358,10 @@ class ProductWorker(
                             last_command_phase = self.state['phase']
                             ran_commands = True
                         if (self._exit_on_stop and self.stop.is_set()
-                                and self.state['phase'] == PRODUCT_STOPPED
+                                and self.state['phase'] in {PRODUCT_STOPPED, 'failed'}
                                 and self.cleanup_proof.complete):
-                            self.publish('closed', required=False)
+                            if self.state['phase'] == PRODUCT_STOPPED:
+                                self.publish('closed', required=False)
                             break
                         if self.state['phase'] == PRODUCT_RECOVERY:
                             self.pause(reason='recovery_retry', speech_timeout=.05)
@@ -376,6 +377,10 @@ class ProductWorker(
                             self.pause(reason='runtime_failed')
                             if self.state['phase'] != PRODUCT_RECOVERY:
                                 self.publish('failed', required=False)
+                        if (self._exit_on_stop and self.stop.is_set()
+                                and self.state['phase'] == 'failed'
+                                and self.cleanup_proof.complete):
+                            break
                     now_pub = time.monotonic()
                     material = self._material_state_key()
                     heartbeat_due = (
@@ -419,13 +424,23 @@ class ProductWorker(
                 if self.owned_handle is None and self.state['phase'] == PRODUCT_STOPPED:
                     self.publish('closed', required=False)
                 if self.owned_handle is not None:
-                    final_game = self.retained_game()
-                    if final_game['status'] == 'exited':
-                        self.publish('closed' if final_game['exit_code'] == 0 else 'failed', required=False)
-                    self.owned_handle.close()
-                    self.state['owned_game_handle_retained'] = False
+                    try:
+                        final_game = self.retained_game()
+                        if final_game['status'] == 'exited':
+                            self.publish('closed' if final_game['exit_code'] == 0 else 'failed', required=False)
+                    except Exception as error:
+                        self.state['final_game_check_error'] = type(error).__name__
+                    try:
+                        self.owned_handle.close()
+                    except Exception as error:
+                        self.state['handle_close_error'] = type(error).__name__
+                    else:
+                        self.state['owned_game_handle_retained'] = False
                 if self.store is not None:
-                    self.store.close()
+                    try:
+                        self.store.close()
+                    except Exception as error:
+                        self.state['store_close_error'] = type(error).__name__
                 self.publish(required=False)
 
 

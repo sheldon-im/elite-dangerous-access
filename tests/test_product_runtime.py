@@ -3479,6 +3479,92 @@ class ProductWorkerTests(unittest.TestCase):
                     self.worker.proximity_beacon = orig_prox
                     self.assertTrue(self.worker.pause())
 
+    def test_exit_on_stop_preserves_failed_phase_and_error_on_clean_startup_failure(self):
+        self.worker._exit_on_stop = True
+        self.worker.owned_handle = self.handle
+        self.worker.state['game'] = self.identity
+        self.worker.state['game_owned'] = True
+        self.worker.state['owned_game_handle_retained'] = True
+        self.handle.probe.return_value = {
+            'status': 'running', 'running': True, 'handle_verified': True, 'identity': self.identity,
+        }
+        with patch.object(self.worker, 'bootstrap'), \
+             patch.object(self.worker, 'start_cycle', side_effect=RuntimeError('startup_boom')), \
+             patch.object(self.worker, 'poll') as poll_mock:
+            self.worker.run()
+        poll_mock.assert_not_called()
+        self.assertEqual(self.worker.state['phase'], 'failed')
+        self.assertEqual(self.worker.state['last_error'], 'startup_boom')
+        self.assertTrue(self.worker.cleanup_proof.complete)
+        self.handle.close.assert_called_once()
+        self.assertFalse(self.worker.state['owned_game_handle_retained'])
+
+    def test_finally_cleanup_isolates_retained_game_handle_and_store_errors(self):
+        for case in ('retained_raises', 'handle_close_raises', 'store_close_raises'):
+            with self.subTest(case=case):
+                self.worker._exit_on_stop = True
+                handle = Mock()
+                handle.probe.return_value = {
+                    'status': 'running', 'running': True, 'handle_verified': True, 'identity': self.identity,
+                }
+                handle.matches.return_value = True
+                store = Mock()
+                self.worker.owned_handle = handle
+                self.worker.store = store
+                self.worker.state['game'] = self.identity
+                self.worker.state['game_owned'] = True
+                self.worker.state['owned_game_handle_retained'] = True
+                self.worker.state.pop('final_game_check_error', None)
+                self.worker.state.pop('handle_close_error', None)
+                self.worker.state.pop('store_close_error', None)
+                self.worker.stop.clear()
+                self.worker.watcher_done.clear()
+                if case == 'handle_close_raises':
+                    handle.close.side_effect = OSError('handle_close_boom')
+                if case == 'store_close_raises':
+                    store.close.side_effect = OSError('store_close_boom')
+                retained_patch = (
+                    patch.object(self.worker, 'retained_game', side_effect=RuntimeError('probe_boom'))
+                    if case == 'retained_raises'
+                    else patch.object(self.worker, 'retained_game', return_value={'status': 'running', 'running': True})
+                )
+                with patch.object(self.worker, 'bootstrap', side_effect=RuntimeError('boot_boom')), \
+                     retained_patch:
+                    self.worker.run()
+                handle.close.assert_called_once()
+                store.close.assert_called_once()
+                if case == 'retained_raises':
+                    self.assertEqual(self.worker.state['final_game_check_error'], 'RuntimeError')
+                    self.assertFalse(self.worker.state['owned_game_handle_retained'])
+                elif case == 'handle_close_raises':
+                    self.assertEqual(self.worker.state['handle_close_error'], 'OSError')
+                    self.assertTrue(self.worker.state['owned_game_handle_retained'])
+                else:
+                    self.assertEqual(self.worker.state['store_close_error'], 'OSError')
+                    self.assertFalse(self.worker.state['owned_game_handle_retained'])
+
+    def test_maintain_recovery_bounds_permanently_failed_provider_cleanup(self):
+        self.worker.cleanup_proof = ProviderStopProof(detail='ui_provider_close_OSError')
+        self.worker.provider = Mock()
+        self.worker.provider.stop.return_value = ProviderStopProof(detail='ui_provider_close_OSError')
+        self.worker.state['cleanup_pending'] = False
+        with patch.object(time, 'sleep'):
+            self.worker.maintain_recovery()
+        self.assertTrue(self.worker.state.get('recovery_exhausted'))
+        self.assertEqual(self.worker.state.get('recovery_attempts'), self.worker.RECOVERY_MAX_ATTEMPTS)
+        self.assertEqual(self.worker.state['phase'], product.PRODUCT_RECOVERY)
+        self.assertEqual(self.worker.provider.stop.call_count, self.worker.RECOVERY_MAX_ATTEMPTS)
+
+    def test_maintain_recovery_bounds_pending_cleanup_at_pending_ceiling(self):
+        self.worker.cleanup_proof = ProviderStopProof(pending_jobs=1, detail='worker_still_running')
+        self.worker.provider = Mock()
+        self.worker.state['cleanup_pending'] = True
+        with patch.object(self.worker, 'pause', side_effect=lambda **kw: self.worker.state.update(cleanup_pending=True) or False), \
+             patch.object(time, 'sleep'):
+            self.worker.maintain_recovery()
+        self.assertTrue(self.worker.state.get('recovery_exhausted'))
+        self.assertEqual(self.worker.state.get('recovery_attempts'), self.worker.RECOVERY_PENDING_MAX_ATTEMPTS)
+
 
 class RunnerFeedbackBilingualTests(unittest.TestCase):
     def test_failure_reason_classifies_korean_english_and_structured_code(self):

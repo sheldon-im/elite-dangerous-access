@@ -3255,6 +3255,66 @@ class CollectorResolutionTests(unittest.TestCase):
                     stop2.set()
                     self.assertTrue(p2.stop().complete)
 
+    def test_provider_stop_retains_and_retries_incomplete_reader_close(self):
+        close_calls = []
+
+        class _RetryCloseReader(_FakeReader):
+            def close(self):
+                close_calls.append(1)
+                if len(close_calls) == 1:
+                    return ProviderStopProof(detail='ui_provider_close_OSError')
+                return CLOSED
+
+        reader = _RetryCloseReader([])
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: reader,
+        )
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=object(), stop=stop)
+        deadline = time.monotonic() + 2.0
+        while provider._reader is not reader and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertIs(provider._reader, reader)
+        stop.set()
+        # First stop joins polling thread (whose finally failed close #1) and retries close #2.
+        proof = provider.stop()
+        self.assertTrue(proof.complete)
+        self.assertIsNone(provider._reader)
+        self.assertEqual(len(close_calls), 2)
+
+        # Verify a second scenario where first stop() sees incomplete close and retains _reader.
+        seq_calls = []
+
+        class _AlwaysFailThenSucceedReader(_FakeReader):
+            def close(self):
+                seq_calls.append(1)
+                if len(seq_calls) <= 2:
+                    raise OSError('temporary_lock')
+                return CLOSED
+
+        reader2 = _AlwaysFailThenSucceedReader([])
+        provider2 = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: reader2,
+        )
+        stop2 = threading.Event()
+        provider2.start(CONTEXT, owned_handle=object(), stop=stop2)
+        deadline2 = time.monotonic() + 2.0
+        while provider2._reader is not reader2 and time.monotonic() < deadline2:
+            time.sleep(0.005)
+        self.assertIs(provider2._reader, reader2)
+        stop2.set()
+        p_fail = provider2.stop()
+        self.assertFalse(p_fail.complete)
+        self.assertIs(provider2._reader, reader2)
+        p_ok = provider2.stop()
+        self.assertTrue(p_ok.complete)
+        self.assertIsNone(provider2._reader)
+        self.assertEqual(len(seq_calls), 3)
+
 
 if __name__ == '__main__':
     unittest.main()
