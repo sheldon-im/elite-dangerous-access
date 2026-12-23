@@ -81,6 +81,8 @@ class PrismBackend:
             self.last_error = None
             return backend
         except Exception as error:
+            self._backend = None
+            self._context = None
             self._reconnect_after_mono = self._now() + self._RECONNECT_COOLDOWN_S
             self.last_error = f'{type(error).__name__}: {error}'
             raise SpeechBackendUnavailable(self.last_error) from error
@@ -383,6 +385,10 @@ class SpeechService:
                     target_msg = self._active_msg
                     self._active_cancelled_seq = target_seq
                     self._active_cancel_reason = 'focus_expired'
+                    self._last_spoken_was_focus = False
+                    self._last_spoken_focus_msg = None
+                    self._last_spoken_scope = None
+                    self._last_spoken_priority = 0
             status = self._status_locked()
         if target_seq is not None:
             should_stop = False
@@ -526,14 +532,14 @@ class SpeechService:
                                 elif not skip_braille:
                                     self.backend.braille(msg.text)
                             result = {
-                                'outcome': 'completed' if status_code == 0 else 'failed',
+                                'outcome': 'cancelled' if cancelled_in_flight else ('completed' if status_code == 0 else 'failed'),
                                 'status_code': status_code,
                                 'backend': getattr(self.backend, 'name', 'unknown'),
                                 'interrupt': interrupt,
                                 'user_heard': None,
                             }
-                            ok = status_code == 0
-                            cleanup_verified = ok
+                            ok = (status_code == 0) and not cancelled_in_flight
+                            cleanup_verified = (status_code == 0) or cancelled_in_flight
                         except Exception as error:
                             result = {
                                 'outcome': 'failed',
@@ -557,17 +563,17 @@ class SpeechService:
                     self._active_seq = None
                     self._record('speech_finished', key=msg.key, token=token,
                                  result=result, cleanup_verified=cleanup_verified, user_heard=None)
-                    if not ok and not cancelled_before_send:
+                    if not ok and not cancelled_before_send and not cancelled_in_flight:
                         self._last_error = result.get('error_type') or 'speech_failed'
                     self._cond.notify_all()
-                if cancelled_in_flight and self.on_focus_interrupted is not None:
-                    try:
-                        self.on_focus_interrupted(msg)
-                    except Exception:
-                        pass
                 if self.on_message_finished is not None:
                     try:
                         self.on_message_finished(msg, result, cleanup_verified)
+                    except Exception:
+                        pass
+                if cancelled_in_flight and self.on_focus_interrupted is not None:
+                    try:
+                        self.on_focus_interrupted(msg)
                     except Exception:
                         pass
         except Exception as error:
