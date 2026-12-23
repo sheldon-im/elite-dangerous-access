@@ -18,15 +18,17 @@ from .official_data_support import (
     CompanionSnapshot,
     OfficialClockSync,
     _Diagnostics,
+    _SHARING_RETRY_DELAYS,
     _STAT_FASTPATH_MIN_AGE_NS,
     _canonical,
+    _is_retryable_sharing_error,
     _timestamp,
+    prune_missing_tails,
+    scan_journal_entries,
 )
 
 
-# Elite Dangerous truncates Status.json in place before writing the new JSON;
-# under Windows Defender / NTFS I/O pressure the empty window can exceed 8ms.
-_EMPTY_STATUS_RETRY_DELAYS: tuple[float, ...] = (0.008, 0.015, 0.025, 0.035)
+_EMPTY_STATUS_RETRY_DELAYS: tuple[float, ...] = _SHARING_RETRY_DELAYS
 _JOURNAL_CLOCK_SKIP_EVENTS = frozenset({'Fileheader', 'Shutdown'})
 _JOURNAL_STATUS_FLOOR_EVENTS = frozenset({
     'LoadGame', 'Died', 'Resurrect', 'Embark', 'Disembark', 'Location', 'FSDJump',
@@ -251,8 +253,7 @@ class JournalTailer(_OfficialReader):
 
     def _paths(self) -> list[Path] | None:
         try:
-            # Path.glob can silently suppress directory permission errors.
-            return sorted(path for path in self.directory.iterdir() if path.match("Journal.*.log"))
+            return scan_journal_entries(self.directory)
         except FileNotFoundError:
             return []
         except OSError as exc:
@@ -305,6 +306,8 @@ class JournalTailer(_OfficialReader):
         for path, tail in self._tails.items():
             if path not in active:
                 self._mark_missing(path, tail, active, report=paths is not None)
+        if paths is not None:
+            prune_missing_tails(self._tails, active)
         seen = {}
         fields = lambda value: (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)
         for path in paths or ():
@@ -846,6 +849,11 @@ class StatusReader(_OfficialReader):
                     self._report('status_missing', self.path)
                 self._gap('read_gap')
                 return None
+            except OSError as exc:
+                if _is_retryable_sharing_error(exc) and attempt < len(_EMPTY_STATUS_RETRY_DELAYS):
+                    time.sleep(_EMPTY_STATUS_RETRY_DELAYS[attempt])
+                    continue
+                raise
         return None
 
     def _read(self) -> dict[str, Any] | None:

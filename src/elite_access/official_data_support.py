@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import fnmatch
 import hashlib
 import json
 import math
@@ -17,6 +18,45 @@ from typing import Any, Callable
 # once the file's mtime is at least 1s older than the wall clock at read start
 # ("racy stat" guard) so same-tick same-size overwrites are never missed.
 _STAT_FASTPATH_MIN_AGE_NS = 1_000_000_000
+_MAX_DIAGNOSTICS = 256
+_MAX_MISSING_TAILS = 32
+_RETRYABLE_WINERRORS = frozenset({5, 32, 33})
+# Bounded total backoff (45ms) for transient NTFS/Defender sharing violations
+# and Elite Dangerous's in-place Status.json truncation window.
+_SHARING_RETRY_DELAYS: tuple[float, ...] = (0.005, 0.010, 0.012, 0.018)
+
+
+def _is_retryable_sharing_error(exc: BaseException) -> bool:
+    """Return True for transient Windows sharing/access errors safe to retry briefly."""
+    if isinstance(exc, PermissionError):
+        return True
+    return isinstance(exc, OSError) and getattr(exc, 'winerror', None) in _RETRYABLE_WINERRORS
+
+
+def scan_journal_entries(directory: Path) -> list[Path]:
+    """Enumerate ``Journal.*.log`` files via ``os.scandir`` without suppressing errors."""
+    entries: list[Path] = []
+    with os.scandir(directory) as it:
+        for entry in it:
+            if fnmatch.fnmatch(entry.name, "Journal.*.log"):
+                entries.append(Path(entry.path))
+    entries.sort()
+    return entries
+
+
+def prune_missing_tails(tails: dict[Path, Any], active: set[Path], *, max_missing: int = _MAX_MISSING_TAILS) -> int:
+    """Evict oldest unaliased ``tail.missing`` entries beyond ``max_missing``."""
+    live_tails = {id(tail) for path, tail in tails.items() if path in active}
+    unaliased_missing = [
+        path for path, tail in tails.items()
+        if path not in active and tail.missing and id(tail) not in live_tails
+    ]
+    overflow = len(unaliased_missing) - max_missing
+    if overflow <= 0:
+        return 0
+    for path in unaliased_missing[:overflow]:
+        tails.pop(path, None)
+    return overflow
 
 
 class OfficialClockSync:
@@ -145,6 +185,9 @@ class _Diagnostics:
         after_revision = self._revision
         key = code, str(path), after_revision
         if key not in self._reported:
+            if len(self._diagnostics) >= _MAX_DIAGNOSTICS:
+                dropped = self._diagnostics.pop(0)
+                self._reported.discard((dropped["code"], dropped["path"], dropped["after_revision"]))
             self._reported.add(key)
             self._diagnostics.append({"code": code, "path": str(path), "detail": detail,
                                       "after_revision": after_revision})
@@ -200,72 +243,77 @@ class CompanionJsonReader(_Diagnostics):
         self._last_stat_safe = False
 
     def poll_snapshot(self) -> CompanionSnapshot | None:
-        try:
-            if self._last_stat is not None and self._last_stat_safe:
-                named = self.path.stat()
-                if named.st_ino and (named.st_dev, named.st_ino, named.st_size, named.st_mtime_ns) == self._last_stat:
+        for attempt in range(len(_SHARING_RETRY_DELAYS) + 1):
+            try:
+                if self._last_stat is not None and self._last_stat_safe:
+                    named = self.path.stat()
+                    if named.st_ino and (named.st_dev, named.st_ino, named.st_size, named.st_mtime_ns) == self._last_stat:
+                        return None
+                started_wall_ns = time.time_ns()
+                with self.path.open('rb') as stream:
+                    before = os.fstat(stream.fileno())
+                    raw = stream.read(self.max_bytes + 1)
+                    after = os.fstat(stream.fileno())
+                    named = self.path.stat()
+                if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+                        != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
+                    self._last_stat = None
+                    self._last_stat_safe = False
+                    self._report('companion_changed_during_read', self.path)
                     return None
-            started_wall_ns = time.time_ns()
-            with self.path.open('rb') as stream:
-                before = os.fstat(stream.fileno())
-                raw = stream.read(self.max_bytes + 1)
-                after = os.fstat(stream.fileno())
-                named = self.path.stat()
-            if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
-                    != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
-                self._last_stat = None
-                self._last_stat_safe = False
-                self._report('companion_changed_during_read', self.path)
-                return None
-            if ((after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
-                    != (named.st_dev, named.st_ino, named.st_size, named.st_mtime_ns)):
-                self._last_stat = None
-                self._last_stat_safe = False
-                self._report('companion_replaced_during_read', self.path)
-                return None
-            if len(raw) > self.max_bytes:
-                raise ValueError('companion snapshot exceeds byte limit')
-            value = json.loads(raw.decode('utf-8-sig'))
-            if not isinstance(value, dict) or value.get('event') != self.expected_event:
-                raise ValueError(f'expected companion event {self.expected_event}')
-            _timestamp(value.get('timestamp'))
-            encoded = _canonical(value)
-            digest = hashlib.sha256(encoded.encode('utf-8')).hexdigest()
-            stat_sig = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
-            stat_safe = (
-                bool(after.st_ino)
-                and started_wall_ns >= after.st_mtime_ns
-                and (started_wall_ns - after.st_mtime_ns) >= _STAT_FASTPATH_MIN_AGE_NS
-            )
-            if digest == self._last_digest:
+                if ((after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+                        != (named.st_dev, named.st_ino, named.st_size, named.st_mtime_ns)):
+                    self._last_stat = None
+                    self._last_stat_safe = False
+                    self._report('companion_replaced_during_read', self.path)
+                    return None
+                if len(raw) > self.max_bytes:
+                    raise ValueError('companion snapshot exceeds byte limit')
+                value = json.loads(raw.decode('utf-8-sig'))
+                if not isinstance(value, dict) or value.get('event') != self.expected_event:
+                    raise ValueError(f'expected companion event {self.expected_event}')
+                _timestamp(value.get('timestamp'))
+                encoded = _canonical(value)
+                digest = hashlib.sha256(encoded.encode('utf-8')).hexdigest()
+                stat_sig = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+                stat_safe = (
+                    bool(after.st_ino)
+                    and started_wall_ns >= after.st_mtime_ns
+                    and (started_wall_ns - after.st_mtime_ns) >= _STAT_FASTPATH_MIN_AGE_NS
+                )
+                if digest == self._last_digest:
+                    self._last_stat = stat_sig
+                    self._last_stat_safe = stat_safe
+                    return None
+                received = self.clock().astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
+                snapshot = CompanionSnapshot(
+                    kind=self.expected_event,
+                    path=str(self.path.absolute()),
+                    timestamp=value['timestamp'],
+                    read_completed_at=received,
+                    digest=digest,
+                    payload=json.loads(encoded),
+                )
+                self._revision += 1
+                self._last_digest = digest
+                self._latest = snapshot
                 self._last_stat = stat_sig
                 self._last_stat_safe = stat_safe
+                return snapshot
+            except FileNotFoundError:
+                self._last_stat = None
+                self._last_stat_safe = False
+                if self._latest is not None:
+                    self._latest = None
+                    self._last_digest = None
+                    self._report('companion_missing', self.path)
                 return None
-            received = self.clock().astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
-            snapshot = CompanionSnapshot(
-                kind=self.expected_event,
-                path=str(self.path.absolute()),
-                timestamp=value['timestamp'],
-                read_completed_at=received,
-                digest=digest,
-                payload=json.loads(encoded),
-            )
-            self._revision += 1
-            self._last_digest = digest
-            self._latest = snapshot
-            self._last_stat = stat_sig
-            self._last_stat_safe = stat_safe
-            return snapshot
-        except FileNotFoundError:
-            self._last_stat = None
-            self._last_stat_safe = False
-            if self._latest is not None:
-                self._latest = None
-                self._last_digest = None
-                self._report('companion_missing', self.path)
-            return None
-        except (OSError, ValueError, UnicodeError, TypeError, OverflowError) as exc:
-            self._last_stat = None
-            self._last_stat_safe = False
-            self._report('invalid_companion_snapshot', self.path, str(exc))
-            return None
+            except (OSError, ValueError, UnicodeError, TypeError, OverflowError) as exc:
+                if _is_retryable_sharing_error(exc) and attempt < len(_SHARING_RETRY_DELAYS):
+                    time.sleep(_SHARING_RETRY_DELAYS[attempt])
+                    continue
+                self._last_stat = None
+                self._last_stat_safe = False
+                self._report('invalid_companion_snapshot', self.path, str(exc))
+                return None
+        return None

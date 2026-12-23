@@ -57,12 +57,12 @@ class WorkerContinuity(unittest.TestCase):
             directory=Path(directory)
             path=directory/'Journal.preexisting.log'
             path.write_bytes(self.line('Location', StarSystem='Sol'))
-            real_iterdir=Path.iterdir
+            real_scandir=os.scandir
             def deny_once(target):
-                if target==directory:
+                if Path(target)==directory:
                     raise PermissionError('synthetic directory startup gap')
-                return real_iterdir(target)
-            with patch.object(Path,'iterdir',deny_once):
+                return real_scandir(target)
+            with patch('elite_access.official_data_support.os.scandir',deny_once):
                 reader=official_data.JournalTailer(directory,skip_existing=True,clock=lambda:self.now)
             self.assertEqual([row['code'] for row in reader.drain_diagnostics()],['directory_read_failed'])
             self.assertEqual(reader.poll_samples(),[])

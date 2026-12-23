@@ -71,6 +71,39 @@ class CompanionReaderTests(unittest.TestCase):
             self.assertEqual(snap.kind, 'ModuleInfo')
             self.assertEqual(len(snap.payload['Modules']), 1)
 
+    def test_retries_transient_sharing_error_without_diagnostic(self):
+        from unittest.mock import patch
+        from elite_access import official_data_support as ods
+
+        now = datetime(2026, 11, 28, 2, 30, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / 'Cargo.json'
+            payload = {
+                'timestamp': '2026-11-28T02:30:00Z',
+                'event': 'Cargo',
+                'Count': 2,
+                'Inventory': [],
+            }
+            path.write_text(json.dumps(payload), encoding='utf-8')
+            reader = CompanionJsonReader(path, expected_event='Cargo', clock=lambda: now)
+            real_open = Path.open
+            attempts = [0]
+
+            def flaky_open(target, *args, **kwargs):
+                if target == path and attempts[0] < 2:
+                    attempts[0] += 1
+                    err = OSError('sharing violation')
+                    err.winerror = 32
+                    raise err
+                return real_open(target, *args, **kwargs)
+
+            with patch.object(Path, 'open', flaky_open), patch.object(ods.time, 'sleep'):
+                snap = reader.poll_snapshot()
+            self.assertIsNotNone(snap)
+            self.assertEqual(snap.payload['Count'], 2)
+            self.assertEqual(attempts[0], 2)
+            self.assertEqual(reader.drain_diagnostics(), [])
+
 
 class ExpandedStateCatalogTests(unittest.TestCase):
     def setUp(self):

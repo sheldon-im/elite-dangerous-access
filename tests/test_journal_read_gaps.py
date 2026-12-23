@@ -114,15 +114,14 @@ class JournalHostContinuity(unittest.TestCase):
 
     def test_directory_read_gap(self):
         first, message = self.seed()
-        original = Path.iterdir if MODE == 'candidate' else Path.glob
+        original = os.scandir
 
         def listing(path, *args):
-            if path == self.journal_path.parent:
+            if Path(path) == self.journal_path.parent:
                 raise PermissionError('synthetic journal directory gap')
             return original(path, *args)
 
-        method = 'iterdir' if MODE == 'candidate' else 'glob'
-        with patch.object(Path, method, listing):
+        with patch('elite_access.official_data_support.os.scandir', listing):
             self.worker.poll()
         self.check_gap(first, message, 'directory_read_failed')
 
@@ -196,15 +195,14 @@ class JournalPartialContinuity(unittest.TestCase):
             path = Path(directory) / 'Journal.startup.log'
             existing = line('Location')
             path.write_bytes(existing)
-            method = 'iterdir' if MODE == 'candidate' else 'glob'
-            original = getattr(Path, method)
+            original = os.scandir
 
             def unavailable(target, *args):
-                if target == path.parent:
+                if Path(target) == path.parent:
                     raise PermissionError('synthetic directory access before baseline')
                 return original(target, *args)
 
-            with patch.object(Path, method, unavailable):
+            with patch('elite_access.official_data_support.os.scandir', unavailable):
                 reader = JournalTailer(path.parent, clock=lambda: now)
                 self.assertEqual(reader.poll_samples(), [])
             self.assertIn('directory_read_failed', {row['code'] for row in reader.drain_diagnostics()})

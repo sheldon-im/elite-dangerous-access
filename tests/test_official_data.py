@@ -630,6 +630,98 @@ class OfficialDataTests(unittest.TestCase):
         self.assertEqual(after_floor[0].payload['timestamp'], (base_t + timedelta(seconds=1)).strftime('%Y-%m-%dT%H:%M:%SZ'))
         self.assertEqual(reader.poll_samples(), [])
 
+    def test_scan_journal_entries_and_retryable_sharing_error(self):
+        from unittest.mock import patch
+        from elite_access.official_data_support import _is_retryable_sharing_error, scan_journal_entries
+
+        (self.directory / "Journal.02.log").write_bytes(b"")
+        (self.directory / "Journal.01.log").write_bytes(b"")
+        (self.directory / "Status.json").write_bytes(b"")
+        found = scan_journal_entries(self.directory)
+        self.assertEqual([p.name for p in found], ["Journal.01.log", "Journal.02.log"])
+
+        with patch("elite_access.official_data_support.os.scandir", side_effect=PermissionError("denied")):
+            with self.assertRaises(PermissionError):
+                scan_journal_entries(self.directory)
+
+        self.assertTrue(_is_retryable_sharing_error(PermissionError("locked")))
+        for code in (5, 32, 33):
+            err = OSError("win sharing")
+            err.winerror = code
+            self.assertTrue(_is_retryable_sharing_error(err))
+        other = OSError("other")
+        other.winerror = 2
+        self.assertFalse(_is_retryable_sharing_error(other))
+        self.assertFalse(_is_retryable_sharing_error(ValueError("nope")))
+
+    def test_status_retries_sharing_error_and_caps_total_delay(self):
+        from unittest.mock import patch
+        from elite_access import official_data as od
+
+        self.assertLessEqual(sum(od._EMPTY_STATUS_RETRY_DELAYS), 0.045)
+        status_path = self.directory / "Status.json"
+        valid = self.write_status(Flags=1 << 24)
+        reader = self.status(skip_existing=False)
+        real_open = Path.open
+        attempts = [0]
+
+        def flaky_open(path, *args, **kwargs):
+            if path == status_path and attempts[0] < 2:
+                attempts[0] += 1
+                err = OSError("sharing violation")
+                err.winerror = 32
+                raise err
+            return real_open(path, *args, **kwargs)
+
+        with patch.object(Path, "open", flaky_open), patch.object(od.time, "sleep"):
+            polled = reader.poll()
+        self.assertEqual(polled, [valid])
+        self.assertEqual(attempts[0], 2)
+        self.assertEqual(reader.drain_diagnostics(), [])
+
+    def test_diagnostics_buffer_is_capped_at_256(self):
+        from elite_access.official_data_support import _Diagnostics, _MAX_DIAGNOSTICS
+
+        diag = _Diagnostics()
+        diag._revision = 0
+        for i in range(_MAX_DIAGNOSTICS + 50):
+            diag._report("code", Path(f"/tmp/file_{i}"), f"detail-{i}")
+        drained = diag.drain_diagnostics()
+        self.assertEqual(len(drained), _MAX_DIAGNOSTICS)
+        self.assertEqual(drained[0]["detail"], "detail-50")
+        self.assertEqual(drained[-1]["detail"], f"detail-{_MAX_DIAGNOSTICS + 49}")
+        self.assertEqual(len(diag._reported), 0)
+
+    def test_journal_tailer_evicts_unaliased_missing_entries_but_keeps_on_dir_error(self):
+        from unittest.mock import patch
+        from elite_access.official_data_support import _MAX_MISSING_TAILS
+
+        old = self.directory / "Journal.000.log"
+        old.write_bytes(self.line("Docked"))
+        tailer = self.tailer()
+        self.assertIn(old, tailer._tails)
+
+        # Transient directory read failure must NOT evict tracked tails.
+        with patch("elite_access.official_data_support.os.scandir", side_effect=PermissionError("dir busy")):
+            self.assertEqual(tailer.poll(), [])
+        self.assertIn(old, tailer._tails)
+
+        # Single temporarily absent file stays tracked so no-replay contract is preserved.
+        old.unlink()
+        self.assertEqual(tailer.poll(), [])
+        self.assertIn(old, tailer._tails)
+
+        # Deleting more than _MAX_MISSING_TAILS files evicts the oldest unaliased missing entries.
+        for i in range(1, _MAX_MISSING_TAILS + 6):
+            p = self.directory / f"Journal.{i:03d}.log"
+            p.write_bytes(self.line("Docked"))
+            tailer.poll()
+            p.unlink()
+            tailer.poll()
+        missing_count = sum(1 for t in tailer._tails.values() if t.missing)
+        self.assertEqual(missing_count, _MAX_MISSING_TAILS)
+        self.assertNotIn(old, tailer._tails)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -531,6 +531,9 @@ class DashboardHelpersMixin:
             if self.stop.is_set():
                 break
             snap = reader.poll_snapshot()
+            drain = getattr(reader, 'drain_diagnostics', None)
+            if callable(drain):
+                drain()
             if snap is not None:
                 self.engine.update_companion_snapshot(kind, snap.payload)
             elif reader.latest() is None:
