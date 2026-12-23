@@ -66,11 +66,50 @@ __all__ = [
 _MAX_ADJACENT_JSON_BYTES = 4 * 1024 * 1024
 _MAX_QUEUE_SIZE = 64
 _MAX_DEDUP_CACHE = 128
+_MAX_SEED_WALKBACK_FILES = 3
 _UPLOAD_TIMEOUT_S = 10.0
 _BACKOFF_BASE_S = 30.0
 _BACKOFF_MAX_S = 300.0
+_AUTHORITATIVE_SYSTEM_EVENTS: frozenset[str] = frozenset({
+    'Location',
+    'FSDJump',
+    'CarrierJump',
+})
+_ALLOWED_GAME_MODES: frozenset[str] = frozenset({
+    'Open',
+    'Solo',
+    'Group',
+})
 
 UploadTransport = Callable[[str, bytes, dict[str, str], float], int]
+
+
+def _read_journal_events(path: Path) -> tuple[list[dict[str, Any]], int, bool]:
+    events: list[dict[str, Any]] = []
+    part = 1
+    seen_fileheader = False
+    has_load_game = False
+    with path.open('r', encoding='utf-8-sig', errors='replace') as fh:
+        for line in fh:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                obj = json.loads(stripped)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            events.append(obj)
+            ev_name = obj.get('event')
+            if ev_name == 'Fileheader' and not seen_fileheader:
+                seen_fileheader = True
+                raw_part = obj.get('part')
+                if isinstance(raw_part, int) and not isinstance(raw_part, bool) and raw_part >= 1:
+                    part = raw_part
+            elif ev_name == 'LoadGame':
+                has_load_game = True
+    return events, part, has_load_game
 
 
 def _read_bounded_json(path: Path) -> dict[str, Any] | None:
@@ -122,6 +161,7 @@ class EddnContributor:
         self._horizons: bool | None = None
         self._odyssey: bool | None = None
         self._game_mode: str | None = None
+        self._session_ended = False
         self._star_system: str | None = None
         self._star_pos: list[float] | None = None
         self._system_address: int | None = None
@@ -163,107 +203,166 @@ class EddnContributor:
 
     def set_enabled(self, enabled: bool) -> bool:
         new_val = bool(enabled)
-        should_seed_dir: Path | None = None
-        thread_to_join: threading.Thread | None = None
         with self._lock:
             if self._closed:
                 self._enabled = False
                 return False
             self._enabled = new_val
             if new_val:
-                if self._journal_dir is not None and self._gameversion is None:
-                    should_seed_dir = self._journal_dir
-                self._ensure_thread_locked()
+                seed_dir = (
+                    self._journal_dir
+                    if self._journal_dir is not None and self._gameversion is None
+                    else None
+                )
+                self._ensure_thread_locked(seed_dir=seed_dir)
             else:
-                self._drain_queue_locked()
-                self._stop.set()
-                try:
-                    self._queue.put_nowait(None)
-                except queue.Full:
-                    pass
-                thread_to_join = self._thread
-                self._thread = None
-        if thread_to_join is not None and thread_to_join.is_alive() and threading.current_thread() is not thread_to_join:
-            thread_to_join.join(timeout=1.5)
-        if should_seed_dir is not None:
-            self.seed_from_journal_dir(should_seed_dir)
+                self._stop_current_thread_locked(rotate=True)
         return new_val
 
     def seed_from_journal_dir(self, journal_dir: Path) -> None:
-        """One-shot read of the latest Journal file to recover version/system context on mid-session attach."""
+        """One-shot read of the latest Journal file(s) to recover session/system context on attach."""
+        self._seed_from_journal_dir_impl(journal_dir)
+
+    def _seed_from_journal_dir_impl(
+        self,
+        journal_dir: Path,
+        *,
+        stop_event: threading.Event | None = None,
+        only_if_unseeded: bool = False,
+    ) -> None:
         try:
-            candidates = sorted(
-                Path(journal_dir).glob('Journal.*.log'),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )
+            entries: list[tuple[float, str, Path]] = []
+            for p in Path(journal_dir).glob('Journal.*.log'):
+                try:
+                    st = p.stat()
+                except OSError:
+                    continue
+                entries.append((st.st_mtime, p.name, p))
         except OSError:
             return
-        if not candidates:
+        if not entries:
             return
-        latest = candidates[0]
+        entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        candidates = [item[2] for item in entries]
+        if stop_event is not None and stop_event.is_set():
+            return
         try:
-            with latest.open('r', encoding='utf-8-sig', errors='replace') as fh:
-                for line in fh:
-                    stripped = line.strip()
-                    if not stripped:
-                        continue
-                    try:
-                        obj = json.loads(stripped)
-                    except ValueError:
-                        continue
-                    if isinstance(obj, dict):
-                        self._update_context(obj)
+            latest_events, latest_part, has_load_game = _read_journal_events(candidates[0])
         except OSError:
             return
+
+        selected: list[list[dict[str, Any]]] = [latest_events]
+        if latest_part > 1 or not has_load_game:
+            found_load_game = has_load_game
+            for prev_path in candidates[1 : 1 + _MAX_SEED_WALKBACK_FILES]:
+                if stop_event is not None and stop_event.is_set():
+                    return
+                try:
+                    prev_events, prev_part, prev_has_load_game = _read_journal_events(prev_path)
+                except OSError:
+                    continue
+                selected.append(prev_events)
+                if prev_has_load_game:
+                    found_load_game = True
+                if found_load_game and prev_part <= 1:
+                    break
+
+        with self._lock:
+            if stop_event is not None and stop_event.is_set():
+                return
+            if only_if_unseeded and (
+                not self._enabled
+                or self._closed
+                or self._gameversion is not None
+                or self._session_ended
+            ):
+                return
+            for events in reversed(selected):
+                for obj in events:
+                    self._update_context_locked(obj)
+
+    def _reset_system_context_locked(self) -> None:
+        self._star_system = None
+        self._star_pos = None
+        self._system_address = None
+
+    def _reset_session_context_locked(self, *, session_ended: bool = False) -> None:
+        self._uploader_id = None
+        self._gameversion = None
+        self._gamebuild = None
+        self._horizons = None
+        self._odyssey = None
+        self._game_mode = None
+        self._session_ended = session_ended
+        self._reset_system_context_locked()
+
+    def _is_live_eligible_locked(self) -> bool:
+        return (
+            not self._session_ended
+            and self._game_mode in _ALLOWED_GAME_MODES
+            and is_live_game_version(self._gameversion)
+        )
 
     def _update_context(self, payload: Mapping[str, Any]) -> None:
-        ev = payload.get('event')
         with self._lock:
-            if ev == 'Fileheader':
-                gv = payload.get('gameversion')
-                if isinstance(gv, str) and gv.strip():
-                    self._gameversion = gv.strip()
-                gb = payload.get('build')
-                if isinstance(gb, str) and gb.strip():
-                    self._gamebuild = gb.strip()
-                if isinstance(payload.get('Odyssey'), bool):
-                    self._odyssey = payload['Odyssey']
-                if isinstance(payload.get('Horizons'), bool):
-                    self._horizons = payload['Horizons']
-            elif ev == 'Commander':
-                ident = payload.get('FID') or payload.get('Name')
-                hashed = anonymize_uploader_id(ident)
-                if hashed:
-                    self._uploader_id = hashed
-            elif ev == 'LoadGame':
-                ident = payload.get('FID') or payload.get('Commander')
-                hashed = anonymize_uploader_id(ident)
-                if hashed:
-                    self._uploader_id = hashed
-                gv = payload.get('gameversion')
-                if isinstance(gv, str) and gv.strip():
-                    self._gameversion = gv.strip()
-                gb = payload.get('build')
-                if isinstance(gb, str) and gb.strip():
-                    self._gamebuild = gb.strip()
-                if isinstance(payload.get('Horizons'), bool):
-                    self._horizons = payload['Horizons']
-                if isinstance(payload.get('Odyssey'), bool):
-                    self._odyssey = payload['Odyssey']
-                gm = payload.get('GameMode')
-                self._game_mode = gm.strip() if isinstance(gm, str) and gm.strip() else None
-            elif ev == 'Shutdown':
-                self._game_mode = None
+            self._update_context_locked(payload)
 
+    def _update_context_locked(self, payload: Mapping[str, Any]) -> None:
+        ev = payload.get('event')
+        if ev == 'Fileheader':
+            raw_part = payload.get('part')
+            is_continuation = isinstance(raw_part, int) and not isinstance(raw_part, bool) and raw_part > 1
+            if not is_continuation:
+                self._reset_session_context_locked(session_ended=False)
+            gv = payload.get('gameversion')
+            if isinstance(gv, str) and gv.strip():
+                self._gameversion = gv.strip()
+            gb = payload.get('build')
+            if isinstance(gb, str) and gb.strip():
+                self._gamebuild = gb.strip()
+            if isinstance(payload.get('Odyssey'), bool):
+                self._odyssey = payload['Odyssey']
+            if isinstance(payload.get('Horizons'), bool):
+                self._horizons = payload['Horizons']
+        elif ev == 'Commander':
+            ident = payload.get('FID') or payload.get('Name')
+            hashed = anonymize_uploader_id(ident)
+            if hashed:
+                self._uploader_id = hashed
+        elif ev == 'LoadGame':
+            self._session_ended = False
+            self._reset_system_context_locked()
+            ident = payload.get('FID') or payload.get('Commander')
+            hashed = anonymize_uploader_id(ident)
+            if hashed:
+                self._uploader_id = hashed
+            gv = payload.get('gameversion')
+            if isinstance(gv, str) and gv.strip():
+                self._gameversion = gv.strip()
+            gb = payload.get('build')
+            if isinstance(gb, str) and gb.strip():
+                self._gamebuild = gb.strip()
+            if isinstance(payload.get('Horizons'), bool):
+                self._horizons = payload['Horizons']
+            if isinstance(payload.get('Odyssey'), bool):
+                self._odyssey = payload['Odyssey']
+            gm = payload.get('GameMode')
+            self._game_mode = gm.strip() if isinstance(gm, str) and gm.strip() else None
+        elif ev == 'Shutdown':
+            self._reset_session_context_locked(session_ended=True)
+            return
+
+        if ev in _AUTHORITATIVE_SYSTEM_EVENTS:
             sys_name = payload.get('StarSystem')
-            if isinstance(sys_name, str) and sys_name.strip():
-                self._star_system = sys_name.strip()
             spos = payload.get('StarPos')
-            if is_finite_star_pos(spos):
-                self._star_pos = [float(c) for c in spos]
             saddr = payload.get('SystemAddress')
-            if isinstance(saddr, int) and not isinstance(saddr, bool):
+            if (
+                isinstance(sys_name, str) and sys_name.strip()
+                and is_finite_star_pos(spos)
+                and isinstance(saddr, int) and not isinstance(saddr, bool)
+            ):
+                self._star_system = sys_name.strip()
+                self._star_pos = [float(c) for c in spos]
                 self._system_address = saddr
 
     def on_journal_event(self, payload: Mapping[str, Any] | None) -> bool:
@@ -274,9 +373,7 @@ class EddnContributor:
         with self._lock:
             if not self._enabled or self._closed:
                 return False
-            if self._game_mode == 'CQC':
-                return False
-            if not is_live_game_version(self._gameversion):
+            if not self._is_live_eligible_locked():
                 return False
             ctx = (
                 self._uploader_id or self._session_fallback_uploader,
@@ -375,38 +472,88 @@ class EddnContributor:
                 self._dropped_count += 1
                 return False
 
-    def _ensure_thread_locked(self) -> None:
+    def _ensure_thread_locked(self, *, seed_dir: Path | None = None) -> None:
         if self._closed or not self._enabled:
             return
         if self._thread is not None and self._thread.is_alive():
             return
-        self._stop.clear()
-        self._thread = threading.Thread(
+        stop_event = threading.Event()
+        work_queue: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=_MAX_QUEUE_SIZE)
+        self._stop = stop_event
+        self._queue = work_queue
+        thread = threading.Thread(
             target=self._run,
+            args=(stop_event, work_queue),
+            kwargs={'seed_dir': seed_dir},
             name='elite-eddn-uploader',
             daemon=True,
         )
-        self._thread.start()
+        self._thread = thread
+        if seed_dir is not None:
+            self._in_flight += 1
+        try:
+            thread.start()
+        except Exception:
+            if seed_dir is not None:
+                self._in_flight = max(0, self._in_flight - 1)
+                self._idle_cond.notify_all()
+            self._thread = None
+            raise
 
-    def _drain_queue_locked(self) -> None:
+    def _stop_current_thread_locked(self, *, rotate: bool) -> threading.Thread | None:
+        old_stop = self._stop
+        old_queue = self._queue
+        thread = self._thread
+        self._thread = None
+        self._drain_queue_locked(old_queue)
+        old_stop.set()
+        try:
+            old_queue.put_nowait(None)
+        except queue.Full:
+            pass
+        if rotate:
+            self._stop = threading.Event()
+            self._queue = queue.Queue(maxsize=_MAX_QUEUE_SIZE)
+        return thread
+
+    def _drain_queue_locked(self, work_queue: queue.Queue[dict[str, Any] | None] | None = None) -> None:
+        target = self._queue if work_queue is None else work_queue
         while True:
             try:
-                self._queue.get_nowait()
+                target.get_nowait()
             except queue.Empty:
                 break
 
-    def _run(self) -> None:
-        while not self._stop.is_set():
+    def _run(
+        self,
+        stop_event: threading.Event,
+        work_queue: queue.Queue[dict[str, Any] | None],
+        *,
+        seed_dir: Path | None = None,
+    ) -> None:
+        if seed_dir is not None:
             try:
-                item = self._queue.get(timeout=0.2)
+                if not stop_event.is_set():
+                    self._seed_from_journal_dir_impl(
+                        seed_dir,
+                        stop_event=stop_event,
+                        only_if_unseeded=True,
+                    )
+            finally:
+                with self._lock:
+                    self._in_flight = max(0, self._in_flight - 1)
+                    self._idle_cond.notify_all()
+        while not stop_event.is_set():
+            try:
+                item = work_queue.get(timeout=0.2)
             except queue.Empty:
                 continue
             if item is None:
-                self._queue.task_done()
+                work_queue.task_done()
                 break
             should_send = False
             with self._lock:
-                if self._enabled and not self._closed:
+                if self._enabled and not self._closed and not stop_event.is_set():
                     now = self._clock()
                     if now < self._backoff_until:
                         self._dropped_count += 1
@@ -421,7 +568,7 @@ class EddnContributor:
                     with self._lock:
                         self._in_flight = max(0, self._in_flight - 1)
                         self._idle_cond.notify_all()
-                self._queue.task_done()
+                work_queue.task_done()
 
     def _send_envelope(self, envelope: dict[str, Any]) -> None:
         raw_json = json.dumps(envelope, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
@@ -441,10 +588,10 @@ class EddnContributor:
                     self._last_error = None
                     self._last_sent_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
             else:
-                self._record_failure(f'http_{status_code}', backoff=(status_code == 429 or status_code >= 500))
+                self._record_failure(f'http_{status_code}', backoff=True)
         except urllib.error.HTTPError as exc:
             code = getattr(exc, 'code', 0)
-            self._record_failure(f'http_{code}', backoff=(code == 429 or code >= 500))
+            self._record_failure(f'http_{code}', backoff=True)
         except Exception as exc:
             self._record_failure(type(exc).__name__, backoff=True)
 
@@ -475,7 +622,7 @@ class EddnContributor:
         with self._lock:
             return {
                 'enabled': self._enabled,
-                'live_eligible': is_live_game_version(self._gameversion) and self._game_mode != 'CQC',
+                'live_eligible': self._is_live_eligible_locked(),
                 'gameversion': self._gameversion,
                 'sent': self._sent_count,
                 'failed': self._failed_count,
@@ -488,12 +635,6 @@ class EddnContributor:
         with self._lock:
             self._closed = True
             self._enabled = False
-            self._drain_queue_locked()
-            self._stop.set()
-            try:
-                self._queue.put_nowait(None)
-            except queue.Full:
-                pass
-            thread = self._thread
+            thread = self._stop_current_thread_locked(rotate=False)
         if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
             thread.join(timeout=timeout_s)

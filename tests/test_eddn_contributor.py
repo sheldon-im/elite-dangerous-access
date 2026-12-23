@@ -7,6 +7,7 @@ from pathlib import Path
 import queue
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 
@@ -365,6 +366,11 @@ class EddnContributorTests(unittest.TestCase):
         c_err = EddnContributor(enabled=True, transport=err_transport, clock=lambda: now_t[0])
         self.addCleanup(c_err.close)
         c_err.on_journal_event({'timestamp': '2026-12-15T08:00:00Z', 'event': 'Fileheader', 'gameversion': '4.4.2.1'})
+        c_err.on_journal_event({
+            'timestamp': '2026-12-15T08:00:01Z',
+            'event': 'LoadGame',
+            'GameMode': 'Solo',
+        })
         self.assertTrue(c_err.on_journal_event({
             'timestamp': '2026-12-15T08:00:05Z', 'event': 'FSDJump',
             'StarSystem': 'Sol', 'StarPos': [0.0, 0.0, 0.0], 'SystemAddress': 1,
@@ -374,6 +380,418 @@ class EddnContributorTests(unittest.TestCase):
         self.assertEqual(st['sent'], 0)
         self.assertEqual(st['failed'], 1)
         self.assertEqual(st['last_error'], 'http_429')
+
+    def test_atomic_system_context_ignores_non_authoritative_and_partial_events(self) -> None:
+        uploads, transport = self._make_recording_transport()
+        contrib = EddnContributor(enabled=True, transport=transport)
+        self.addCleanup(contrib.close)
+
+        contrib.on_journal_event({'timestamp': '2026-12-15T08:00:00Z', 'event': 'Fileheader', 'gameversion': '4.4.2.1'})
+        contrib.on_journal_event({'timestamp': '2026-12-15T08:00:01Z', 'event': 'LoadGame', 'GameMode': 'Open'})
+
+        # Non-authoritative events must never seed system context
+        contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:00:02Z',
+            'event': 'FSDTarget',
+            'StarSystem': 'Beagle Point',
+            'StarPos': [100.0, 200.0, 300.0],
+            'SystemAddress': 999,
+        })
+        contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:00:03Z',
+            'event': 'StartJump',
+            'StarSystem': 'Colonia',
+            'StarPos': [50.0, 60.0, 70.0],
+            'SystemAddress': 888,
+        })
+        self.assertIsNone(contrib._star_system)
+        self.assertIsNone(contrib._star_pos)
+        self.assertIsNone(contrib._system_address)
+
+        # Docked without authoritative system tuple fails closed
+        self.assertFalse(contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:00:04Z',
+            'event': 'Docked',
+            'StationName': 'Orphan Station',
+            'MarketID': 111,
+        }))
+
+        # Authoritative Location sets all three fields atomically
+        self.assertTrue(contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:00:05Z',
+            'event': 'Location',
+            'StarSystem': 'Sol',
+            'StarPos': [0.0, 0.0, 0.0],
+            'SystemAddress': 10477373803,
+        }))
+
+        # Partial authoritative events must not overwrite any component
+        contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:00:06Z',
+            'event': 'FSDJump',
+            'StarSystem': 'Achenar',
+            'StarPos': [67.5, -119.4, 24.8],
+            # SystemAddress missing
+        })
+        contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:00:07Z',
+            'event': 'CarrierJump',
+            'StarSystem': 'Shinrarta Dezhra',
+            'StarPos': [float('nan'), 0.0, 0.0],
+            'SystemAddress': 3932277478106,
+        })
+        self.assertEqual(contrib._star_system, 'Sol')
+        self.assertEqual(contrib._star_pos, [0.0, 0.0, 0.0])
+        self.assertEqual(contrib._system_address, 10477373803)
+
+        # Complete CarrierJump updates all three atomically
+        self.assertTrue(contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:00:08Z',
+            'event': 'CarrierJump',
+            'StarSystem': 'Achenar',
+            'StarPos': [67.5, -119.4, 24.8],
+            'SystemAddress': 204628489626,
+        }))
+        self.assertTrue(contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:00:09Z',
+            'event': 'Docked',
+            'StationName': 'Baker Terminal',
+            'MarketID': 222,
+        }))
+        self.assertTrue(contrib.flush(timeout_s=2.0))
+        dock_msg = uploads[-1][1]['message']
+        self.assertEqual(dock_msg['StarSystem'], 'Achenar')
+        self.assertEqual(dock_msg['StarPos'], [67.5, -119.4, 24.8])
+        self.assertEqual(dock_msg['SystemAddress'], 204628489626)
+
+    def test_session_resets_and_strict_game_mode_allowlist(self) -> None:
+        uploads, transport = self._make_recording_transport()
+        contrib = EddnContributor(enabled=True, transport=transport)
+        self.addCleanup(contrib.close)
+
+        # Missing GameMode, Training, and CQC must all be refused
+        contrib.on_journal_event({'timestamp': '2026-12-15T08:00:00Z', 'event': 'Fileheader', 'gameversion': '4.4.2.1'})
+        for bad_mode in (None, 'Training', 'CQC', 'UnknownMode'):
+            lg = {'timestamp': '2026-12-15T08:00:01Z', 'event': 'LoadGame'}
+            if bad_mode is not None:
+                lg['GameMode'] = bad_mode
+            contrib.on_journal_event(lg)
+            self.assertFalse(contrib.status()['live_eligible'])
+            self.assertFalse(contrib.on_journal_event({
+                'timestamp': '2026-12-15T08:00:02Z',
+                'event': 'FSDJump',
+                'StarSystem': 'Sol',
+                'StarPos': [0.0, 0.0, 0.0],
+                'SystemAddress': 1,
+            }))
+
+        # Allowlisted modes (Open, Solo, Group) succeed
+        for idx, good_mode in enumerate(('Open', 'Solo', 'Group')):
+            contrib.on_journal_event({'timestamp': f'2026-12-15T08:01:0{idx}Z', 'event': 'LoadGame', 'GameMode': good_mode})
+            self.assertTrue(contrib.status()['live_eligible'])
+            self.assertIsNone(contrib._star_system)
+            self.assertIsNone(contrib._star_pos)
+            self.assertIsNone(contrib._system_address)
+            self.assertTrue(contrib.on_journal_event({
+                'timestamp': f'2026-12-15T08:01:1{idx}Z',
+                'event': 'FSDJump',
+                'StarSystem': f'Sys{idx}',
+                'StarPos': [float(idx), 0.0, 0.0],
+                'SystemAddress': 10 + idx,
+            }))
+
+        # Fileheader(part=2) preserves session & system context
+        contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:02:00Z',
+            'event': 'Fileheader',
+            'part': 2,
+            'gameversion': '4.4.2.1',
+            'build': 'r305124/r0',
+        })
+        self.assertTrue(contrib.status()['live_eligible'])
+        self.assertEqual(contrib._star_system, 'Sys2')
+
+        # Fileheader(part=1) resets session & system context
+        contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:03:00Z',
+            'event': 'Fileheader',
+            'part': 1,
+            'gameversion': '4.4.2.1',
+        })
+        self.assertFalse(contrib.status()['live_eligible'])
+        self.assertIsNone(contrib._game_mode)
+        self.assertIsNone(contrib._star_system)
+        self.assertIsNone(contrib._uploader_id)
+
+        # Shutdown resets session & system context and marks session ended
+        contrib.on_journal_event({'timestamp': '2026-12-15T08:04:00Z', 'event': 'LoadGame', 'GameMode': 'Solo', 'FID': 'F1'})
+        contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:04:01Z',
+            'event': 'Location',
+            'StarSystem': 'Sol',
+            'StarPos': [0.0, 0.0, 0.0],
+            'SystemAddress': 10477373803,
+        })
+        self.assertTrue(contrib.status()['live_eligible'])
+        contrib.on_journal_event({'timestamp': '2026-12-15T08:04:02Z', 'event': 'Shutdown'})
+        self.assertTrue(contrib._session_ended)
+        self.assertFalse(contrib.status()['live_eligible'])
+        self.assertIsNone(contrib._gameversion)
+        self.assertIsNone(contrib._game_mode)
+        self.assertIsNone(contrib._star_system)
+        self.assertIsNone(contrib._uploader_id)
+        self.assertFalse(contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:04:03Z',
+            'event': 'FSDJump',
+            'StarSystem': 'Sol',
+            'StarPos': [0.0, 0.0, 0.0],
+            'SystemAddress': 10477373803,
+        }))
+
+        self.assertTrue(contrib.flush(timeout_s=2.0))
+        self.assertEqual(len(uploads), 4)
+
+    def test_seed_from_journal_dir_walks_back_up_to_three_preceding_files(self) -> None:
+        import os
+
+        def _write_log(path: Path, events: list[dict], mtime: float) -> None:
+            path.write_text('\n'.join(json.dumps(e) for e in events) + '\n', encoding='utf-8')
+            os.utime(path, (mtime, mtime))
+
+        # 1. Exact 4-file chain (latest + 3 preceding): recovers LoadGame and Location
+        with tempfile.TemporaryDirectory() as td:
+            jdir = Path(td)
+            _write_log(jdir / 'Journal.2026-12-15T080000.01.log', [
+                {'timestamp': '2026-12-15T08:00:00Z', 'event': 'Fileheader', 'part': 1, 'gameversion': '4.4.2.1', 'Horizons': True, 'Odyssey': True},
+                {'timestamp': '2026-12-15T08:00:01Z', 'event': 'LoadGame', 'FID': 'F1', 'GameMode': 'Solo'},
+                {'timestamp': '2026-12-15T08:00:02Z', 'event': 'Location', 'StarSystem': 'Sol', 'StarPos': [0.0, 0.0, 0.0], 'SystemAddress': 10477373803},
+            ], 100.0)
+            _write_log(jdir / 'Journal.2026-12-15T083000.02.log', [
+                {'timestamp': '2026-12-15T08:30:00Z', 'event': 'Fileheader', 'part': 2, 'gameversion': '4.4.2.1'},
+            ], 200.0)
+            _write_log(jdir / 'Journal.2026-12-15T090000.03.log', [
+                {'timestamp': '2026-12-15T09:00:00Z', 'event': 'Fileheader', 'part': 3, 'gameversion': '4.4.2.1'},
+                {'timestamp': '2026-12-15T09:05:00Z', 'event': 'FSDJump', 'StarSystem': 'Achenar', 'StarPos': [67.5, -119.4, 24.8], 'SystemAddress': 204628489626},
+            ], 300.0)
+            _write_log(jdir / 'Journal.2026-12-15T093000.04.log', [
+                {'timestamp': '2026-12-15T09:30:00Z', 'event': 'Fileheader', 'part': 4, 'gameversion': '4.4.2.1'},
+            ], 400.0)
+            contrib = EddnContributor(enabled=True, journal_dir=jdir, transport=self._make_recording_transport()[1])
+            self.addCleanup(contrib.close)
+            self.assertTrue(contrib.status()['live_eligible'])
+            self.assertEqual(contrib._game_mode, 'Solo')
+            self.assertEqual(contrib._star_system, 'Achenar')
+
+        # 2. 5-file chain exceeds 3-file walk-back cap: stays fail-closed
+        with tempfile.TemporaryDirectory() as td:
+            jdir = Path(td)
+            _write_log(jdir / 'Journal.2026-12-15T080000.01.log', [
+                {'timestamp': '2026-12-15T08:00:00Z', 'event': 'Fileheader', 'part': 1, 'gameversion': '4.4.2.1'},
+                {'timestamp': '2026-12-15T08:00:01Z', 'event': 'LoadGame', 'FID': 'F1', 'GameMode': 'Solo'},
+            ], 100.0)
+            for idx in (2, 3, 4, 5):
+                _write_log(jdir / f'Journal.2026-12-15T08{idx}000.0{idx}.log', [
+                    {'timestamp': f'2026-12-15T08:{idx}0:00Z', 'event': 'Fileheader', 'part': idx, 'gameversion': '4.4.2.1'},
+                ], 100.0 * idx)
+            contrib = EddnContributor(enabled=True, journal_dir=jdir, transport=self._make_recording_transport()[1])
+            self.addCleanup(contrib.close)
+            self.assertFalse(contrib.status()['live_eligible'])
+            self.assertIsNone(contrib._game_mode)
+
+        # 3. Missing Fileheader & LoadGame in latest recovers from preceding file
+        with tempfile.TemporaryDirectory() as td:
+            jdir = Path(td)
+            _write_log(jdir / 'Journal.2026-12-15T080000.01.log', [
+                {'timestamp': '2026-12-15T08:00:00Z', 'event': 'Fileheader', 'part': 1, 'gameversion': '4.4.2.1'},
+                {'timestamp': '2026-12-15T08:00:01Z', 'event': 'LoadGame', 'GameMode': 'Group'},
+                {'timestamp': '2026-12-15T08:00:02Z', 'event': 'Location', 'StarSystem': 'Sol', 'StarPos': [0.0, 0.0, 0.0], 'SystemAddress': 10477373803},
+            ], 100.0)
+            _write_log(jdir / 'Journal.2026-12-15T083000.02.log', [
+                {'timestamp': '2026-12-15T08:30:00Z', 'event': 'Docked', 'StationName': 'Abraham Lincoln', 'MarketID': 1},
+            ], 200.0)
+            contrib = EddnContributor(enabled=True, journal_dir=jdir, transport=self._make_recording_transport()[1])
+            self.addCleanup(contrib.close)
+            self.assertTrue(contrib.status()['live_eligible'])
+            self.assertEqual(contrib._game_mode, 'Group')
+            self.assertEqual(contrib._star_system, 'Sol')
+
+        # 4. New session Fileheader(part=1) without LoadGame must NOT leak prior session
+        with tempfile.TemporaryDirectory() as td:
+            jdir = Path(td)
+            _write_log(jdir / 'Journal.2026-12-15T080000.01.log', [
+                {'timestamp': '2026-12-15T08:00:00Z', 'event': 'Fileheader', 'part': 1, 'gameversion': '4.4.2.1'},
+                {'timestamp': '2026-12-15T08:00:01Z', 'event': 'LoadGame', 'GameMode': 'Solo'},
+                {'timestamp': '2026-12-15T08:00:02Z', 'event': 'Location', 'StarSystem': 'Sol', 'StarPos': [0.0, 0.0, 0.0], 'SystemAddress': 10477373803},
+            ], 100.0)
+            _write_log(jdir / 'Journal.2026-12-15T090000.01.log', [
+                {'timestamp': '2026-12-15T09:00:00Z', 'event': 'Fileheader', 'part': 1, 'gameversion': '4.4.2.1'},
+            ], 200.0)
+            contrib = EddnContributor(enabled=True, journal_dir=jdir, transport=self._make_recording_transport()[1])
+            self.addCleanup(contrib.close)
+            self.assertFalse(contrib.status()['live_eligible'])
+            self.assertIsNone(contrib._game_mode)
+            self.assertIsNone(contrib._star_system)
+
+    def test_non_2xx_http_responses_engage_exponential_backoff(self) -> None:
+        for code in (400, 403, 413, 426):
+            with self.subTest(status_code=code, mode='return'):
+                now_t = [100.0]
+                _u, transport = self._make_recording_transport(status=code)
+                contrib = EddnContributor(enabled=True, transport=transport, clock=lambda: now_t[0])
+                self.addCleanup(contrib.close)
+                contrib.on_journal_event({'timestamp': '2026-12-15T08:00:00Z', 'event': 'Fileheader', 'gameversion': '4.4.2.1'})
+                contrib.on_journal_event({'timestamp': '2026-12-15T08:00:01Z', 'event': 'LoadGame', 'GameMode': 'Solo'})
+
+                self.assertTrue(contrib.on_journal_event({
+                    'timestamp': '2026-12-15T08:00:02Z',
+                    'event': 'FSDJump',
+                    'StarSystem': 'Sol',
+                    'StarPos': [0.0, 0.0, 0.0],
+                    'SystemAddress': 1,
+                }))
+                self.assertTrue(contrib.flush(timeout_s=2.0))
+                self.assertEqual(contrib.status()['failed'], 1)
+                self.assertEqual(contrib.status()['last_error'], f'http_{code}')
+                self.assertEqual(contrib._backoff_until, 130.0)
+
+                # Within backoff window -> dropped without calling transport
+                self.assertTrue(contrib.on_journal_event({
+                    'timestamp': '2026-12-15T08:00:03Z',
+                    'event': 'FSDJump',
+                    'StarSystem': 'Achenar',
+                    'StarPos': [1.0, 0.0, 0.0],
+                    'SystemAddress': 2,
+                }))
+                self.assertTrue(contrib.flush(timeout_s=2.0))
+                self.assertEqual(contrib.status()['failed'], 1)
+                self.assertEqual(contrib.status()['dropped'], 1)
+
+                # After first backoff expires, second failure doubles delay to 60s
+                now_t[0] = 131.0
+                self.assertTrue(contrib.on_journal_event({
+                    'timestamp': '2026-12-15T08:00:04Z',
+                    'event': 'FSDJump',
+                    'StarSystem': 'Lave',
+                    'StarPos': [2.0, 0.0, 0.0],
+                    'SystemAddress': 3,
+                }))
+                self.assertTrue(contrib.flush(timeout_s=2.0))
+                self.assertEqual(contrib.status()['failed'], 2)
+                self.assertEqual(contrib._backoff_until, 191.0)
+
+            with self.subTest(status_code=code, mode='http_error'):
+                now_t = [100.0]
+                _u, err_transport = self._make_recording_transport(
+                    error=urllib.error.HTTPError(EDDN_GATEWAY_URL, code, f'HTTP {code}', {}, None),
+                )
+                contrib = EddnContributor(enabled=True, transport=err_transport, clock=lambda: now_t[0])
+                self.addCleanup(contrib.close)
+                contrib.on_journal_event({'timestamp': '2026-12-15T08:00:00Z', 'event': 'Fileheader', 'gameversion': '4.4.2.1'})
+                contrib.on_journal_event({'timestamp': '2026-12-15T08:00:01Z', 'event': 'LoadGame', 'GameMode': 'Solo'})
+                self.assertTrue(contrib.on_journal_event({
+                    'timestamp': '2026-12-15T08:00:02Z',
+                    'event': 'FSDJump',
+                    'StarSystem': 'Sol',
+                    'StarPos': [0.0, 0.0, 0.0],
+                    'SystemAddress': 1,
+                }))
+                self.assertTrue(contrib.flush(timeout_s=2.0))
+                self.assertEqual(contrib.status()['failed'], 1)
+                self.assertEqual(contrib.status()['last_error'], f'http_{code}')
+                self.assertEqual(contrib._backoff_until, 130.0)
+
+    def test_threading_lifecycle_queue_isolation_nonblocking_disable_and_bg_seed(self) -> None:
+        first_entered = threading.Event()
+        release_first = threading.Event()
+        delivered: list[str] = []
+
+        def _transport(url: str, body: bytes, headers: dict[str, str], timeout_s: float) -> int:
+            msg = json.loads(gzip.decompress(body).decode('utf-8'))['message']
+            sys_name = msg['StarSystem']
+            if sys_name == 'StaleSystem':
+                first_entered.set()
+                release_first.wait(timeout=5.0)
+            delivered.append(sys_name)
+            return 200
+
+        contrib = EddnContributor(enabled=True, transport=_transport)
+        self.addCleanup(contrib.close)
+        contrib.on_journal_event({'timestamp': '2026-12-15T08:00:00Z', 'event': 'Fileheader', 'gameversion': '4.4.2.1'})
+        contrib.on_journal_event({'timestamp': '2026-12-15T08:00:01Z', 'event': 'LoadGame', 'GameMode': 'Solo'})
+
+        old_stop = contrib._stop
+        old_queue = contrib._queue
+        old_thread = contrib._thread
+        self.assertIsNotNone(old_thread)
+
+        self.assertTrue(contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:00:02Z',
+            'event': 'FSDJump',
+            'StarSystem': 'StaleSystem',
+            'StarPos': [0.0, 0.0, 0.0],
+            'SystemAddress': 1,
+        }))
+        self.assertTrue(first_entered.wait(timeout=2.0))
+
+        # set_enabled(False) must be non-blocking even while old worker is blocked in transport
+        t0 = time.monotonic()
+        contrib.set_enabled(False)
+        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertTrue(old_stop.is_set())
+        self.assertTrue(old_thread.is_alive())
+        self.assertIsNot(contrib._stop, old_stop)
+        self.assertIsNot(contrib._queue, old_queue)
+
+        # Restarting while old worker is still blocked uses an isolated (stop_event, work_queue)
+        contrib.set_enabled(True)
+        new_thread = contrib._thread
+        self.assertIsNotNone(new_thread)
+        self.assertIsNot(new_thread, old_thread)
+        self.assertTrue(contrib.on_journal_event({
+            'timestamp': '2026-12-15T08:00:03Z',
+            'event': 'FSDJump',
+            'StarSystem': 'FreshSystem',
+            'StarPos': [1.0, 0.0, 0.0],
+            'SystemAddress': 2,
+        }))
+        deadline = time.monotonic() + 2.0
+        while 'FreshSystem' not in delivered and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertIn('FreshSystem', delivered)
+
+        release_first.set()
+        old_thread.join(timeout=2.0)
+        self.assertFalse(old_thread.is_alive())
+        self.assertTrue(contrib.flush(timeout_s=2.0))
+
+        # Mid-session set_enabled(True) runs journal seeding on the background worker thread
+        with tempfile.TemporaryDirectory() as td:
+            jdir = Path(td)
+            (jdir / 'Journal.2026-12-15T080000.01.log').write_text(
+                '\n'.join([
+                    json.dumps({'timestamp': '2026-12-15T08:00:00Z', 'event': 'Fileheader', 'part': 1, 'gameversion': '4.4.2.1'}),
+                    json.dumps({'timestamp': '2026-12-15T08:00:01Z', 'event': 'LoadGame', 'GameMode': 'Solo'}),
+                ]) + '\n',
+                encoding='utf-8',
+            )
+            bg_contrib = EddnContributor(enabled=False, journal_dir=jdir, transport=self._make_recording_transport()[1])
+            self.addCleanup(bg_contrib.close)
+
+            seed_threads: list[int] = []
+            orig_impl = bg_contrib._seed_from_journal_dir_impl
+
+            def _recording_seed(path: Path, **kwargs):
+                seed_threads.append(threading.get_ident())
+                return orig_impl(path, **kwargs)
+
+            bg_contrib._seed_from_journal_dir_impl = _recording_seed  # type: ignore[method-assign]
+            caller_tid = threading.get_ident()
+            bg_contrib.set_enabled(True)
+            self.assertTrue(bg_contrib.flush(timeout_s=2.0))
+            self.assertEqual(len(seed_threads), 1)
+            self.assertNotEqual(seed_threads[0], caller_tid)
+            self.assertEqual(bg_contrib.status()['gameversion'], '4.4.2.1')
+            self.assertTrue(bg_contrib.status()['live_eligible'])
 
     def test_product_worker_apply_settings_toggles_eddn_live(self) -> None:
         uploads, transport = self._make_recording_transport()
