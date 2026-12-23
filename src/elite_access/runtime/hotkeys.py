@@ -11,7 +11,10 @@ from ..flight_monitor import format_route_readiness
 from ..fuel_estimate import format_fuel_runtime
 from ..horizon_beacon import HorizonAudioBeacon
 from ..i18n import pick, t
-from ..line_reader import LineReader
+from ..review_cursor import (
+    REVIEW_HOTKEY_MAP, ReviewAxes, ReviewCursorRouter, apply_review_axes_to_gate,
+    build_default_review_router, dispatch_review_hotkey,
+)
 from ..ui import UIProvider
 
 
@@ -679,29 +682,33 @@ class HotkeysMixin:
             'has_hud_snap': hud_snap is not None,
         })
 
-    def _sync_line_reader(self) -> LineReader:
-        """Point the line reader at the open Details text, and claim its keys only while there is one."""
-        reader = getattr(self, '_line_reader', None)
-        if reader is None:
-            reader = self._line_reader = LineReader()
-        text = self.provider.current_details_text() if isinstance(self.provider, UIProvider) else None
-        active = reader.set_text(text)
-        if self.dashboard_gate is not None:
-            self.dashboard_gate.configure(line_reader_active=active)
-        return reader
+    def _ensure_review_router(self) -> ReviewCursorRouter:
+        router = getattr(self, '_review_router', None)
+        if router is None:
+            router = self._review_router = build_default_review_router(
+                lambda: self.provider if isinstance(self.provider, UIProvider) else None,
+            )
+        return router
 
-    def _handle_line_reader_hotkey(self, step: int) -> None:
-        text = self._sync_line_reader().move(step)
-        if text is None:
-            return
-        self.deliver([self.engine.make_message(text, 55, f'hud:line_reader:{time.monotonic_ns()}', scope='hud_query')])
-        self.record('system', 'details_line_read', {'step': step, 'text': text})
+    def _sync_review_cursor(self) -> ReviewCursorRouter:
+        router = self._ensure_review_router()
+        apply_review_axes_to_gate(self.dashboard_gate, router.sync(self))
+        return router
+
+    _sync_line_reader = _sync_review_cursor
+
+    def _reset_review_cursor(self) -> None:
+        router = getattr(self, '_review_router', None)
+        if router is not None:
+            router.reset()
+        apply_review_axes_to_gate(self.dashboard_gate, ReviewAxes())
 
     def _handle_hud_hotkey(self, topic: str):
         if self._hotkey_out_of_game_blocked():
             return
-        if topic in ('line_next', 'line_previous'):
-            self._handle_line_reader_hotkey(1 if topic == 'line_next' else -1)
+        review_spec = REVIEW_HOTKEY_MAP.get(topic)
+        if review_spec is not None:
+            dispatch_review_hotkey(self, self._ensure_review_router(), review_spec[0], review_spec[1])
             return
         if topic == 'compass_beacon':
             self._handle_compass_beacon_toggle()

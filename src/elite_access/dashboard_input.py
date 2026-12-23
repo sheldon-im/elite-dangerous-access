@@ -46,12 +46,19 @@ FLIGHT_HOTKEY_MAP: dict[str, str] = {
     'e': 'hostile_status',
 }
 
-# Left Alt + arrows step through the open Details text. They are claimed only while there is
-# text to read, so everywhere else the game still receives them.
-LINE_READER_VK_MAP: dict[int, str] = {
-    VK_UP: 'line_previous',
-    VK_DOWN: 'line_next',
+# Left Alt + arrows drive the active non-focusable review cursor. Each axis is claimed
+# only while the active surface uses it, so unused arrows still pass through to the game.
+REVIEW_CURSOR_VK_MAP: dict[int, tuple[str, str]] = {
+    VK_UP: ('review_up', 'vertical'),
+    VK_DOWN: ('review_down', 'vertical'),
+    VK_LEFT: ('review_left', 'horizontal'),
+    VK_RIGHT: ('review_right', 'horizontal'),
 }
+LINE_READER_VK_MAP: dict[int, str] = {
+    VK_UP: 'review_up',
+    VK_DOWN: 'review_down',
+}
+_DEFAULT_REVIEW_REPEAT_INTERVAL_S = 0.16
 
 
 class DashboardKeyGate:
@@ -59,13 +66,19 @@ class DashboardKeyGate:
 
     def __init__(self, *, wake_event: threading.Event | None = None,
                  toggle_vk: int = VK_OEM_2, require_alt: bool = False,
-                 _clock: Callable[[], float] = time.monotonic) -> None:
+                 _clock: Callable[[], float] = time.monotonic,
+                 review_repeat_interval_s: float = _DEFAULT_REVIEW_REPEAT_INTERVAL_S) -> None:
         self._lock = threading.Lock()
         self._clock = _clock
+        self._review_repeat_interval_s = max(0.02, float(review_repeat_interval_s))
         self._open = False
         self._in_game_blocked = False
         self._text_input_blocked = False
-        self._line_reader_active = False
+        self._review_v_active = False
+        self._review_h_active = False
+        self._review_v_repeat = False
+        self._review_h_repeat = False
+        self._review_next_repeat_mono: dict[int, float] = {}
         self._toggle_vk = toggle_vk
         self._require_alt = require_alt
         self._held_modifiers: set[int] = set()
@@ -94,7 +107,9 @@ class DashboardKeyGate:
                 'require_alt': self._require_alt,
                 'in_game_blocked': self._in_game_blocked,
                 'text_input_blocked': self._text_input_blocked,
-                'line_reader_active': self._line_reader_active,
+                'review_v_active': self._review_v_active,
+                'review_h_active': self._review_h_active,
+                'line_reader_active': self._review_v_active,
                 'toggle_attempts': self._toggle_attempts,
                 'last_reject_reason': self._last_reject_reason,
                 'boost_guard_enabled': self._boost_guard_enabled,
@@ -115,10 +130,33 @@ class DashboardKeyGate:
     def configure(self, *, toggle_vk: int | None = None, require_alt: bool | None = None,
                   text_input_blocked: bool | None = None,
                   in_game_blocked: bool | None = None,
+                  review_v_active: bool | None = None,
+                  review_h_active: bool | None = None,
+                  review_v_repeat: bool | None = None,
+                  review_h_repeat: bool | None = None,
                   line_reader_active: bool | None = None) -> None:
         with self._lock:
-            if line_reader_active is not None:
-                self._line_reader_active = bool(line_reader_active)
+            eff_v = review_v_active if review_v_active is not None else line_reader_active
+            if eff_v is not None:
+                self._review_v_active = bool(eff_v)
+                if not self._review_v_active:
+                    self._review_next_repeat_mono.pop(VK_UP, None)
+                    self._review_next_repeat_mono.pop(VK_DOWN, None)
+            if review_h_active is not None:
+                self._review_h_active = bool(review_h_active)
+                if not self._review_h_active:
+                    self._review_next_repeat_mono.pop(VK_LEFT, None)
+                    self._review_next_repeat_mono.pop(VK_RIGHT, None)
+            if review_v_repeat is not None:
+                self._review_v_repeat = bool(review_v_repeat)
+                if not self._review_v_repeat:
+                    self._review_next_repeat_mono.pop(VK_UP, None)
+                    self._review_next_repeat_mono.pop(VK_DOWN, None)
+            if review_h_repeat is not None:
+                self._review_h_repeat = bool(review_h_repeat)
+                if not self._review_h_repeat:
+                    self._review_next_repeat_mono.pop(VK_LEFT, None)
+                    self._review_next_repeat_mono.pop(VK_RIGHT, None)
             if toggle_vk is not None:
                 self._toggle_vk = toggle_vk
             if require_alt is not None:
@@ -127,9 +165,16 @@ class DashboardKeyGate:
                 self._in_game_blocked = bool(in_game_blocked)
                 if self._in_game_blocked:
                     self._held_flight_repeat_vks.clear()
+                    self._review_v_active = False
+                    self._review_h_active = False
+                    self._review_v_repeat = False
+                    self._review_h_repeat = False
+                    self._review_next_repeat_mono.clear()
                     self._boost_override_until = 0.0
             if text_input_blocked is not None:
                 self._text_input_blocked = bool(text_input_blocked)
+                if self._text_input_blocked:
+                    self._review_next_repeat_mono.clear()
 
     def configure_boost_guard(
         self,
@@ -198,7 +243,11 @@ class DashboardKeyGate:
             self._suppressed_vks.clear()
             self._held_flight_repeat_vks.clear()
             self._flight_repeat_active = False
-            self._line_reader_active = False
+            self._review_v_active = False
+            self._review_h_active = False
+            self._review_v_repeat = False
+            self._review_h_repeat = False
+            self._review_next_repeat_mono.clear()
             self._boost_override_until = 0.0
         if was_open:
             self.commands.put('force_close')
@@ -237,6 +286,7 @@ class DashboardKeyGate:
 
             if not is_down:
                 self._held_flight_repeat_vks.discard(vk)
+                self._review_next_repeat_mono.pop(vk, None)
                 if vk in self._suppressed_vks:
                     self._suppressed_vks.discard(vk)
                     return True
@@ -292,18 +342,51 @@ class DashboardKeyGate:
 
             if not self._open:
                 if vk in self._suppressed_vks:
+                    if vk in self._review_next_repeat_mono:
+                        spec = REVIEW_CURSOR_VK_MAP.get(vk)
+                        axis_ok = (
+                            spec is not None
+                            and (
+                                (spec[1] == 'vertical' and self._review_v_active and self._review_v_repeat)
+                                or (spec[1] == 'horizontal' and self._review_h_active and self._review_h_repeat)
+                            )
+                        )
+                        if (axis_ok and left_alt_down and not right_alt_down
+                                and not ctrl_down and not shift_down
+                                and not self._in_game_blocked and not self._text_input_blocked):
+                            now = float(self._clock())
+                            if now >= self._review_next_repeat_mono[vk]:
+                                self._review_next_repeat_mono[vk] = now + self._review_repeat_interval_s
+                                self._enqueue(f'hud:{spec[0]}')
+                        else:
+                            self._review_next_repeat_mono.pop(vk, None)
                     # Suppress OS key-repeat for any still-held suppressed key
                     # (e.g. Space/Enter held across worker auto-close, Escape,
                     # Left Alt + letter flight hotkeys, or blocked boost Tab).
                     return True
-                # One-stroke flight telemetry hotkeys: Left Alt + letter, or an arrow while Details text is open.
+                # One-stroke flight telemetry hotkeys: Left Alt + letter, or an arrow claimed by the active review surface.
                 if (left_alt_down and not right_alt_down and not shift_down
                         and not self._in_game_blocked
                         and not self._text_input_blocked):
+                    topic = None
                     if 0x41 <= vk <= 0x5A:
                         topic = FLIGHT_HOTKEY_MAP.get(chr(vk).lower())
                     else:
-                        topic = LINE_READER_VK_MAP.get(vk) if self._line_reader_active else None
+                        spec = REVIEW_CURSOR_VK_MAP.get(vk)
+                        if spec is not None:
+                            cand_topic, axis = spec
+                            if axis == 'vertical' and self._review_v_active:
+                                topic = cand_topic
+                                if self._review_v_repeat:
+                                    self._review_next_repeat_mono[vk] = (
+                                        float(self._clock()) + self._review_repeat_interval_s
+                                    )
+                            elif axis == 'horizontal' and self._review_h_active:
+                                topic = cand_topic
+                                if self._review_h_repeat:
+                                    self._review_next_repeat_mono[vk] = (
+                                        float(self._clock()) + self._review_repeat_interval_s
+                                    )
                     if topic is not None:
                         self._suppressed_vks.add(vk)
                         self._enqueue(f'hud:{topic}')

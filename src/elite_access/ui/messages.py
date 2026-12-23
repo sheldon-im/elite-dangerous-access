@@ -58,20 +58,31 @@ class MessagesMixin:
             self._current_message = msg
             return [msg] if self.message_is_current(msg) else []
 
-    def current_details_text(self) -> str | None:
-        """Return the facts and description of the External Panel's open Details pop-up.
+    def current_review_snapshot(self):
+        """Return the active UI focus snapshot for non-focusable review surfaces.
 
-        Any key press, Left Alt included, drops the live snapshot until the next read, so the last
-        announced focus stands in for it. That history is cleared when the panel closes.
+        Falls back to ``_prev_announced`` while a key press (including Left Alt) briefly clears
+        ``_current_snapshot``, but returns ``None`` once cockpit UI absence is confirmed or the
+        '/' dashboard is open.
         """
-        from native.scaleform.labels import POPUP_LABELS
         with self._lock:
-            snap = self._current_snapshot or self._prev_announced
-            if (snap is None or self._paused_for_dashboard
-                    or getattr(snap, 'root_class', None) != 'CockpitExternalPanelApp'
-                    or getattr(snap, 'popup_label', None) != POPUP_LABELS['InfoPopup']):
+            if self._paused_for_dashboard:
                 return None
-            return getattr(snap, 'description', None)
+            if (self._current_snapshot is None
+                    and getattr(self, '_gui_focus', None) is None
+                    and getattr(self, '_cockpit_ui_absent_confirmed', False)):
+                return None
+            return self._current_snapshot or self._prev_announced
+
+    def current_details_text(self) -> str | None:
+        """Return the facts and description of the External Panel's open Details pop-up."""
+        from native.scaleform.labels import POPUP_LABELS
+        snap = self.current_review_snapshot()
+        if (snap is None
+                or getattr(snap, 'root_class', None) != 'CockpitExternalPanelApp'
+                or getattr(snap, 'popup_label', None) != POPUP_LABELS['InfoPopup']):
+            return None
+        return getattr(snap, 'description', None)
 
     def message_is_current(self, message: SpeechMessage) -> bool:
         with self._lock:

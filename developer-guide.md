@@ -102,6 +102,13 @@ The runtime combines strictly read-only process telemetry with official game fil
 2. Keep every reader strictly read-only and fail-closed (validate build SHA-256, pointer alignment, bounds, and finite floats).
 3. Add synthetic buffer tests in `native/test_radar_bridge.py`, `native/test_docking_bridge.py`, `native/test_collision_bridge.py`, `native/test_native_root_hub.py`, or `native/test_ship_state_hub.py`.
 
+### E. Adding a Non-Focusable `Left Alt + Arrow` Review Surface
+Non-focusable screen regions share a single 2-axis convention routed by `ReviewCursorRouter` (`src/elite_access/review_cursor.py`): `Left Alt + Up/Down` steps vertically through lines or rows, and `Left Alt + Left/Right` steps horizontally through columns or objects. Unused axes stay inactive so those arrows continue passing through to Elite Dangerous.
+
+1. Use `TextLineReviewSurface` (wrapping PR #65's `LineReader` untouched) for 1D text such as pop-ups or side-panel descriptions.
+2. Use `GridTable` + `GridReviewSurface` for 1D spec lists or 2D comparison tables (such as Outfitting or Market specs). Single-column tables leave `Left Alt + Left/Right` free automatically, edges repeat the current cell concisely, and `preserve_position=True` (default) keeps the matching row header and column across item changes.
+3. Implement the `ReviewSurface` protocol (`name`, `sync(context) -> ReviewAxes`, `move(axis, step) -> str | None`, `reset()`) for custom views (with optional per-axis `vertical_repeat` / `horizontal_repeat`), register it on `ReviewCursorRouter`, and read active snapshots through `UIProvider.current_review_snapshot()` instead of modifying `DashboardKeyGate` or `HotkeysMixin`.
+
 ---
 
 ## 5. Updating for a New Game Patch

@@ -117,6 +117,9 @@ class PollLoopMixin:
         if gate is not None and hasattr(gate, 'configure_boost_guard'):
             if getattr(gate, '_boost_guard_reason', None) in ('docking', 'docking_pad'):
                 gate.configure_boost_guard(active=False, reason='')
+        reset_rc = getattr(self, '_reset_review_cursor', None)
+        if callable(reset_rc):
+            reset_rc()
         if isinstance(self.provider, UIProvider):
             self.provider.reset_ship_computer_state()
 

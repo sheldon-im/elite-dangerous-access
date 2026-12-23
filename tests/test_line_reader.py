@@ -53,7 +53,7 @@ class LineReaderTests(unittest.TestCase):
         gate = DashboardKeyGate()
         self.assertFalse(gate.handle_key(VK_DOWN, True, **ALT))
         gate.configure(line_reader_active=True)
-        for vk, command in ((VK_DOWN, 'hud:line_next'), (VK_UP, 'hud:line_previous')):
+        for vk, command in ((VK_DOWN, 'hud:review_down'), (VK_UP, 'hud:review_up')):
             self.assertTrue(gate.handle_key(vk, True, **ALT))
             self.assertTrue(gate.handle_key(vk, True, **ALT))  # auto-repeat
             self.assertTrue(gate.handle_key(vk, False, **ALT))

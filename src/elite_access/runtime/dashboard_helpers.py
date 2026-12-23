@@ -621,16 +621,24 @@ class DashboardHelpersMixin:
     def _poll_dashboard(self):
         if self.dashboard is None or self.dashboard_gate is None or self.engine is None:
             return
-        self._sync_line_reader()
+        sync_rc = getattr(self, '_sync_review_cursor', None) or getattr(self, '_sync_line_reader', None)
+        if callable(sync_rc):
+            sync_rc()
         self.state['dashboard_gate'] = self.dashboard_gate.status()
         while not self.stop.is_set() and not self.dashboard_gate.commands.empty():
             cmd = self.dashboard_gate.commands.get()
             self.engine.bump_dashboard_revision()
             if cmd == 'force_close':
+                reset_rc = getattr(self, '_reset_review_cursor', None)
+                if callable(reset_rc):
+                    reset_rc()
                 self.dashboard.close(silent=True)
                 self.refresh_speech()
                 continue
             if not self._is_in_game_cockpit():
+                reset_rc = getattr(self, '_reset_review_cursor', None)
+                if callable(reset_rc):
+                    reset_rc()
                 if getattr(self.dashboard, 'is_open', False):
                     self.dashboard.close(silent=True)
                     self.refresh_speech()
