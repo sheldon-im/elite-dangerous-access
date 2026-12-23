@@ -509,7 +509,7 @@ class SpeechService:
                             ok = False
                             cleanup_verified = False
                 with self._cond:
-                    if not cancelled_before_send and ok:
+                    if not cancelled_before_send and ok and self._active_cancelled_seq != utterance_seq:
                         is_focus_msg = self._is_focus(msg)
                         self._last_spoken_was_focus = is_focus_msg
                         self._last_spoken_focus_msg = msg if is_focus_msg else None

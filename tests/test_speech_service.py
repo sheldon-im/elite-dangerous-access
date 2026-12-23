@@ -331,6 +331,8 @@ class SpeechServiceTests(unittest.TestCase):
             is_current=lambda m: valid.get(m.key, False),
             on_message_finished=on_fin,
         )
+        # Allow generous lock-wait headroom for this concurrency test's 0.03s sleep on busy CI runners.
+        svc._BACKEND_LOCK_TIMEOUT_S = 0.5
         try:
             # Part A: In-flight invalid focus cancelled at most once (no duplicate backend.stop()).
             backend.speak_release.clear()
@@ -547,6 +549,72 @@ class SpeechServiceTests(unittest.TestCase):
         finally:
             backend2.release.set()
             self.assertTrue(svc2.stop(1.0)['complete'])
+
+    def test_interrupt_focus_during_inflight_speak_does_not_rearm_last_spoken_focus(self):
+        class _InflightBackend:
+            name = 'fake:inflight'
+            last_error = None
+
+            def __init__(self):
+                self.entered = threading.Event()
+                self.release = threading.Event()
+                self.stops = 0
+
+            def available(self):
+                return True
+
+            def speak(self, text, *, interrupt=False):
+                self.entered.set()
+                self.release.wait(2.0)
+                return 0
+
+            def braille(self, text):
+                return 0
+
+            def stop(self):
+                self.stops += 1
+                return 0
+
+        backend = _InflightBackend()
+        finished = threading.Event()
+        interrupted: list[str] = []
+        svc = SpeechService(
+            backend,
+            is_current=lambda _m: True,
+            on_message_finished=lambda m, _r, _ok: finished.set() if m.key == 'f-race' else None,
+            on_focus_interrupted=lambda m: interrupted.append(m.key),
+        )
+        svc._BACKEND_LOCK_TIMEOUT_S = 0.5
+        try:
+            svc.enqueue([_msg('Options', key='f-race', scope='current_menu')])
+            self.assertTrue(backend.entered.wait(1.0))
+
+            t_int = threading.Thread(target=svc.interrupt_focus, kwargs={'reason': 'navigation_keydown'})
+            t_int.start()
+            # Wait until interrupt_focus marks the active utterance cancelled under _cond.
+            import time
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                with svc._cond:
+                    if svc._active_cancelled_seq == svc._active_seq and svc._active_seq is not None:
+                        break
+                time.sleep(0.002)
+            backend.release.set()
+            t_int.join(2.0)
+            self.assertTrue(finished.wait(2.0))
+
+            with svc._cond:
+                self.assertFalse(svc._last_spoken_was_focus)
+                self.assertIsNone(svc._last_spoken_focus_msg)
+            self.assertEqual(backend.stops, 1)
+            self.assertEqual(interrupted, ['f-race'])
+
+            self.assertFalse(svc.interrupt_focus(reason='navigation_keydown'))
+            self.assertEqual(backend.stops, 1)
+            self.assertEqual(interrupted, ['f-race'])
+        finally:
+            backend.release.set()
+            self.assertTrue(svc.stop(1.0)['complete'])
 
 
 if __name__ == '__main__':
