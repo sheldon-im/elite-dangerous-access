@@ -261,6 +261,83 @@ class TraceTests(unittest.TestCase):
             self.assertEqual(digest, hashlib.sha256(raw_lines[0]).hexdigest())
             self.assertEqual(stored_payload_json, expected_payload_json)
 
+    def test_enable_index_false_skips_sqlite_and_query_raises_trace_error(self):
+        with TraceStore(self.root, "build", "no-index", durable=False, enable_index=False) as store:
+            self.assertIsNone(store._db)
+            self.assertFalse(store.db_path.exists())
+            first = store.append("fixture", "ev", {"n": 1})
+            second = store.append("system", "ev2", {"n": 2})
+            self.assertEqual((first["seq"], second["seq"]), (1, 2))
+            self.assertFalse(store.db_path.exists())
+            with self.assertRaises(TraceError):
+                store.query()
+            path = store.path
+        self.assertFalse((self.root / "no-index" / "index.sqlite3").exists())
+        self.assertFalse((self.root / "no-index" / "index.sqlite3-wal").exists())
+        replayed = replay(path, strict=True)
+        self.assertTrue(replayed.complete)
+        self.assertEqual([r["seq"] for r in replayed], [1, 2])
+
+    def test_max_bytes_caps_without_marking_broken_and_validates_limit(self):
+        with self.assertRaises(ValueError):
+            TraceStore(self.root, "build", "bad-limit", max_bytes=0)
+        with self.assertRaises(ValueError):
+            TraceStore(self.root, "build", "bad-bool", max_bytes=True)
+        with TraceStore(self.root, "build", "capped", durable=False, max_bytes=260) as store:
+            first = store.append("fixture", "ev", {"msg": "x" * 10})
+            self.assertEqual(first["seq"], 1)
+            with self.assertRaises(TraceError):
+                store.append("fixture", "ev", {"msg": "y" * 200})
+            self.assertFalse(store._broken)
+            self.assertTrue(store._capped)
+            # Subsequent appends stay capped and indexed query still succeeds.
+            with self.assertRaises(TraceError):
+                store.append("fixture", "ev", {"msg": "z"})
+            self.assertEqual(len(store.query()), 1)
+            self.assertLessEqual(store.path.stat().st_size, 260)
+
+    def test_close_runs_wal_checkpoint_truncate_when_index_enabled_and_not_broken(self):
+        store = TraceStore(self.root, "build", "wal-ckpt", durable=False)
+        store.append("system", "ev", {"ok": True})
+        executed = []
+        real_db = store._db
+
+        class _SpyDb:
+            def execute(self, sql, *args, **kwargs):
+                executed.append(sql)
+                return real_db.execute(sql, *args, **kwargs)
+
+            def commit(self):
+                return real_db.commit()
+
+            def close(self):
+                return real_db.close()
+
+        store._db = _SpyDb()
+        store.close()
+        self.assertIn("PRAGMA wal_checkpoint(TRUNCATE)", executed)
+
+        # Broken store skips checkpoint during close.
+        broken_store = TraceStore(self.root, "build", "wal-ckpt-broken", durable=False)
+        broken_executed = []
+        real_broken_db = broken_store._db
+
+        class _BrokenSpyDb:
+            def execute(self, sql, *args, **kwargs):
+                broken_executed.append(sql)
+                return real_broken_db.execute(sql, *args, **kwargs)
+
+            def commit(self):
+                return real_broken_db.commit()
+
+            def close(self):
+                return real_broken_db.close()
+
+        broken_store._db = _BrokenSpyDb()
+        broken_store._broken = True
+        broken_store.close()
+        self.assertNotIn("PRAGMA wal_checkpoint(TRUNCATE)", broken_executed)
+
 
 if __name__ == "__main__":
     unittest.main()

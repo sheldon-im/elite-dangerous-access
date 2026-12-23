@@ -58,7 +58,14 @@ class SessionBootstrapMixin:
                 'Unexpected extra DLL found in the install folder; product launch aborted.',
             ))
         _prune_old_sessions(self.project / 'runtime' / 'sessions', current_session_id=self.state['session_id'])
-        self.store = TraceStore(self.session, self.install['build_id'], self.state['session_id'], durable=False)
+        self.store = TraceStore(
+            self.session,
+            self.install['build_id'],
+            self.state['session_id'],
+            durable=False,
+            enable_index=False,
+            max_bytes=128 * 1024 * 1024,
+        )
         self.state['trace_path'] = str(self.store.path)
         bindings = read_bindings(install_root=Path(self.install['install_root']))
         self.bindings = bindings

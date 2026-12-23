@@ -1,8 +1,10 @@
 """ProductWorker lifecycle, ownership checks, state publishing, and settings helpers."""
 from __future__ import annotations
 
+import json
 import queue
 import shutil
+import sqlite3
 import sys
 import time
 from datetime import datetime, timezone
@@ -15,7 +17,9 @@ from ..launcher_settings import LauncherSettings, VALID_VERBOSITIES
 from ..menu_acquisition import AcquisitionEvent, HostContextProof
 from ..process_control import _RunningOwnerResult, same_identity
 from ..product_provider import ProductContext
+from ..protocol import ProtocolError, SOURCES, _text, parse_timestamp, utc_now
 from ..speech_service import PrismBackend
+from ..trace import TraceError
 from ..ui import UIProvider
 from ..windows import StopHotkey
 from ..windows_input_observer import OWNER_EXITED, OWNER_STOPPING, _OwnerCheckFailure
@@ -450,10 +454,64 @@ class LifecycleMixin:
         if changed:
             self._last_dashboard_sync_key = None
 
+    def _in_memory_record(self, source, kind, payload, *, observed_at=None):
+        raw_build_id = getattr(self.store, 'build_id', None)
+        raw_session_id = getattr(self.store, 'session_id', None)
+        build_id = (raw_build_id if isinstance(raw_build_id, str) and raw_build_id.strip()
+                    else self.state.get('build_id') or 'unknown')
+        session_id = (raw_session_id if isinstance(raw_session_id, str) and raw_session_id.strip()
+                      else self.state.get('session_id') or 'unknown')
+        ts = observed_at or utc_now()
+        _text(build_id, 'build_id', limit=256)
+        _text(session_id, 'session_id', limit=256)
+        _text(kind, 'kind', limit=128)
+        if observed_at:
+            parse_timestamp(ts)
+        if not isinstance(source, str) or source not in SOURCES:
+            raise ProtocolError('unknown observation source')
+        if not isinstance(payload, dict):
+            raise ProtocolError('payload must be an object')
+        try:
+            encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+            frozen_payload = json.loads(encoded)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ProtocolError('payload must contain finite JSON values') from exc
+        if frozen_payload != payload:
+            raise ProtocolError('payload must use JSON object keys and values')
+        events_count = self.state.get('events', 0)
+        store_seq = getattr(self.store, '_seq', 0)
+        prev_seq = max(
+            getattr(self, '_last_record_seq', 0),
+            events_count if type(events_count) is int else 0,
+            store_seq if type(store_seq) is int else 0,
+        )
+        seq = prev_seq + 1
+        self._last_record_seq = seq
+        return {
+            'schema': 1,
+            'build_id': build_id,
+            'session_id': session_id,
+            'seq': seq,
+            'observed_at': ts,
+            'source': source,
+            'kind': kind,
+            'payload': frozen_payload,
+        }
+
     def record(self, source, kind, payload, *, observed_at=None):
         if self.store is None:
             return None
-        event = self.store.append(source, kind, payload, observed_at=observed_at)
+        if getattr(self, '_trace_degraded', False):
+            return self._in_memory_record(source, kind, payload, observed_at=observed_at)
+        try:
+            event = self.store.append(source, kind, payload, observed_at=observed_at)
+        except (TraceError, OSError, sqlite3.Error) as error:
+            self._trace_degraded = True
+            self.state['trace_degraded'] = True
+            self.state['trace_error'] = type(error).__name__
+            return self._in_memory_record(source, kind, payload, observed_at=observed_at)
+        if isinstance(event, dict) and type(event.get('seq')) is int:
+            self._last_record_seq = max(getattr(self, '_last_record_seq', 0), event['seq'])
         self.state['events'] += 1
         return event
 

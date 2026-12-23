@@ -182,7 +182,8 @@ class ProductWorkerTests(unittest.TestCase):
         self.assertTrue(self.worker.start_cycle())
         self.worker.store.append.side_effect = OSError('trace write failed')
         self.assertTrue(self.worker.pause())
-        self.assertEqual(self.worker.state['stop_record_error'], 'OSError')
+        self.assertTrue(self.worker.state['trace_degraded'])
+        self.assertEqual(self.worker.state['trace_error'], 'OSError')
         self.assertEqual(self.worker.state['cleanup_state'], 'complete')
         self.assertIsNone(self.worker.engine)
         self.assertIs(self.worker.owned_handle, self.handle)
@@ -704,14 +705,13 @@ class ProductWorkerTests(unittest.TestCase):
         transport.speak.reset_mock()
         old_append = self.worker.store.append.side_effect
         self.worker.store.append.side_effect = OSError('invented trace failure')
-        self.assertFalse(self.worker.pause(speech_timeout=1))
-        self.assertIs(self.worker.speech, speech)
-        self.assertIs(self.worker.transport, transport)
-        transport.speak.assert_not_called()
-        self.worker.store.append.side_effect = old_append
+        # Trace I/O errors degrade in memory so speech cleanup finishes and handle stays retained.
         self.assertTrue(self.worker.pause(speech_timeout=1))
+        self.assertTrue(self.worker.state['trace_degraded'])
+        self.assertEqual(self.worker.state['trace_error'], 'OSError')
         self.assertIsNone(self.worker.speech)
         self.handle.close.assert_not_called()
+        self.worker.store.append.side_effect = old_append
 
     def test_queue_gets_current_engine_and_exact_retained_owner_validation(self):
         transport = self.real_speech_transport()
@@ -3579,6 +3579,127 @@ class ProductPolicyTests(unittest.TestCase):
             'run',
         ):
             self.assertTrue(callable(getattr(product.ProductWorker, attr, None)))
+
+    def test_bootstrap_configures_trace_store_without_index_and_with_128mb_cap(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = {
+                'mode': 'product',
+                'session_id': 'sess-trace-cfg',
+                'project': tmpdir,
+                'attach_existing': True,
+                'auto_launch': False,
+            }
+            worker = product.ProductWorker(cfg)
+            exe_path = Path(tmpdir) / 'EliteDangerous64.exe'
+            exe_path.write_bytes(b'MZ-stub')
+            install = {
+                'install_root': tmpdir,
+                'executable': str(exe_path),
+                'build_id': 'build-1',
+                'present_additions': [],
+                'launcher': str(Path(tmpdir) / 'EDLaunch.exe'),
+            }
+            fake_sig = common.executable_signature(exe_path)
+            fake_identity = {'pid': 1, 'creation': 1, 'path': install['executable']}
+            ro_handle = Mock(
+                can_terminate=False,
+                can_read_memory=True,
+                probe=Mock(return_value={'status': 'running', 'running': True, 'handle_verified': True, 'identity': fake_identity}),
+                matches=Mock(return_value=True),
+            )
+            with patch.object(session_bootstrap, 'discover_install', return_value=install), \
+                 patch.object(session_bootstrap, 'read_bindings', return_value={}), \
+                 patch.object(session_bootstrap, 'TraceStore', return_value=Mock(path='fixture-trace')) as trace_cls, \
+                 patch.object(session_bootstrap, 'processes', return_value=[fake_identity]), \
+                 patch.object(common, 'verify_executable', return_value=fake_sig), \
+                 patch.object(OwnedProcessHandle, 'attach_readonly', return_value=ro_handle), \
+                 patch.object(worker, 'prepare_output'):
+                worker.bootstrap()
+            trace_cls.assert_called_once()
+            _, kwargs = trace_cls.call_args
+            self.assertEqual(kwargs['durable'], False)
+            self.assertEqual(kwargs['enable_index'], False)
+            self.assertEqual(kwargs['max_bytes'], 128 * 1024 * 1024)
+
+    def test_record_degrades_on_trace_io_sqlite_errors_but_propagates_value_errors(self):
+        import sqlite3
+        from elite_access.official_data import OfficialOrigin, OfficialSample
+        from elite_access.official_ingress import append_official_sample
+        from elite_access.protocol import Observation, ProtocolError
+        from elite_access.trace import TraceError
+
+        for exc_factory, expected_name in (
+            (lambda: TraceError('Trace size limit reached'), 'TraceError'),
+            (lambda: OSError('disk full'), 'OSError'),
+            (lambda: sqlite3.OperationalError('db locked'), 'OperationalError'),
+        ):
+            with self.subTest(error=expected_name), tempfile.TemporaryDirectory() as tmpdir:
+                worker = product.ProductWorker({
+                    'mode': 'product', 'session_id': f'sess-{expected_name}', 'project': tmpdir,
+                    'auto_launch': False,
+                })
+                worker.state['build_id'] = 'build-1'
+                worker.store = Mock(build_id='build-1', session_id=f'sess-{expected_name}', _seq=5)
+                worker.state['events'] = 5
+                worker.store.append.side_effect = exc_factory()
+
+                ts = '2026-12-01T00:00:00Z'
+                payload = {'event': 'Docked', 'timestamp': ts, 'StarSystem': 'Sol'}
+                import hashlib, json
+                canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+                digest = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+                origin = OfficialOrigin(
+                    source='journal', reader_run_id='a' * 32, path=str(Path(tmpdir).absolute() / 'Journal.01.log'),
+                    device_id='0x1', file_id='0x2', identity_method='os.fstat.st_dev_st_ino',
+                    continuity_epoch=1, continuity_reason='new_file', start_offset=0, end_offset=10,
+                    raw_sha256=digest, canonical_payload_sha256=digest,
+                    read_started_monotonic_ns=1, read_completed_monotonic_ns=2,
+                    read_completed_at=ts, revision=1,
+                )
+                sample = OfficialSample(payload, origin)
+                event = append_official_sample(worker.record, sample, source='journal', reader_run_id='a' * 32)
+                obs = Observation.from_dict(event)
+                self.assertEqual(obs.seq, 6)
+                self.assertEqual(obs.source, 'journal')
+                self.assertEqual(obs.kind, 'Docked')
+                self.assertTrue(worker._trace_degraded)
+                self.assertTrue(worker.state['trace_degraded'])
+                self.assertEqual(worker.state['trace_error'], expected_name)
+                # Subsequent degraded call remains strictly monotonic without retrying broken store.
+                worker.store.append.assert_called_once()
+                second = worker.record('system', 'followup', {'ok': True})
+                self.assertEqual(Observation.from_dict(second).seq, 8)  # receipt used seq 7
+
+        # ValueError / ProtocolError must never be swallowed.
+        for bad_exc in (ValueError('bad value'), ProtocolError('bad protocol')):
+            with self.subTest(propagate=type(bad_exc).__name__), tempfile.TemporaryDirectory() as tmpdir:
+                worker = product.ProductWorker({
+                    'mode': 'product', 'session_id': f'sess-prop-{type(bad_exc).__name__}', 'project': tmpdir,
+                    'auto_launch': False,
+                })
+                worker.store = Mock(build_id='build-1', session_id='s', _seq=0)
+                worker.store.append.side_effect = bad_exc
+                with self.assertRaises(type(bad_exc)):
+                    worker.record('system', 'bad', {})
+                self.assertFalse(getattr(worker, '_trace_degraded', False))
+
+    def test_poll_companions_drains_reader_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            worker = product.ProductWorker({
+                'mode': 'product', 'session_id': 'sess-comp-drain', 'project': tmpdir,
+                'auto_launch': False,
+            })
+            worker.engine = Mock()
+            drained = []
+            reader = Mock(
+                poll_snapshot=Mock(return_value=None),
+                latest=Mock(return_value=None),
+                drain_diagnostics=Mock(side_effect=lambda: drained.append(True) or []),
+            )
+            worker.companion_readers = [('Cargo', reader)]
+            worker._poll_companions(1.0)
+            self.assertEqual(len(drained), 1)
+            reader.drain_diagnostics.assert_called_once()
 
 
 if __name__ == '__main__':

@@ -156,11 +156,14 @@ def replay(path: str | Path, *, strict: bool = False) -> ReplayResult:
 class TraceStore:
     """One writer per session. JSONL is authoritative; SQLite can be rebuilt."""
 
-    def __init__(self, root: str | Path, build_id: str, session_id: str, *, durable: bool = True):
+    def __init__(self, root: str | Path, build_id: str, session_id: str, *, durable: bool = True,
+                 enable_index: bool = True, max_bytes: int | None = None):
         if not isinstance(build_id, str) or not build_id.strip():
             raise ValueError("build_id is required")
         if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", session_id):
             raise ValueError("session_id must be a safe directory name")
+        if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
+            raise ValueError("max_bytes must be a positive integer")
         self.root = Path(root).resolve()
         self.directory = self.root / session_id
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -170,9 +173,12 @@ class TraceStore:
         self.db_path = self.directory / "index.sqlite3"
         self.build_id, self.session_id = build_id, session_id
         self.durable = durable
+        self.enable_index = bool(enable_index)
+        self.max_bytes = max_bytes
         self._guard = threading.RLock()
         self._closed = False
         self._broken = False
+        self._capped = False
         self._lease = FileLease(self.directory / ".writer.lock")
         self._stream = None
         self._db = None
@@ -185,19 +191,21 @@ class TraceStore:
             self._seq = len(existing.records)
             self._stream = self.path.open("ab")
             self._expected_size = self._stream.tell()
-            self._db = sqlite3.connect(self.db_path, timeout=5, check_same_thread=False)
-            self._db.execute("PRAGMA journal_mode=WAL")
-            self._db.execute("PRAGMA synchronous=FULL" if self.durable else "PRAGMA synchronous=NORMAL")
-            self._db.execute("CREATE TABLE IF NOT EXISTS observations (seq INTEGER PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, observed_at TEXT NOT NULL, file_offset INTEGER NOT NULL, byte_length INTEGER NOT NULL, sha256 TEXT NOT NULL, payload_json TEXT NOT NULL)")
-            self._db.execute("CREATE INDEX IF NOT EXISTS observation_kind ON observations(source, kind, seq)")
-            # Rebuild after a crash between durable JSONL append and index commit.
-            with self._db:
-                self._db.execute("DELETE FROM observations")
-                with self.path.open("rb") as original:
-                    for record in existing.records:
-                        offset = original.tell()
-                        raw = original.readline()
-                        self._index(record, offset, raw)
+            self._capped = self.max_bytes is not None and self._expected_size >= self.max_bytes
+            if self.enable_index:
+                self._db = sqlite3.connect(self.db_path, timeout=5, check_same_thread=False)
+                self._db.execute("PRAGMA journal_mode=WAL")
+                self._db.execute("PRAGMA synchronous=FULL" if self.durable else "PRAGMA synchronous=NORMAL")
+                self._db.execute("CREATE TABLE IF NOT EXISTS observations (seq INTEGER PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, observed_at TEXT NOT NULL, file_offset INTEGER NOT NULL, byte_length INTEGER NOT NULL, sha256 TEXT NOT NULL, payload_json TEXT NOT NULL)")
+                self._db.execute("CREATE INDEX IF NOT EXISTS observation_kind ON observations(source, kind, seq)")
+                # Rebuild after a crash between durable JSONL append and index commit.
+                with self._db:
+                    self._db.execute("DELETE FROM observations")
+                    with self.path.open("rb") as original:
+                        for record in existing.records:
+                            offset = original.tell()
+                            raw = original.readline()
+                            self._index(record, offset, raw)
         except BaseException:
             self.close()
             raise
@@ -219,6 +227,8 @@ class TraceStore:
         with self._guard:
             if self._closed or self._broken:
                 raise TraceError("Trace is closed or requires recovery")
+            if self._capped:
+                raise TraceError("Trace size limit reached")
             ts = observed_at or utc_now()
             _text(self.build_id, "build_id", limit=256)
             _text(self.session_id, "session_id", limit=256)
@@ -235,6 +245,9 @@ class TraceStore:
             raw = (json.dumps(record, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode("utf-8")
             if len(raw) > MAX_RECORD_BYTES:
                 raise ValueError("Observation exceeds record size limit")
+            if self.max_bytes is not None and self._expected_size + len(raw) > self.max_bytes:
+                self._capped = True
+                raise TraceError("Trace size limit reached")
             if os.fstat(self._stream.fileno()).st_size != self._expected_size:
                 self._broken = True
                 raise TraceIntegrityError("Trace size changed outside this writer")
@@ -244,21 +257,22 @@ class TraceStore:
                 self._stream.flush()
                 if self.durable:
                     os.fsync(self._stream.fileno())
-                self._index(record, offset, raw, payload_json=payload_json)
-                if self.durable:
-                    self._db.commit()
-                    self._pending_commits = 0
-                    self._first_uncommitted_mono = 0.0
-                else:
-                    now = time.monotonic()
-                    if self._pending_commits == 0:
-                        self._first_uncommitted_mono = now
-                    self._pending_commits += 1
-                    if (self._pending_commits >= _BATCH_COMMIT_COUNT
-                            or (now - self._first_uncommitted_mono) >= _BATCH_COMMIT_INTERVAL_S):
+                if self._db is not None:
+                    self._index(record, offset, raw, payload_json=payload_json)
+                    if self.durable:
                         self._db.commit()
                         self._pending_commits = 0
                         self._first_uncommitted_mono = 0.0
+                    else:
+                        now = time.monotonic()
+                        if self._pending_commits == 0:
+                            self._first_uncommitted_mono = now
+                        self._pending_commits += 1
+                        if (self._pending_commits >= _BATCH_COMMIT_COUNT
+                                or (now - self._first_uncommitted_mono) >= _BATCH_COMMIT_INTERVAL_S):
+                            self._db.commit()
+                            self._pending_commits = 0
+                            self._first_uncommitted_mono = 0.0
                 self._seq += 1
                 self._expected_size += len(raw)
             except BaseException:
@@ -272,6 +286,8 @@ class TraceStore:
         with self._guard:
             if self._closed or self._broken:
                 raise TraceError("Trace is closed or requires recovery")
+            if not self.enable_index or self._db is None:
+                raise TraceError("Trace index is disabled")
             self._commit_pending()
             clauses, parameters = [], []
             for column, value in (("source", source), ("kind", kind)):
@@ -323,6 +339,12 @@ class TraceStore:
                         finally:
                             self._pending_commits = 0
                             self._first_uncommitted_mono = 0.0
+                        execute = getattr(self._db, "execute", None)
+                        if self.enable_index and callable(execute):
+                            try:
+                                execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                            except (OSError, sqlite3.Error):
+                                pass
             finally:
                 try:
                     if self._db is not None:
