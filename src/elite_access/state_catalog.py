@@ -658,7 +658,12 @@ class StateCatalog:
         status, value, reason = 'unknown', None, 'not_observed'
         primary = None
         current = [e for e in evidence if e.value is not None and self._current(e, now=now)]
-        available = current or [e for e in evidence if e.value is not None]
+        if current:
+            available = current
+        else:
+            historical = [e for e in evidence if e.value is not None]
+            non_invalidated = [e for e in historical if not e.invalidated]
+            available = non_invalidated or historical
         if available:
             primary = max(available, key=lambda e: (_parse_ts(e.source_timestamp), e.seq))
             primary_local = self._source_local_time(primary.source, primary.source_timestamp)

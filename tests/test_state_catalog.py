@@ -530,6 +530,17 @@ class StateCatalogTests(unittest.TestCase):
             self.assertEqual((DEFINITIONS['docking.pad'].label, DEFINITIONS['docking.pad'].unit), ('Landing pad', None))
             self.assertIsNone(self.engine.read_state('flight.speed').unit)
 
+    def test_historical_prefers_non_invalidated_evidence_over_invalidated_peer(self):
+        self.engine.consume(self.journal('Docked', StarSystem='Sol', StationName='Galileo'))
+        self.now += timedelta(seconds=2)
+        self.engine.consume(self.status(Flags=1 << 24))
+        self.assertEqual(self.engine.read_state('vehicle.docked').status, 'conflict')
+        # Invalidate status only, then let journal TTL expire so neither source is current.
+        self.engine.invalidate_official_source('status', 'invalid_status_snapshot')
+        self.now += timedelta(seconds=10)
+        docked = self.engine.read_state('vehicle.docked')
+        self.assertEqual((docked.status, docked.value, docked.source), ('last_known', True, 'journal'))
+
 
 class SpeechLeaseTests(unittest.TestCase):
     def test_round_trip_keeps_exact_lease_and_rejects_bad_shapes(self):
