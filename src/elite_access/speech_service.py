@@ -190,6 +190,8 @@ class SpeechService:
         self._active_msg: SpeechMessage | None = None
         self._active_seq: int | None = None
         self._active_cancelled_seq: int | None = None
+        self._active_cancel_stopped_seq: int | None = None
+        self._active_cancel_reason: str | None = None
         self._last_spoken_was_focus = False
         self._last_spoken_focus_msg: SpeechMessage | None = None
         self._last_spoken_scope: str | None = None
@@ -313,6 +315,7 @@ class SpeechService:
                     cancelled_key = self._active_msg.key
                     interrupted_msg = self._active_msg
                     self._active_cancelled_seq = self._active_seq
+                    self._active_cancel_reason = reason
                     self._last_spoken_was_focus = False
                     self._last_spoken_focus_msg = None
                     self._last_spoken_scope = None
@@ -326,24 +329,32 @@ class SpeechService:
                 self._last_spoken_focus_msg = None
                 self._last_spoken_scope = None
                 self._last_spoken_priority = 0
+        fired_stop = False
         if should_stop and self._backend_lock.acquire(timeout=self._BACKEND_LOCK_TIMEOUT_S):
             try:
                 still_target = False
                 with self._cond:
+                    already_stopped = (self._active_cancel_stopped_seq == target_seq)
                     if (not self._closing and not self._failed
-                            and self._utterance_seq == target_seq):
+                            and self._utterance_seq == target_seq
+                            and not already_stopped):
                         still_target = (not is_completed_focus) or (not self._pending)
+                        if still_target:
+                            self._active_cancel_stopped_seq = target_seq
                 if still_target:
                     try:
                         self.backend.stop()
                         stopped = True
+                        fired_stop = True
                     except Exception:
                         pass
                     with self._cond:
                         self._record('speech_cancelled', key=cancelled_key, reason=reason)
+                elif already_stopped:
+                    stopped = True
             finally:
                 self._backend_lock.release()
-        if stopped and interrupted_msg is not None and self.on_focus_interrupted is not None:
+        if fired_stop and interrupted_msg is not None and self.on_focus_interrupted is not None:
             try:
                 self.on_focus_interrupted(interrupted_msg)
             except Exception:
@@ -371,6 +382,7 @@ class SpeechService:
                     target_key = self._active_msg.key
                     target_msg = self._active_msg
                     self._active_cancelled_seq = target_seq
+                    self._active_cancel_reason = 'focus_expired'
             status = self._status_locked()
         if target_seq is not None:
             should_stop = False
@@ -380,8 +392,10 @@ class SpeechService:
                     with self._cond:
                         if (not self._closing
                                 and self._utterance_seq == target_seq
+                                and self._active_cancel_stopped_seq != target_seq
                                 and ('focus', '') not in self._pending):
                             should_stop = True
+                            self._active_cancel_stopped_seq = target_seq
                         status = self._status_locked()
                     if should_stop:
                         try:
@@ -457,6 +471,7 @@ class SpeechService:
                 started_perf_ns = time.perf_counter_ns()
                 started_at, started_ns = _event_time()
                 cancelled_before_send = False
+                cancelled_in_flight = False
                 with self._backend_lock:
                     with self._cond:
                         cancelled_before_send = (
@@ -488,7 +503,28 @@ class SpeechService:
                         try:
                             status_code = self.backend.speak(msg.text, interrupt=interrupt)
                             if status_code == 0:
-                                self.backend.braille(msg.text)
+                                skip_braille = False
+                                stop_in_flight = False
+                                cancel_reason: str | None = None
+                                with self._cond:
+                                    is_cancelled = (self._active_cancelled_seq == utterance_seq)
+                                    skip_braille = is_cancelled or self._closing
+                                    if (is_cancelled and not self._closing
+                                            and self._active_cancel_stopped_seq != utterance_seq
+                                            and ('focus', '') not in self._pending):
+                                        stop_in_flight = True
+                                        cancel_reason = self._active_cancel_reason or 'cancelled'
+                                        self._active_cancel_stopped_seq = utterance_seq
+                                if stop_in_flight:
+                                    try:
+                                        self.backend.stop()
+                                        cancelled_in_flight = True
+                                    except Exception:
+                                        pass
+                                    with self._cond:
+                                        self._record('speech_cancelled', key=msg.key, reason=cancel_reason)
+                                elif not skip_braille:
+                                    self.backend.braille(msg.text)
                             result = {
                                 'outcome': 'completed' if status_code == 0 else 'failed',
                                 'status_code': status_code,
@@ -524,6 +560,11 @@ class SpeechService:
                     if not ok and not cancelled_before_send:
                         self._last_error = result.get('error_type') or 'speech_failed'
                     self._cond.notify_all()
+                if cancelled_in_flight and self.on_focus_interrupted is not None:
+                    try:
+                        self.on_focus_interrupted(msg)
+                    except Exception:
+                        pass
                 if self.on_message_finished is not None:
                     try:
                         self.on_message_finished(msg, result, cleanup_verified)

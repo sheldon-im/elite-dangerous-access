@@ -488,6 +488,7 @@ class SpeechServiceTests(unittest.TestCase):
             def __init__(self):
                 self.entered = threading.Event()
                 self.release = threading.Event()
+                self.brailles: list[str] = []
                 self.stops = 0
 
             def available(self):
@@ -499,15 +500,24 @@ class SpeechServiceTests(unittest.TestCase):
                 return 0
 
             def braille(self, text):
+                self.brailles.append(text)
                 return 0
 
             def stop(self):
                 self.stops += 1
                 return 0
 
-        # 1. interrupt_focus cancels pending focus and marks _active_cancelled_seq without deadlocking.
+        # 1. interrupt_focus cancels pending focus, marks _active_cancelled_seq without deadlocking,
+        #    and _run() skips braille and delivers the deferred stop once speak() returns.
         backend = _BusyBackend()
-        svc = SpeechService(backend, is_current=lambda _m: True)
+        finished1 = threading.Event()
+        interrupted1: list[str] = []
+        svc = SpeechService(
+            backend,
+            is_current=lambda _m: True,
+            on_message_finished=lambda m, _r, _ok: finished1.set() if m.key == 'f-active' else None,
+            on_focus_interrupted=lambda m: interrupted1.append(m.key),
+        )
         try:
             svc.enqueue([_msg('ActiveFocus', key='f-active', scope='current_menu')])
             self.assertTrue(backend.entered.wait(1.0))
@@ -524,14 +534,32 @@ class SpeechServiceTests(unittest.TestCase):
             with svc._cond:
                 self.assertNotIn(('focus', ''), svc._pending)
                 self.assertEqual(svc._active_cancelled_seq, active_seq)
+            backend.release.set()
+            self.assertTrue(finished1.wait(2.0))
+            self.assertEqual(backend.brailles, [])
+            self.assertEqual(backend.stops, 1)
+            self.assertEqual(interrupted1, ['f-active'])
+            with svc._cond:
+                self.assertFalse(svc._last_spoken_was_focus)
+            cancelled1 = [r for r in svc.drain_results() if r['kind'] == 'speech_cancelled']
+            self.assertEqual(len(cancelled1), 1)
+            self.assertEqual(cancelled1[0]['reason'], 'navigation_keydown')
         finally:
             backend.release.set()
             self.assertTrue(svc.stop(1.0)['complete'])
 
-        # 2. refresh() marks _active_cancelled_seq even when _backend_lock is stalled.
+        # 2. refresh() marks _active_cancelled_seq even when _backend_lock is stalled,
+        #    and _run() skips braille and delivers the deferred stop once speak() returns.
         backend2 = _BusyBackend()
+        finished2 = threading.Event()
+        interrupted2: list[str] = []
         valid = {'r-active': True}
-        svc2 = SpeechService(backend2, is_current=lambda m: valid.get(m.key, False))
+        svc2 = SpeechService(
+            backend2,
+            is_current=lambda m: valid.get(m.key, False),
+            on_message_finished=lambda m, _r, _ok: finished2.set() if m.key == 'r-active' else None,
+            on_focus_interrupted=lambda m: interrupted2.append(m.key),
+        )
         try:
             svc2.enqueue([_msg('ActiveRefresh', key='r-active', scope='current_menu')])
             self.assertTrue(backend2.entered.wait(1.0))
@@ -546,6 +574,16 @@ class SpeechServiceTests(unittest.TestCase):
             self.assertEqual(status['active_key'], 'r-active')
             with svc2._cond:
                 self.assertEqual(svc2._active_cancelled_seq, active_seq2)
+            backend2.release.set()
+            self.assertTrue(finished2.wait(2.0))
+            self.assertEqual(backend2.brailles, [])
+            self.assertEqual(backend2.stops, 1)
+            self.assertEqual(interrupted2, ['r-active'])
+            with svc2._cond:
+                self.assertFalse(svc2._last_spoken_was_focus)
+            cancelled2 = [r for r in svc2.drain_results() if r['kind'] == 'speech_cancelled']
+            self.assertEqual(len(cancelled2), 1)
+            self.assertEqual(cancelled2[0]['reason'], 'focus_expired')
         finally:
             backend2.release.set()
             self.assertTrue(svc2.stop(1.0)['complete'])
