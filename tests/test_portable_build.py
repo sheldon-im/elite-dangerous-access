@@ -37,7 +37,10 @@ class PortableReleasePipelineTests(unittest.TestCase):
         ps1 = (REPO_ROOT / 'scripts' / 'build_portable.ps1').read_text(encoding='utf-8')
         self.assertIn('--managed-python', ps1)
         self.assertIn('--no-project', ps1)
+        self.assertIn('.python-version', ps1)
         self.assertIn('uv export --frozen --no-dev --no-emit-project', ps1)
+        self.assertNotIn('--no-hashes', ps1)
+        self.assertIn("'--require-hashes'", ps1)
         self.assertIn('GetUnresolvedProviderPathFromPSPath', ps1)
         self.assertIn('^[0-9]+\\.[0-9]+\\.[0-9]+', ps1)
         self.assertIn('elite_access_portable.pth', ps1)
@@ -45,6 +48,7 @@ class PortableReleasePipelineTests(unittest.TestCase):
             self.assertIn(f"'{pkg}'", ps1)
         self.assertIn('import native.data_flow', ps1)
         self.assertIn('from native.build_profiles import load_build_profile', ps1)
+        self.assertIn('.glob("*.json")', ps1)
         self.assertIn('prism.dll', ps1)
         self.assertNotIn('nvdaControllerClient.dll', ps1)
         self.assertIn('THIRD-PARTY-NOTICES.md', ps1)
@@ -132,6 +136,10 @@ class PortableReleasePipelineTests(unittest.TestCase):
     def test_pr_hygiene_tracks_third_party_notices_pair(self):
         hygiene = (REPO_ROOT / 'scripts' / 'check_pr_hygiene.py').read_text(encoding='utf-8')
         self.assertIn("('THIRD-PARTY-NOTICES.md', 'THIRD-PARTY-NOTICES-kr.md')", hygiene)
+
+    def test_python_version_pinned_to_exact_patch(self):
+        pinned = (REPO_ROOT / '.python-version').read_text(encoding='utf-8').strip()
+        self.assertRegex(pinned, r'^3\.11\.\d+$')
 
 
 if __name__ == '__main__':

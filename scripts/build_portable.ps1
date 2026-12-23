@@ -102,8 +102,16 @@ New-Item -ItemType Directory -Force -Path $stageRoot, $workRoot | Out-Null
 # 1. Ensure standalone managed CPython 3.11 is available (never copy a local .venv)
 Push-Location $repoRoot
 try {
-    Invoke-Checked -FilePath 'uv' -Arguments @('python', 'install', '3.11', '--managed-python') -Label 'Ensure standalone managed CPython 3.11'
-    $uvPyRaw = @(& uv python find --managed-python --no-project 3.11)
+    $pythonSpec = '3.11'
+    $pyVersionFile = Join-Path $repoRoot '.python-version'
+    if (Test-Path $pyVersionFile) {
+        $rawSpec = (Get-Content -Path $pyVersionFile -Raw -Encoding UTF8).Trim()
+        if ($rawSpec -match '^3\.11(?:\.\d+)?$') {
+            $pythonSpec = $rawSpec
+        }
+    }
+    Invoke-Checked -FilePath 'uv' -Arguments @('python', 'install', $pythonSpec, '--managed-python') -Label "Ensure standalone managed CPython $pythonSpec"
+    $uvPyRaw = @(& uv python find --managed-python --no-project $pythonSpec)
     if ($LASTEXITCODE -ne 0 -or $uvPyRaw.Count -eq 0) {
         throw 'Failed to locate managed CPython 3.11 interpreter.'
     }
@@ -128,7 +136,7 @@ try {
     # 2. Export exact locked production dependencies from uv.lock
     $reqPath = Join-Path $workRoot 'requirements.locked.txt'
     Write-Host '==> Export locked dependencies from uv.lock'
-    $exportOut = & uv export --frozen --no-dev --no-emit-project --no-hashes
+    $exportOut = & uv export --frozen --no-dev --no-emit-project
     if ($LASTEXITCODE -ne 0) {
         throw "uv export failed with exit code $LASTEXITCODE"
     }
@@ -155,6 +163,7 @@ try {
         '--python', $stagePythonExe,
         '--target', $sitePackages,
         '--no-deps',
+        '--require-hashes',
         '--requirements', $reqPath
     ) -Label 'Install locked wheels into bundled Python'
 
@@ -398,12 +407,14 @@ assert callable(native.data_flow.is_native_data_flow_build_supported)
 import native.radar_bridge
 import native.docking_bridge
 import native.collision_bridge
-from native.build_profiles import load_build_profile
-_bp = load_build_profile("b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae")
-assert _bp is not None and _bp.game_version == "4.5.0.2", f"bundled build profile missing: {_bp!r}"
-from elite_access.ui import _resolve_collector_binary
-
 root = Path(sys.argv[1]).resolve()
+from native.build_profiles import load_build_profile
+_profile_files = sorted((root / "native" / "profiles").glob("*.json"))
+assert len(_profile_files) > 0, "no bundled build profiles staged"
+for _pf in _profile_files:
+    _bp = load_build_profile(_pf.stem)
+    assert _bp is not None and _bp.build_id == _pf.stem, f"bundled build profile invalid: {_pf.name} -> {_bp!r}"
+from elite_access.ui import _resolve_collector_binary
 pkg = Path(elite_access.__file__).resolve()
 assert pkg.is_relative_to(root), f"elite_access leaked outside portable root: {pkg}"
 collector, sha = _resolve_collector_binary(root)

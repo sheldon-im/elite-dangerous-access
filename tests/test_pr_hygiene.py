@@ -107,6 +107,43 @@ class PRHygieneTests(unittest.TestCase):
             self.assertIn('[bilingual-docs]', viols[0])
             self.assertIn('README-kr.md', viols[0])
 
+    def test_bilingual_doc_deletion_and_new_unpaired_docs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = _init_repo(root)
+            (root / 'README-kr.md').unlink()
+            _git(root, 'rm', 'README-kr.md')
+            _git(root, 'commit', '-m', 'delete kr readme only')
+            head_del = _git(root, 'rev-parse', 'HEAD')
+            viols_del = check_pr_hygiene.check_hygiene(root, base, head_del)
+            self.assertTrue(any('[bilingual-docs]' in v and 'README-kr.md' in v for v in viols_del), viols_del)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = _init_repo(root)
+            (root / 'docs').mkdir()
+            (root / 'docs' / 'GUIDE.md').write_text('# Guide\n', encoding='utf-8')
+            (root / 'NEWTOP.md').write_text('# Top\n', encoding='utf-8')
+            _git(root, 'add', '.')
+            _git(root, 'commit', '-m', 'add unpaired docs')
+            head_add = _git(root, 'rev-parse', 'HEAD')
+            pub_viols = check_pr_hygiene.check_hygiene(root, base, head_add, is_public=True)
+            self.assertTrue(any('docs/GUIDE-kr.md' in v for v in pub_viols), pub_viols)
+            self.assertTrue(any('NEWTOP-kr.md' in v for v in pub_viols), pub_viols)
+            int_viols = check_pr_hygiene.check_hygiene(root, base, head_add, is_public=False)
+            self.assertFalse(any('[bilingual-docs]' in v for v in int_viols), int_viols)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = _init_repo(root)
+            (root / 'docs').mkdir()
+            (root / 'docs' / 'GUIDE.md').write_text('# Guide\n', encoding='utf-8')
+            (root / 'docs' / 'GUIDE-kr.md').write_text('# 가이드\n', encoding='utf-8')
+            _git(root, 'add', '.')
+            _git(root, 'commit', '-m', 'add paired docs')
+            head_pair = _git(root, 'rev-parse', 'HEAD')
+            self.assertEqual(check_pr_hygiene.check_hygiene(root, base, head_pair, is_public=True), [])
+
     def test_forbidden_patterns_and_public_private_re_import(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
