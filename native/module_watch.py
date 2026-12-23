@@ -21,7 +21,8 @@ def _validate_module_request(session, rva, size):
     child = getattr(session, 'child', None)
     if child is not None and child.poll() is not None:
         raise NativeReadError('module_collector_not_running')
-    max_read = getattr(session, 'effective_max_read_size', 4096)
+    raw_max = getattr(session, 'effective_max_read_size', 4096)
+    max_read = raw_max if (type(raw_max) is int and 1 <= raw_max <= 65536) else 4096
     if (type(session.packet_id) is not int or session.packet_id <= 0 or
             type(session.module_size) is not int or type(rva) is not int or type(size) is not int or
             not 0 <= rva < session.module_size or not 1 <= size <= max_read or

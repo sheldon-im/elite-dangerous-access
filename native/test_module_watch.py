@@ -235,6 +235,7 @@ class ModuleWatchTests(unittest.TestCase):
         for mode in ('boolean_rva', 'boolean_size', 'elapsed', 'packet_ended', 'new_packet'):
             with self.subTest(mode=mode):
                 session = Mock(module_size=8192, packet_id=1, command_id=0,
+                               effective_max_read_size=4096,
                                child=None, closed=False, connection_failed=False)
                 session.module_read.return_value = b'abcd'
                 io = ModuleWatchReads(session, Limits(max_requests=10, max_seconds=3))
@@ -254,6 +255,7 @@ class ModuleWatchTests(unittest.TestCase):
         for flag in ('closed', 'connection_failed', 'child_exited'):
             with self.subTest(flag=flag):
                 session = Mock(module_size=8192, packet_id=1, command_id=0,
+                               effective_max_read_size=4096,
                                child=None, closed=False, connection_failed=False)
                 session.module_read.return_value = b'abcd'
                 io = ModuleWatchReads(session, Limits(max_requests=10, max_seconds=3))
@@ -266,6 +268,20 @@ class ModuleWatchTests(unittest.TestCase):
                 with self.assertRaises(NativeReadError):
                     io.module_read(0, 4)
                 self.assertEqual(session.module_read.call_count, 1)
+
+    def test_validate_module_request_non_int_max_read_falls_back_and_valid_int_applies(self):
+        from native.module_watch import _validate_module_request
+
+        non_int_session = Mock(module_size=131072, packet_id=1, closed=False, connection_failed=False, child=None)
+        _validate_module_request(non_int_session, 0, 4096)
+        with self.assertRaises(ValueError):
+            _validate_module_request(non_int_session, 0, 4097)
+
+        large_session = Mock(module_size=131072, packet_id=1, closed=False, connection_failed=False, child=None,
+                             effective_max_read_size=65536)
+        _validate_module_request(large_session, 0, 65536)
+        with self.assertRaises(ValueError):
+            _validate_module_request(large_session, 0, 65537)
 
 
 class ModuleReplayTests(unittest.TestCase):

@@ -19,7 +19,8 @@ from native.registered_ui_acquisition import COLLECTOR_RELATIVE, ReadOnlyPins, R
 
 
 ROOT = Path(__file__).resolve().parents[1]
-COLLECTOR = ROOT / COLLECTOR_RELATIVE
+_STANDARD_COLLECTOR = ROOT / 'native' / 'build' / 'elite-native-collector.exe'
+COLLECTOR = _STANDARD_COLLECTOR if _STANDARD_COLLECTOR.is_file() else (ROOT / COLLECTOR_RELATIVE)
 
 
 @unittest.skipUnless(COLLECTOR.is_file(), 'collector binary not built')
