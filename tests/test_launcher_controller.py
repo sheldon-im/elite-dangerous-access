@@ -182,6 +182,16 @@ class LauncherControllerTests(unittest.TestCase):
         self.assertTrue(res_apply['active'])
         self.assertTrue(ctrl.snapshot().preset_active)
 
+        ctrl._preset_apply_fn = lambda **_kw: {
+            'active': True, 'ship_preset': 'EliteAccessKeyboard',
+            'controller_actions_kept': 2, 'controller_buttons_replaced': ['Primary Fire / Scan'],
+        }
+        with i18n.use_language('en'):
+            ctrl.apply_preset()
+        spoken = fake_backend.speak.call_args.args[0]
+        self.assertIn('Your controller settings were kept.', spoken)
+        self.assertIn('replaced the second one: Primary Fire / Scan.', spoken)
+
         res_restore = ctrl.restore_preset()
         self.assertFalse(res_restore['active'])
         self.assertFalse(ctrl.snapshot().preset_active)

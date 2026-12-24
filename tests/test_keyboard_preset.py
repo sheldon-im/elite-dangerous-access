@@ -164,7 +164,7 @@ def _modes_for_action(tag: str) -> list[str]:
         return ['srv']
     if tag.startswith('ExplorationFSS'):
         return ['fss']
-    if tag.startswith('ExplorationSAA'):
+    if tag.startswith(('ExplorationSAA', 'SAAThirdPerson')):
         return ['saa']
     if any(
         w in low
@@ -451,6 +451,98 @@ class KeyboardPresetTests(unittest.TestCase):
                                 mods,
                                 f'Dogfight Left Shift + right-hand steering collision on {child.tag} ({key})',
                             )
+
+    def _write_own_preset(self, body: str) -> None:
+        (self.bdir / PRESET_FILENAME).write_text(
+            f'<Root PresetName="{PRESET_NAME}" MajorVersion="4" MinorVersion="2">{body}</Root>', encoding='utf-8')
+        (self.bdir / 'StartPreset.4.start').write_text(
+            f'{PRESET_NAME}\n{PRESET_NAME}\n{PRESET_NAME}\nKeyboardMouseOnly\n', encoding='utf-8')
+
+    def _apply(self) -> tuple[dict, ET.Element]:
+        result = apply_keyboard_preset(directory=self.bdir, install_root=self.install)
+        return result, ET.fromstring((self.bdir / PRESET_FILENAME).read_text(encoding='utf-8-sig'))
+
+    def _slots(self, root: ET.Element, action: str) -> list[tuple]:
+        return [(el.get('Device'), el.get('Key'), [m.get('Key') for m in el.findall('Modifier')])
+                for el in map(root.find(action).find, ('Primary', 'Secondary'))]
+
+    def test_reapplying_keeps_controller_inputs_and_resets_keys(self) -> None:
+        self._write_own_preset(
+            '<ThrottleRange Value="Bindings_ThrottleForewardOnly" />'
+            '<PitchAxisRaw><Binding Device="231D0201" Key="Joy_YAxis" /><Inverted Value="1" />'
+            '<Deadzone Value="0.05" /></PitchAxisRaw>'
+            '<LandingGearToggle><Primary Device="231D0201" Key="Joy_3"><Modifier Device="231D0201" Key="Joy_9" />'
+            '</Primary><Secondary Device="{NoDevice}" Key="" /></LandingGearToggle>'
+            '<UI_Up><Primary Device="231D0201" Key="Joy_POV1Up" /><Secondary Device="Keyboard" Key="Key_P" /></UI_Up>'
+            '<PrimaryFire><Primary Device="231D0201" Key="Joy_1" /><Secondary Device="231D0201" Key="Joy_2" />'
+            '</PrimaryFire>'
+            '<EjectAllCargo><Primary Device="Keyboard" Key="Key_P" /><Secondary Device="231D0201" Key="Joy_8" />'
+            '</EjectAllCargo>'
+            '<UseBoostJuice><Primary Device="231D0201" Key="Joy_5" /><Secondary Device="231D0201" Key="Joy_6" />'
+            '</UseBoostJuice>')
+        old = (self.bdir / PRESET_FILENAME).read_bytes()
+
+        with i18n.use_language('en'):
+            result, root = self._apply()
+
+        self.assertEqual(root.find('ThrottleRange').get('Value'), 'Bindings_ThrottleForewardOnly')
+        pitch = root.find('PitchAxisRaw')
+        self.assertEqual(pitch.find('Binding').attrib, {'Device': '231D0201', 'Key': 'Joy_YAxis'})
+        self.assertEqual(pitch.find('Inverted').get('Value'), '1')
+        self.assertEqual(pitch.find('Deadzone').get('Value'), '0.05')
+        stick, empty = '231D0201', ('{NoDevice}', '', [])
+        self.assertEqual(self._slots(root, 'LandingGearToggle'),
+                         [('Keyboard', 'Key_L', ['Key_LeftControl']), (stick, 'Joy_3', ['Joy_9'])])
+        self.assertEqual(self._slots(root, 'UI_Up'), [('Keyboard', 'Key_W', []), (stick, 'Joy_POV1Up', [])])
+        self.assertEqual(self._slots(root, 'PrimaryFire'), [('Keyboard', 'Key_Space', []), (stick, 'Joy_1', [])])
+        self.assertEqual(self._slots(root, 'EjectAllCargo'), [(stick, 'Joy_8', []), empty])
+        self.assertEqual(self._slots(root, 'UseBoostJuice'), [(stick, 'Joy_5', []), (stick, 'Joy_6', [])])
+        self.assertEqual(result['controller_actions_kept'], 6)
+        self.assertEqual(result['controller_buttons_replaced'], ['Primary Fire / Scan'])
+        self.assertEqual([Path(p).read_bytes() for p in result['preset_file_backups']], [old])
+
+        # A second run changes nothing, so it also makes no second backup.
+        once = (self.bdir / PRESET_FILENAME).read_bytes()
+        again, _root = self._apply()
+        self.assertEqual((self.bdir / PRESET_FILENAME).read_bytes(), once)
+        self.assertEqual(again['controller_buttons_replaced'], [])
+        self.assertEqual(again['preset_file_backups'], [])
+
+    def test_first_apply_over_a_custom_layout_moves_buttons_next_to_the_keys(self) -> None:
+        (self.bdir / 'Custom.4.2.binds').write_text(
+            '<Root PresetName="Custom" MajorVersion="4" MinorVersion="2">'
+            '<ThrottleRange Value="Bindings_ThrottleForewardOnly" />'
+            '<ThrottleAxis><Binding Device="GamePad" Key="Pad_LStickY" /><Inverted Value="1" /></ThrottleAxis>'
+            '<LandingGearToggle><Primary Device="GamePad" Key="Pad_A" /><Secondary Device="Keyboard" Key="Key_P" />'
+            '</LandingGearToggle>'
+            '<UseBoostJuice><Primary Device="GamePad" Key="Pad_B" /><Secondary Device="Keyboard" Key="Key_P" />'
+            '</UseBoostJuice></Root>', encoding='utf-8')
+        (self.bdir / 'StartPreset.4.start').write_text('Custom\n' * 4, encoding='utf-8')
+        result, root = self._apply()
+        self.assertTrue(result['active'])
+        self.assertEqual(root.find('ThrottleAxis').find('Binding').get('Key'), 'Pad_LStickY')
+        self.assertEqual(root.find('ThrottleRange').get('Value'), 'Bindings_ThrottleForewardOnly')
+        self.assertEqual(self._slots(root, 'LandingGearToggle'),
+                         [('Keyboard', 'Key_L', ['Key_LeftControl']), ('GamePad', 'Pad_A', [])])
+        # The preset sets no key here, so the player's own order stays.
+        self.assertEqual(self._slots(root, 'UseBoostJuice'),
+                         [('GamePad', 'Pad_B', []), ('Keyboard', 'Key_P', [])])
+
+    def test_damaged_preset_file_is_backed_up_and_replaced(self) -> None:
+        self._write_own_preset('')
+        (self.bdir / PRESET_FILENAME).write_text('<Root', encoding='utf-8')
+        result, _root = self._apply()
+        self.assertTrue(result['active'])
+        self.assertEqual(result['controller_actions_kept'], 0)
+        self.assertEqual([Path(p).read_text(encoding='utf-8') for p in result['preset_file_backups']], ['<Root'])
+
+    def test_surface_scanner_can_be_aimed_and_firing_does_not_turn_the_view(self) -> None:
+        _result, root = self._apply()
+        for action, key in (('SAAThirdPersonPitchUpButton', 'Key_I'), ('SAAThirdPersonPitchDownButton', 'Key_K'),
+                            ('SAAThirdPersonYawLeftButton', 'Key_J'), ('SAAThirdPersonYawRightButton', 'Key_L')):
+            self.assertEqual(self._slots(root, action)[0], ('Keyboard', key, []))
+        view = self._slots(root, 'ExplorationSAAChangeScannedAreaViewToggle')[0]
+        self.assertNotEqual(view, self._slots(root, 'PrimaryFire')[0])
 
     def test_no_left_shift_on_right_hand_steering_keys_offline(self) -> None:
         """Pure-offline CI guard: right-hand steering keys must never be paired with Left Shift."""

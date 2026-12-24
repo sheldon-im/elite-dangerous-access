@@ -8,19 +8,22 @@ and backing up ``StartPreset.4.start`` for one-command restoration.
 
 Covers ship flight/combat/navigation, FSS/DSS exploration, SRV driving/turret
 controls, NVDA key-conflict removal (Insert / Numpad), safety unbinds for
-cargo jettison, and mouse-drift axis disabling.
+cargo jettison, and mouse-drift axis disabling. Stick, throttle and gamepad
+inputs are kept, and the preset file is backed up before it is replaced.
 
 Never modifies game installation files.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
 from . import i18n
 from .environment import bindings_directory, discover_install, read_bindings
+from .preset_controllers import ControllerInputs, collect_controller_inputs, restore_controller_inputs
 
 
 PRESET_NAME = 'EliteAccessKeyboard'
@@ -87,8 +90,8 @@ KEYBOARD_PRESET_SPECS: tuple[PresetBindingSpec, ...] = (
         modifiers=('Key_LeftShift',), label_en='Set Speed 25%',
     ),
     PresetBindingSpec(
-        'SetSpeed50', 'Key_2', '스로틀 50% (블루존)', 'Shift+2',
-        modifiers=('Key_LeftShift',), label_en='Set Speed 50% (Blue Zone)',
+        'SetSpeed50', 'Key_2', '스로틀 50%', 'Shift+2',
+        modifiers=('Key_LeftShift',), label_en='Set Speed 50%',
     ),
     PresetBindingSpec(
         'SetSpeed75', 'Key_3', '스로틀 75% (슈퍼크루즈 7초 감속)', 'Shift+3',
@@ -363,10 +366,31 @@ KEYBOARD_PRESET_SPECS: tuple[PresetBindingSpec, ...] = (
         label_en='FSS Camera Yaw Right',
     ),
     PresetBindingSpec(
-        'ExplorationSAAChangeScannedAreaViewToggle', 'Key_Space', 'DSS 스캔 면 전환 (마우스3 대체)', 'Space',
+        # Not Space: that fires the probes, and each shot would also turn the view.
+        'ExplorationSAAChangeScannedAreaViewToggle', 'Key_V', 'DSS 스캔 면 전환 (마우스3 대체)', 'V',
         preserve_primary_as_secondary=True,
         context='general',
         label_en='DSS Toggle Front/Back View (replaces Mouse 3)',
+    ),
+    PresetBindingSpec(
+        'SAAThirdPersonPitchUpButton', 'Key_I', 'DSS 조준 위로', 'I',
+        context='general',
+        label_en='DSS Aim Up',
+    ),
+    PresetBindingSpec(
+        'SAAThirdPersonPitchDownButton', 'Key_K', 'DSS 조준 아래로', 'K',
+        context='general',
+        label_en='DSS Aim Down',
+    ),
+    PresetBindingSpec(
+        'SAAThirdPersonYawLeftButton', 'Key_J', 'DSS 조준 왼쪽', 'J',
+        context='general',
+        label_en='DSS Aim Left',
+    ),
+    PresetBindingSpec(
+        'SAAThirdPersonYawRightButton', 'Key_L', 'DSS 조준 오른쪽', 'L',
+        context='general',
+        label_en='DSS Aim Right',
     ),
     # --- SRV ground driving, air pitch, turret & utilities (WASD drive + IJKL turret/pitch) ---
     PresetBindingSpec(
@@ -418,6 +442,23 @@ KEYBOARD_PRESET_SPECS: tuple[PresetBindingSpec, ...] = (
         preserve_primary_as_secondary=True,
         context='srv',
         label_en='SRV Select Target Ahead',
+    ),
+    PresetBindingSpec(
+        'BuggyCycleFireGroupNext', 'Key_N', 'SRV 다음 화기군 선택', 'N',
+        context='srv',
+        label_en='SRV Cycle Next Fire Group',
+    ),
+    PresetBindingSpec(
+        'BuggyCycleFireGroupPrevious', 'Key_N', 'SRV 이전 화기군 선택', 'Shift+N',
+        context='srv',
+        modifiers=('Key_LeftShift',),
+        label_en='SRV Cycle Previous Fire Group',
+    ),
+    PresetBindingSpec(
+        'PlayerHUDModeToggle_Buggy', 'Key_M', 'SRV HUD 전투/분석 모드 전환', 'Shift+M',
+        context='srv',
+        modifiers=('Key_LeftShift',),
+        label_en='SRV Switch Cockpit Mode (Combat / Analysis)',
     ),
     PresetBindingSpec(
         'BuggyToggleReverseThrottleInput', 'Key_R', 'SRV 후진 전환', 'R',
@@ -644,6 +685,44 @@ def keyboard_preset_status(*, directory: Path | None = None, install_root: Path 
     }
 
 
+def _own_preset_files(directory: Path) -> list[Path]:
+    """The preset's files, with the current generation first and then the newest older one."""
+    pattern = re.compile(re.escape(PRESET_NAME) + r'\.4\.(\d+)\.binds')
+    found = [(match, path) for path in directory.glob(f'{PRESET_NAME}.4.*.binds')
+             if (match := pattern.fullmatch(path.name))]
+    found.sort(key=lambda item: (item[1].name == PRESET_FILENAME, int(item[0].group(1))), reverse=True)
+    return [path for _match, path in found]
+
+
+def _controllers_from_own_preset(files: list[Path]) -> ControllerInputs:
+    for path in files:
+        try:
+            inputs = collect_controller_inputs(ET.fromstring(path.read_bytes().decode('utf-8-sig')))
+        except (ET.ParseError, UnicodeDecodeError):
+            continue  # A damaged file has nothing to carry over; it is still backed up.
+        if inputs:
+            return inputs
+    return ControllerInputs()
+
+
+def _backup_preset_file(path: Path) -> Path:
+    stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+    target = path.with_name(f'{path.name}.before-apply-{stamp}.bak')
+    number = 2
+    while target.exists():
+        target = path.with_name(f'{path.name}.before-apply-{stamp}-{number}.bak')
+        number += 1
+    _atomic_write_bytes(target, path.read_bytes())
+    return target
+
+
+def _action_label(action: str) -> str:
+    for spec in KEYBOARD_PRESET_SPECS:
+        if spec.action == action:
+            return i18n.pick(spec.label_kr, spec.label_en or spec.label_kr)
+    return action
+
+
 def apply_keyboard_preset(*, directory: Path | None = None, install_root: Path | None = None) -> dict:
     """Create EliteAccessKeyboard.4.2.binds and activate it for general/ship/srv contexts with backup."""
     directory = directory or bindings_directory()
@@ -660,20 +739,33 @@ def apply_keyboard_preset(*, directory: Path | None = None, install_root: Path |
     if 'SortOrder' not in root.attrib:
         root.set('SortOrder', '0')
 
+    # The layout in use wins. The stock layout has no controller, so then take the inputs
+    # from the preset file that is about to be replaced.
+    own_files = _own_preset_files(directory)
+    controllers = collect_controller_inputs(root)
+    controllers_in_base = bool(controllers)
+    if not controllers:
+        controllers = _controllers_from_own_preset(own_files)
+
     for spec in KEYBOARD_PRESET_SPECS:
         _set_keyboard_binding(root, spec)
     # Disable mouse flight / FSS / DSS / SRV / turret axes so cursor position or
     # accidental trackpad touch never causes continuous virtual-joystick drift.
     for axis_tag in MOUSE_DRIFT_AXIS_TAGS:
         _set_value_element(root, axis_tag, '')
-
-    # Remove any older EliteAccessKeyboard.4.*.binds so read_bindings sees exactly one generation.
-    for old in directory.glob(f'{PRESET_NAME}.4.*.binds'):
-        if old.name != PRESET_FILENAME and re.fullmatch(re.escape(PRESET_NAME) + r'\.4\.\d+\.binds', old.name):
-            old.unlink()
+    lost = restore_controller_inputs(
+        root, controllers,
+        preset_actions={spec.action for spec in KEYBOARD_PRESET_SPECS},
+        already_in_root=controllers_in_base,
+    )
 
     xml_bytes = b'\xef\xbb\xbf<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(root, encoding='utf-8')
     preset_path = directory / PRESET_FILENAME
+    backups = [_backup_preset_file(old) for old in own_files if old.read_bytes() != xml_bytes]
+    # Remove any older EliteAccessKeyboard.4.*.binds so read_bindings sees exactly one generation.
+    for old in own_files:
+        if old != preset_path:
+            old.unlink()
     _atomic_write_bytes(preset_path, xml_bytes)
 
     selector = directory / 'StartPreset.4.start'
@@ -701,6 +793,9 @@ def apply_keyboard_preset(*, directory: Path | None = None, install_root: Path |
     st = keyboard_preset_status(directory=directory, install_root=install_root)
     st['applied'] = True
     st['base_file'] = str(base_file)
+    st['controller_actions_kept'] = len(controllers.actions)
+    st['controller_buttons_replaced'] = [_action_label(action) for action in lost]
+    st['preset_file_backups'] = [str(path) for path in backups]
     st['restart_note'] = i18n.pick(
         '게임이 이미 실행 중이면 재시작하거나 설정에서 EliteAccessKeyboard 프리셋을 선택하면 적용됩니다.',
         'If the game is already running, restart it or select the EliteAccessKeyboard preset in Options to apply.',
