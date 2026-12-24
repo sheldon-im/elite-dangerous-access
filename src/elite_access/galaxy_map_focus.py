@@ -177,7 +177,7 @@ class GalaxyMapFocusController:
             self._cond.notify_all()
         self._sync_speech_suppressed()
         if not silent:
-            self._on_complete(MapZoneSwitchResult('cancelled', '', None, 0, 'cancelled', silent=True))
+            self._on_complete(MapZoneSwitchResult('cancelled', '', None, 0, 'cancelled', silent=False))
         return True
 
     def reset(self) -> None:

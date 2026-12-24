@@ -586,6 +586,10 @@ class GalaxyMapSnapAssist:
                     return
                 pulses += 1
                 self._wait(cancel_ev, 0.14)
+                ab = _aborted()
+                if ab is not None:
+                    self._finish(gen, ab)
+                    return
                 if select_attempts >= _MAX_SELECT_ATTEMPTS:
                     try:
                         cam_chk = self._camera_reader()

@@ -266,7 +266,7 @@ class GalaxyMapRuntimeMixin:
             nav['back_vks'],
         )
         last_sync = float(getattr(self, '_last_map_focus_guard_sync_mono', 0.0))
-        if cur_sig != last_sig or (guard_active and now_mono - last_sync >= 0.4):
+        if cur_sig != last_sig or ((guard_active or tab_enabled) and now_mono - last_sync >= 0.4):
             cfg_fn(
                 active=guard_active,
                 tab_enabled=tab_enabled,
@@ -486,6 +486,24 @@ class GalaxyMapRuntimeMixin:
             register_galaxy_map_review_surfaces(ensure_fn())
             self._galaxy_map_review_registered = True
 
+    def _arm_map_snap_if_ready(self, gal_nav) -> None:
+        gate = getattr(self, 'dashboard_gate', None)
+        set_snap = getattr(gate, 'set_galaxy_map_snap_state', None)
+        if not callable(set_snap) or gal_nav is None or gal_nav.current_star() is None:
+            return
+        on_canvas = bool(
+            self.provider is not None
+            and callable(getattr(self.provider, 'on_map_canvas', None))
+            and self.provider.on_map_canvas()
+        )
+        if on_canvas:
+            try:
+                set_snap(select_active=True, armed=True)
+            except TypeError:
+                set_snap(armed=True)
+        else:
+            set_snap(armed=True)
+
     def _step_galaxy_map_review(self, step: int) -> str:
         """Step stars for ``Left Alt + Left/Right`` via ``ReviewCursorRouter`` (zero double speech)."""
         if self._hotkey_out_of_game_blocked():
@@ -511,21 +529,7 @@ class GalaxyMapRuntimeMixin:
         if not text:
             text = gal_nav.step(-1 if step < 0 else 1)
         self.state['galaxy_map'] = gal_nav.status()
-        gate = getattr(self, 'dashboard_gate', None)
-        set_snap = getattr(gate, 'set_galaxy_map_snap_state', None)
-        if callable(set_snap) and gal_nav.current_star() is not None:
-            on_canvas = bool(
-                self.provider is not None
-                and callable(getattr(self.provider, 'on_map_canvas', None))
-                and self.provider.on_map_canvas()
-            )
-            if on_canvas:
-                try:
-                    set_snap(select_active=True, armed=True)
-                except TypeError:
-                    set_snap(armed=True)
-            else:
-                set_snap(armed=True)
+        self._arm_map_snap_if_ready(gal_nav)
         return text
 
     def _handle_galaxy_map_hotkey(self, topic: str) -> None:
@@ -596,6 +600,8 @@ class GalaxyMapRuntimeMixin:
                 text = gal_nav.step(0)
 
         self.state['galaxy_map'] = gal_nav.status()
+        if topic in ('map_prev', 'map_next'):
+            self._arm_map_snap_if_ready(gal_nav)
         self.record('system', f'galaxy_{topic}', {'text': text, **gal_nav.status()})
         msg = self.engine.make_message(text, 60, f'galmap:{topic}:{time.monotonic_ns()}', scope='hud_query')
         self.deliver([msg])

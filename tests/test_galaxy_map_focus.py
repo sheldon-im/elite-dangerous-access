@@ -1158,6 +1158,46 @@ class GalaxyMapFocusTest(unittest.TestCase):
         finally:
             ctrl.close()
 
+    def test_map_canvas_tab_recovers_after_foreground_flicker_force_close(self) -> None:
+        from unittest.mock import patch
+        from elite_access.runtime.galaxy_map_mixin import GalaxyMapRuntimeMixin
+
+        now_s = [200.0]
+        gate = DashboardKeyGate(_clock=lambda: now_s[0])
+        gate.configure(in_game_blocked=False)
+        snap = _snap('map_canvas')
+
+        class _Harness(GalaxyMapRuntimeMixin):
+            def __init__(self) -> None:
+                self.provider = type('P', (), {'current_focus_snapshot': lambda _s: (snap, 1)})()
+                self.dashboard_gate = gate
+                self.galaxy_map_focus = None
+                self.galaxy_map_snap = None
+                self.bindings = None
+                self._galaxy_map_review_registered = True
+                self._last_map_focus_guard_on = False
+                self._last_map_focus_guard_sig = None
+                self._last_map_focus_guard_sync_mono = 0.0
+
+        h = _Harness()
+        with patch('elite_access.runtime.galaxy_map_mixin.time.monotonic', side_effect=lambda: now_s[0]):
+            h._sync_map_focus_guard(in_game_now=True, is_fg=True, dash_open=False, gui_focus=6)
+            self.assertTrue(gate.handle_key(VK_TAB, True, live_modifiers=(False, False, False)))
+            gate.handle_key(VK_TAB, False)
+            self.assertEqual(gate.commands.get_nowait(), 'map_zone_next')
+
+            # Foreground flicker calls force_close(), clearing _map_focus_tab_enabled silently.
+            gate.force_close()
+            self.assertFalse(gate.handle_key(VK_TAB, True, live_modifiers=(False, False, False)))
+            gate.handle_key(VK_TAB, False)
+
+            # After 0.45s periodic sync on map_canvas re-arms Tab automatically.
+            now_s[0] += 0.45
+            h._sync_map_focus_guard(in_game_now=True, is_fg=True, dash_open=False, gui_focus=6)
+            self.assertTrue(gate.handle_key(VK_TAB, True, live_modifiers=(False, False, False)))
+            gate.handle_key(VK_TAB, False)
+            self.assertEqual(gate.commands.get_nowait(), 'map_zone_next')
+
 
 if __name__ == '__main__':
     unittest.main()

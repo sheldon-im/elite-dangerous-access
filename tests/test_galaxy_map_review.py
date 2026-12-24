@@ -623,6 +623,32 @@ class GalaxyMapReviewTests(unittest.TestCase):
         gate.handle_key(VK_SPACE, False)
         self.assertEqual(gate.commands.get_nowait(), 'hud:map_select')
 
+        # Companion check: first J/K hotkey load on map_canvas also arms Space immediately.
+        gate2 = DashboardKeyGate()
+        gate2.configure(in_game_blocked=False, galaxy_map_active=True, galaxy_map_select_active=False)
+
+        class _JKHarness(_StepHarness):
+            def __init__(self) -> None:
+                super().__init__()
+                self.dashboard_gate = gate2
+                self.delivered: list = []
+                self.recorded: list = []
+                self.engine = SimpleNamespace(make_message=lambda txt, prio, key, scope=None: SimpleNamespace(text=txt, key=key))
+
+            def deliver(self, msgs) -> None:
+                self.delivered.extend(msgs)
+
+            def record(self, src, kind, payload) -> None:
+                self.recorded.append((src, kind, payload))
+
+        h2 = _JKHarness()
+        with patch('elite_access.runtime.galaxy_map_mixin.UIProvider', SimpleNamespace):
+            h2._handle_galaxy_map_hotkey('map_next')
+        self.assertIsNotNone(h2.galaxy_map_navigator.current_star())
+        self.assertTrue(gate2.handle_key(VK_SPACE, True, live_modifiers=(False, False, False)))
+        gate2.handle_key(VK_SPACE, False)
+        self.assertEqual(gate2.commands.get_nowait(), 'hud:map_select')
+
 
 if __name__ == '__main__':
     unittest.main()

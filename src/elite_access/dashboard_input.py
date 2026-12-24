@@ -548,7 +548,19 @@ class DashboardKeyGate:
                         self._map_focus_block_down = False
                         self._map_focus_block_right = False
                 # Galaxy Map 3D keyboard navigator: 0ms disarm when player moves focus into panels/popups.
-                if self._galaxy_map_active and not alt_down and not ctrl_down and vk in _MAP_PANEL_NAV_VKS:
+                if (
+                    self._galaxy_map_active
+                    and not alt_down
+                    and not ctrl_down
+                    and (
+                        vk in _MAP_PANEL_NAV_VKS
+                        or vk in self._map_focus_up_vks
+                        or vk in self._map_focus_down_vks
+                        or vk in self._map_focus_left_vks
+                        or vk in self._map_focus_right_vks
+                        or vk in self._map_focus_back_vks
+                    )
+                ):
                     self._map_select_armed = False
                 # Space on the 3D map canvas triggers (or cancels) closed-loop reticle snap to current star.
                 if (vk == VK_SPACE and not alt_down and not ctrl_down and not shift_down

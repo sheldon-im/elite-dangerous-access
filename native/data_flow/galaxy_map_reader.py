@@ -388,7 +388,7 @@ class NativeGalaxyMapReader:
             for idx, child in enumerate(struct.unpack_from('<8Q', nb, 0x18)):
                 if _is_plausible_user_ptr(child):
                     stack.append((child, np + 0x18 + idx * 8))
-        return tuple(found), complete
+        return tuple(found), (complete and not stack)
 
     def _load_customdb_map(
         self,
