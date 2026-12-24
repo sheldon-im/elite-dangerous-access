@@ -87,7 +87,7 @@ class DashboardTacticalSyncMixin:
                     )
                     self.compass_align = CompassAlignAssist(
                         key_sender=self._send_align_key,
-                        human_input_probe=self._human_input_probe,
+                        human_input_probe=self._steering_probe,
                         on_escape_aligned=self._on_escape_aligned,
                         bindings=self.bindings,
                         clock_ns=align_clock,
