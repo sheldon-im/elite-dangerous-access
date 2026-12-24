@@ -91,21 +91,6 @@ class _FakeGalMapSession:
         self.packet_id = None
 
 
-def _pack_cobra_pool(mem: _FakeMemory, pool_rva: int, vtable_rva: int, inst_addr: int, inst_size: int) -> None:
-    """Populate a single active component instance matching CobraPoolRegistry."""
-    mb = mem.mb
-    pool_addr = mb + pool_rva
-    slab_addr = inst_addr
-    mem.alloc(pool_addr, 0x30)
-    # _slot_cache / CobraPoolRegistry reads slab ptr at pool + 0x08 and active bitmask at slab + 0x08?
-    # Check exact CobraPoolRegistry layout by packing minimal struct:
-    # Actually let's inspect exact CobraPoolRegistry fields cleanly via pool spec defaults:
-    # slab_offset=0x10, active_flag/instance_offset etc. Wait — let's query CobraPoolRegistry in helper!
-    mem.alloc(slab_addr, max(0x80, inst_size + 0x40))
-    mem.write(slab_addr, struct.pack('<Q', mb + vtable_rva))
-    mem.write(pool_addr + 0x10, struct.pack('<Q', slab_addr))
-
-
 class GalaxyMapMathAndNamingTests(unittest.TestCase):
     def test_fail_closed_on_unknown_build(self) -> None:
         self.assertTrue(is_galaxy_map_build_supported(BUILD_ID))
@@ -355,6 +340,76 @@ class NativeGalaxyMapReaderIntegrationTests(unittest.TestCase):
         self.assertEqual(cam_only.selected_system_address, snap.selected_star.system_address)
         self.assertEqual(cam_only.hovered_system_address, snap.hovered_star.system_address)
         self.assertIsNone(hub.read_galaxy_map_camera(sess, {'pid': 100, 'creation': '1', 'build_id': '0' * 64}))
+
+    def test_unvalidated_packet_does_not_commit_naming_caches_before_retry(self) -> None:
+        from native.data_flow.galaxy_map_reader import NativeGalaxyMapReader
+        from native.menu_watch_probe import PacketAnchorChanged
+
+        mem, _ = self._build_synthetic_galaxy_map()
+        sess = _FakeGalMapSession(mem, fail_first_swap=False)
+        reader = NativeGalaxyMapReader()
+        game = {'pid': 100, 'creation': '1', 'build_id': BUILD_ID}
+
+        orig_end = sess.end_retry
+        end_calls = [0]
+
+        def flaky_end():
+            end_calls[0] += 1
+            if end_calls[0] == 1:
+                return {'validated': False}
+            return orig_end()
+
+        sess.end_retry = flaky_end
+        orig_load = reader._load_customdb_map
+        load_calls = [0]
+
+        def flaky_load(s, p, slot):
+            load_calls[0] += 1
+            if load_calls[0] == 1:
+                return {}, False
+            if load_calls[0] == 2:
+                raise PacketAnchorChanged('swap_mid_customdb')
+            return orig_load(s, p, slot)
+
+        reader._load_customdb_map = flaky_load
+        snap = reader.read_galaxy_map(sess, game, max_attempts=3)
+        self.assertIsNotNone(snap)
+        assert snap is not None
+        by_name = {s.star_system: s for s in snap.stars}
+        self.assertIn('Rohini', by_name)
+        self.assertEqual(by_name['Rohini'].name_source, 'custom_db')
+        self.assertIsNotNone(reader._regions_center)
+        self.assertIn(0x0000025235FF983A, reader._custom_names)
+        self.assertEqual(load_calls[0], 3)
+
+        # Standalone unvalidated end_retry must not populate _regions_center or _custom_names.
+        reader2 = NativeGalaxyMapReader()
+        sess2 = _FakeGalMapSession(mem, fail_first_swap=False)
+        sess2.end_retry = lambda: {'validated': False}
+        self.assertIsNone(reader2.read_galaxy_map(sess2, game, max_attempts=1))
+        self.assertIsNone(reader2._regions_center)
+        self.assertEqual(reader2._custom_names, {})
+        self.assertIsNone(reader2._phoneme_tables)
+
+    def test_non_finite_camera_params_rejected_without_poisoning_cache(self) -> None:
+        from native.data_flow.galaxy_map_reader import NativeGalaxyMapReader
+
+        mem, addrs = self._build_synthetic_galaxy_map()
+        cam_inst = addrs['cam']
+        mem.write(cam_inst + 0xE0 + 0x20, struct.pack('<f', float('nan')))
+        sess = _FakeGalMapSession(mem)
+        reader = NativeGalaxyMapReader()
+        game = {'pid': 100, 'creation': '1', 'build_id': BUILD_ID}
+        self.assertIsNone(reader.read_camera(sess, game, max_attempts=1))
+        self.assertIsNone(reader.read_galaxy_map(sess, game, max_attempts=1))
+        self.assertIsNone(reader._regions_center)
+
+        # Non-finite pivot also fails closed.
+        mem.write(cam_inst + 0xE0 + 0x20, struct.pack('<f', 25.0))
+        mem.write(cam_inst + 0x150, struct.pack('<fff', float('nan'), 0.0, 0.0))
+        self.assertIsNone(reader.read_camera(sess, game, max_attempts=1))
+        self.assertIsNone(reader.read_galaxy_map(sess, game, max_attempts=1))
+        self.assertIsNone(reader._regions_center)
 
 
 if __name__ == '__main__':

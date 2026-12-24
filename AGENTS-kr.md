@@ -53,10 +53,10 @@ EliteDangerousAccess는 **Elite Dangerous** (Windows x64 Live 4.x)에서 NVDA �
      ```powershell
      uv run python -m compileall -q native src tests scripts access.py access_gui.py
      ```
-  2. `ELITE_ACCESS_LANG=ko`와 `ELITE_ACCESS_LANG=en` **양쪽**에서 전체 `tests/`와 활성 런타임 네이티브 20종 테스트 통과:
+  2. `ELITE_ACCESS_LANG=ko`와 `ELITE_ACCESS_LANG=en` **양쪽**에서 전체 `tests/`와 활성 런타임 네이티브 22종 테스트 통과:
      ```powershell
      uv run python -m unittest discover -s tests -q
-     uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py native/test_as3_catalog.py native/test_current_menu_probe.py native/test_current_menu_reader.py native/test_focus_manager_domain.py native/test_focus_manager_static.py native/test_menu_discovery.py native/test_menu_watch_probe.py native/test_module_watch.py native/test_registered_ui_acquisition.py native/test_ui_button_ownership.py native/test_ui_scheduler_discovery.py native/test_ui_scheduler_registry.py -q
+     uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py native/test_as3_catalog.py native/test_current_menu_probe.py native/test_current_menu_reader.py native/test_focus_manager_domain.py native/test_focus_manager_static.py native/test_menu_discovery.py native/test_menu_watch_probe.py native/test_module_watch.py native/test_registered_ui_acquisition.py native/test_ui_button_ownership.py native/test_ui_scheduler_discovery.py native/test_ui_scheduler_registry.py native/test_galaxy_map_reader.py native/test_map_focus_zones.py -q
      ```
   3. C++ 헬퍼 빌드 및 배치 프로토콜 검사(CI에서 모든 PR마다 실행되며, `native/collector.cpp` 또는 `runner/desktop.cpp` 수정 시 로컬에서도 필수):
      ```powershell

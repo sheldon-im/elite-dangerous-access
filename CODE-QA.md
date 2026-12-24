@@ -23,7 +23,7 @@ Every change must preserve five non-negotiable contracts:
 
 Distinguish clearly between three verification layers and never claim one substitutes for another:
 
-1. **Offline Automated Verification (CI & Local):** `compileall` (including `scripts`), C++ helper builds (`./native/build.ps1 -Test`, `./runner/build.ps1`) and `native/test_collector_batch.py`, `tests/`, and all 20 active-runtime `native/test_*.py` suites passing under both `ELITE_ACCESS_LANG=ko` and `ELITE_ACCESS_LANG=en`.
+1. **Offline Automated Verification (CI & Local):** `compileall` (including `scripts`), C++ helper builds (`./native/build.ps1 -Test`, `./runner/build.ps1`) and `native/test_collector_batch.py`, `tests/`, and all 22 active-runtime `native/test_*.py` suites passing under both `ELITE_ACCESS_LANG=ko` and `ELITE_ACCESS_LANG=en`.
 2. **Live Product-Mode Verification:** Observing unmodified product mode (`access.py` / `access-gui`) against a running game instance across speech logs, `Status.json`/Journal/Scaleform telemetry, and latency bounds.
 3. **Direct NVDA Player Acceptance:** Direct player verification of real-world usability, speech clarity, and 3D audio ergonomics.
 
@@ -32,7 +32,7 @@ Distinguish clearly between three verification layers and never claim one substi
 ## 3. PR Pass Gates & Retest-Gated Closure
 
 1. `compileall` succeeds across `native`, `src`, `tests`, `scripts`, `access.py`, and `access_gui.py`.
-2. Offline test suites (all `tests/` and the 20 active-runtime `native/test_*.py` suites) pass under both `ELITE_ACCESS_LANG=ko` and `ELITE_ACCESS_LANG=en` locally and in `.github/workflows/offline-ci.yml`.
+2. Offline test suites (all `tests/` and the 22 active-runtime `native/test_*.py` suites) pass under both `ELITE_ACCESS_LANG=ko` and `ELITE_ACCESS_LANG=en` locally and in `.github/workflows/offline-ci.yml`.
 3. Every bug fix includes an offline regression unit test reproducing the reported failure.
 4. PR bodies follow `.github/PULL_REQUEST_TEMPLATE.md` and link issues using the 2-tier rule:
    - Use **`Fixes #<issue>`** when one PR resolves the entire issue and is either deterministically verified offline (wording/i18n, placeholder cleanup, pure parser/regex, verified Scaleform dump/flag logic, config/build-table checks) or already live-verified before merge.

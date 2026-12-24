@@ -514,7 +514,18 @@ class GalaxyMapRuntimeMixin:
         gate = getattr(self, 'dashboard_gate', None)
         set_snap = getattr(gate, 'set_galaxy_map_snap_state', None)
         if callable(set_snap) and gal_nav.current_star() is not None:
-            set_snap(armed=True)
+            on_canvas = bool(
+                self.provider is not None
+                and callable(getattr(self.provider, 'on_map_canvas', None))
+                and self.provider.on_map_canvas()
+            )
+            if on_canvas:
+                try:
+                    set_snap(select_active=True, armed=True)
+                except TypeError:
+                    set_snap(armed=True)
+            else:
+                set_snap(armed=True)
         return text
 
     def _handle_galaxy_map_hotkey(self, topic: str) -> None:

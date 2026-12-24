@@ -3237,6 +3237,24 @@ class NativeRootHubTests(unittest.TestCase):
             self.assertIn('State: Boom', enriched)
             self.assertNotIn('State: (1)', enriched)
 
+        # Non-finite Powerplay floats must yield None rather than raising ValueError/OverflowError.
+        nan_info = hub._build_map_powerplay_info(
+            None, {}, {
+                'powerName': 'Test Power',
+                'controlPoints': float('nan'),
+                'opposingControlPoints': float('inf'),
+                'Occupancy': {
+                    'fortificationValue': float('-inf'),
+                    'underminingValue': 12.0,
+                },
+            },
+        )
+        self.assertIsNotNone(nan_info)
+        self.assertIsNone(nan_info.control_points)
+        self.assertIsNone(nan_info.opposing_control_points)
+        self.assertIsNone(nan_info.fortification_value)
+        self.assertEqual(nan_info.undermining_value, 12)
+
 
 if __name__ == '__main__':
     unittest.main()

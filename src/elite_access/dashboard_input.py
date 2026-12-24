@@ -234,9 +234,19 @@ class DashboardKeyGate:
                 if not self._galaxy_map_select_active:
                     self._map_select_armed = False
 
-    def set_galaxy_map_snap_state(self, *, running: bool | None = None, armed: bool | None = None) -> None:
+    def set_galaxy_map_snap_state(
+        self,
+        *,
+        running: bool | None = None,
+        armed: bool | None = None,
+        select_active: bool | None = None,
+    ) -> None:
         """Update Space-to-snap armed/running flags from the product worker thread."""
         with self._lock:
+            if select_active is not None:
+                self._galaxy_map_select_active = bool(select_active) and self._galaxy_map_active
+                if not self._galaxy_map_select_active:
+                    self._map_select_armed = False
             if running is not None:
                 self._map_snap_running = bool(running)
             if armed is not None:

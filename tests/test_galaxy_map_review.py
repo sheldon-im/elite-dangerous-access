@@ -585,6 +585,44 @@ class GalaxyMapReviewTests(unittest.TestCase):
                 self.assertIn('Star type: M3 Va', res4.text)
                 self.assertNotEqual(res3.text, res1.text)
 
+    def test_first_alt_arrow_step_arms_space_snap_before_sync_catches_up(self) -> None:
+        from unittest.mock import patch
+
+        gate = DashboardKeyGate()
+        gate.configure(in_game_blocked=False, galaxy_map_active=True, galaxy_map_select_active=False)
+        snap = _galaxy_snapshot()
+
+        class _StepHarness(GalaxyMapRuntimeMixin):
+            def __init__(self) -> None:
+                self.galaxy_map_navigator = GalaxyMapNavigator()
+                self.galaxy_map_navigator.set_map_active(True)
+                self.galaxy_map_navigator.set_anchor(star_pos=(0.0, 0.0, 0.0), star_system='Sol')
+                self.dashboard_gate = gate
+                self.state: dict = {}
+                self.provider = SimpleNamespace(
+                    on_map_canvas=lambda: True,
+                    request_galaxy_map_snapshot=lambda timeout=1.2: snap,
+                    latest_galaxy_map_snapshot=lambda max_age_s=60.0: snap,
+                )
+
+            def _hotkey_out_of_game_blocked(self) -> bool:
+                return False
+
+            def _refresh_owner_after_blocking_call(self) -> bool:
+                return True
+
+            def _read_valid_state(self, _sid: str):
+                return None
+
+        h = _StepHarness()
+        with patch('elite_access.runtime.galaxy_map_mixin.UIProvider', SimpleNamespace):
+            spoken = h._step_galaxy_map_review(1)
+        self.assertTrue(spoken)
+        self.assertIsNotNone(h.galaxy_map_navigator.current_star())
+        self.assertTrue(gate.handle_key(VK_SPACE, True, live_modifiers=(False, False, False)))
+        gate.handle_key(VK_SPACE, False)
+        self.assertEqual(gate.commands.get_nowait(), 'hud:map_select')
+
 
 if __name__ == '__main__':
     unittest.main()

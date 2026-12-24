@@ -53,10 +53,10 @@ Every contribution must uphold four non-negotiable rules:
      ```powershell
      uv run python -m compileall -q native src tests scripts access.py access_gui.py
      ```
-  2. Run the full offline unit test suite and all 20 active-runtime native suites in **both** `ELITE_ACCESS_LANG=ko` and `ELITE_ACCESS_LANG=en`:
+  2. Run the full offline unit test suite and all 22 active-runtime native suites in **both** `ELITE_ACCESS_LANG=ko` and `ELITE_ACCESS_LANG=en`:
      ```powershell
      uv run python -m unittest discover -s tests -q
-     uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py native/test_as3_catalog.py native/test_current_menu_probe.py native/test_current_menu_reader.py native/test_focus_manager_domain.py native/test_focus_manager_static.py native/test_menu_discovery.py native/test_menu_watch_probe.py native/test_module_watch.py native/test_registered_ui_acquisition.py native/test_ui_button_ownership.py native/test_ui_scheduler_discovery.py native/test_ui_scheduler_registry.py -q
+     uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py native/test_as3_catalog.py native/test_current_menu_probe.py native/test_current_menu_reader.py native/test_focus_manager_domain.py native/test_focus_manager_static.py native/test_menu_discovery.py native/test_menu_watch_probe.py native/test_module_watch.py native/test_registered_ui_acquisition.py native/test_ui_button_ownership.py native/test_ui_scheduler_discovery.py native/test_ui_scheduler_registry.py native/test_galaxy_map_reader.py native/test_map_focus_zones.py -q
      ```
   3. Build and test the C++ helpers and batch protocol (run on every PR in CI, and locally whenever `native/collector.cpp` or `runner/desktop.cpp` changes):
      ```powershell

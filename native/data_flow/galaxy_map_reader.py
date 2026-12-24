@@ -334,7 +334,7 @@ class NativeGalaxyMapReader:
         gfn: int,
         gfn_buf: bytes,
         cam_gxyz: tuple[float, float, float],
-    ) -> tuple[tuple[float, float, float, float, str, tuple[int, int, int]], ...]:
+    ) -> tuple[tuple[tuple[float, float, float, float, str, tuple[int, int, int]], ...], bool]:
         r_children = struct.unpack_from('<8Q', gfn_buf, 0x1C0 + 0x18)
         visited: set[int] = set()
         stack: list[tuple[int, int]] = [
@@ -343,6 +343,7 @@ class NativeGalaxyMapReader:
             if _is_plausible_user_ptr(child)
         ]
         found: list[tuple[float, float, float, float, str, tuple[int, int, int]]] = []
+        complete = True
         nodes_done = 0
         cx0, cy0, cz0 = cam_gxyz
         capture_sq = _REGION_CAPTURE_RADIUS_LY ** 2
@@ -354,7 +355,8 @@ class NativeGalaxyMapReader:
             nodes_done += 1
             try:
                 nb = session.read(np, 0x70, slot, np, 0xA0)
-            except (NativeReadError, PacketAnchorChanged):
+            except NativeReadError:
+                complete = False
                 continue
             cur_it = struct.unpack_from('<Q', nb, 0x10)[0]
             cur_slot = np + 0x10
@@ -364,7 +366,8 @@ class NativeGalaxyMapReader:
                     break
                 try:
                     itb = session.read(cur_it, 0x58, cur_slot, cur_it, 0x80)
-                except (NativeReadError, PacketAnchorChanged):
+                except NativeReadError:
+                    complete = False
                     break
                 nxt_it = struct.unpack_from('<Q', itb, 0x18)[0]
                 cx, cy, cz, rsq = struct.unpack_from('<ffff', itb, 0x38)
@@ -378,30 +381,30 @@ class NativeGalaxyMapReader:
                         rname = self._read_cstr_safe(session, desc_p, name_p, name_p)
                         if rname:
                             found.append((cx, cy, cz, rsq, rname, (rx, ry, rz)))
-                    except (NativeReadError, PacketAnchorChanged):
-                        pass
+                    except NativeReadError:
+                        complete = False
                 cur_slot = cur_it + 0x18
                 cur_it = nxt_it
             for idx, child in enumerate(struct.unpack_from('<8Q', nb, 0x18)):
                 if _is_plausible_user_ptr(child):
                     stack.append((child, np + 0x18 + idx * 8))
-        return tuple(found)
+        return tuple(found), complete
 
     def _load_customdb_map(
         self,
         session,
         cdb_ptr: int,
         gfn_p140_slot: int,
-    ) -> dict[int, str]:
-        """Load custom-renamed procedural system overrides into a ``{SystemAddress: name}`` map."""
+    ) -> tuple[dict[int, str], bool]:
+        """Load custom-renamed procedural system overrides into a ``({SystemAddress: name}, complete)`` pair."""
         out: dict[int, str] = {}
         if not _is_plausible_user_ptr(cdb_ptr):
-            return out
+            return out, True
         try:
             cdb = session.read(cdb_ptr, 0x80, gfn_p140_slot, cdb_ptr, 0xA0)
             buckets_ptr, cap, _, cnt = struct.unpack_from('<QQQQ', cdb, 0x40)
             if not _is_plausible_user_ptr(buckets_ptr) or cap == 0 or cnt == 0 or cap > 8192:
-                return out
+                return out, True
             raw_b = _read_chunked(session, buckets_ptr, cap * 8, cdb_ptr + 0x40, buckets_ptr, cap * 8 + 0x20)
             outer_nodes: list[tuple[int, int]] = []
             for idx in range(cap):
@@ -466,9 +469,9 @@ class NativeGalaxyMapReader:
                     s = sblob.split(b'\x00', 1)[0].decode('utf-8', 'replace')
                     if s:
                         out[sys_addr] = s
-        except (NativeReadError, PacketAnchorChanged, ValueError):
-            return out
-        return out
+        except (NativeReadError, ValueError):
+            return out, False
+        return out, True
 
     def _read_camera(
         self,
@@ -481,6 +484,10 @@ class NativeGalaxyMapReader:
         cbuf = session.read(cam_inst, 0x460, os_c, sl_c, (cam_inst - sl_c) + 0x4C0)
         pitch_rad, yaw_rad, zoom = struct.unpack_from('<f 12x f 12x f', cbuf, 0xE0)
         piv_g = struct.unpack_from('<fff', cbuf, 0x150)
+        if not (math.isfinite(pitch_rad) and math.isfinite(yaw_rad) and math.isfinite(zoom)):
+            raise ValueError('non_finite_camera_params')
+        if not all(math.isfinite(c) for c in piv_g):
+            raise ValueError('non_finite_camera_pivot')
         right_v = struct.unpack_from('<fff', cbuf, 0x160)
         up_v = struct.unpack_from('<fff', cbuf, 0x170)
         fwd_v = struct.unpack_from('<fff', cbuf, 0x180)
@@ -506,7 +513,7 @@ class NativeGalaxyMapReader:
                     st_v, addr_v = struct.unpack_from('<I 4x Q', sw, 0x20)
                     if st_v == 2 and addr_v > 0:
                         selected_addr = addr_v
-            except (NativeReadError, PacketAnchorChanged):
+            except NativeReadError:
                 pass
 
         cam_view = GalaxyMapCameraView(
@@ -524,21 +531,32 @@ class NativeGalaxyMapReader:
         )
         return cam_view, piv_g
 
-    def read_in_packet(
+    def _commit_naming_cache(self, staged: dict[str, Any]) -> None:
+        if 'phoneme_tables' in staged:
+            self._phoneme_tables = staged['phoneme_tables']
+        if 'regions' in staged:
+            self._regions = staged['regions']
+        if 'custom_names' in staged:
+            self._custom_names = staged['custom_names']
+        if 'regions_center' in staged:
+            self._regions_center = staged['regions_center']
+
+    def _read_in_packet_core(
         self,
         session,
         game: dict[str, Any] | None,
         *,
         build_id: str | None = None,
         max_stars: int | None = None,
-    ) -> GalaxyMapSnapshot | None:
-        """Read Galaxy Map camera + emitted stars inside an already-open batch packet."""
+    ) -> tuple[GalaxyMapSnapshot | None, dict[str, Any]]:
+        """Read Galaxy Map camera + emitted stars, staging cache updates until validation."""
+        staged: dict[str, Any] = {}
         bid = str(build_id or getattr(session, 'build_id', '') or (game.get('build_id') if isinstance(game, dict) else '') or '')
         if not is_galaxy_map_build_supported(bid):
-            return None
+            return None, staged
         mb = getattr(session, 'module_base', None)
         if not isinstance(mb, int) or mb <= 0:
-            return None
+            return None, staged
         cur_id = (bid, mb)
         if self._identity is not None and self._identity != cur_id:
             self.invalidate()
@@ -549,9 +567,13 @@ class NativeGalaxyMapReader:
         gr_inst = active.get('GalaxyRenderManager')
         gfn_inst = active.get('GalaxyForgeNaming')
         if not (cam_inst and gr_inst):
-            return None
+            return None, staged
 
         cam_view, piv_g = self._read_camera(session, mb, bid, cam_inst)
+        phoneme_tables = self._phoneme_tables
+        regions = self._regions
+        custom_names = self._custom_names
+        piv_finite = all(math.isfinite(c) for c in piv_g)
 
         p_140 = 0
         if gfn_inst:
@@ -559,21 +581,28 @@ class NativeGalaxyMapReader:
             gfn_buf = session.read(gfn_inst, 0x3A0, os_gfn, sl_gfn, (gfn_inst - sl_gfn) + 0x400)
             p_b0 = struct.unpack_from('<Q', gfn_buf, 0xB0)[0]
             p_140 = struct.unpack_from('<Q', gfn_buf, 0x140)[0]
-            if self._phoneme_tables is None:
-                self._phoneme_tables = self._load_phoneme_tables(session, p_b0, gfn_inst)
-            need_regions = self._regions_center is None or (
-                math.dist(self._regions_center, piv_g) >= _REGION_RESCAN_DISTANCE_LY
+            if phoneme_tables is None:
+                loaded_pt = self._load_phoneme_tables(session, p_b0, gfn_inst)
+                if loaded_pt is not None:
+                    phoneme_tables = loaded_pt
+                    staged['phoneme_tables'] = loaded_pt
+            center = self._regions_center
+            need_regions = (
+                center is None
+                or not all(math.isfinite(c) for c in center)
+                or (piv_finite and math.dist(center, piv_g) >= _REGION_RESCAN_DISTANCE_LY)
             )
-            if need_regions:
-                regions = self._scan_region_octree(session, gfn_inst, gfn_buf, piv_g)
-                custom_names = self._load_customdb_map(session, p_140, gfn_inst + 0x140)
-                self._regions = regions
-                self._custom_names = custom_names
-                self._regions_center = piv_g
+            if need_regions and piv_finite:
+                loaded_regions, regions_ok = self._scan_region_octree(session, gfn_inst, gfn_buf, piv_g)
+                loaded_custom, custom_ok = self._load_customdb_map(session, p_140, gfn_inst + 0x140)
+                regions = loaded_regions
+                custom_names = loaded_custom
+                if regions_ok and custom_ok:
+                    staged['regions'] = loaded_regions
+                    staged['custom_names'] = loaded_custom
+                    staged['regions_center'] = piv_g
 
-        cam_sector = resolve_sector_name_at_pos(
-            piv_g[0], piv_g[1], piv_g[2], self._phoneme_tables, self._regions,
-        )
+        cam_sector = resolve_sector_name_at_pos(piv_g[0], piv_g[1], piv_g[2], phoneme_tables, regions)
         if cam_sector:
             cam_view = replace(cam_view, camera_sector=cam_sector)
 
@@ -631,12 +660,12 @@ class NativeGalaxyMapReader:
                 if cat_name:
                     star_name, src_tag = cat_name, 'catalog'
                 else:
-                    cdb_name = self._custom_names.get(addr_v)
+                    cdb_name = custom_names.get(addr_v)
                     if cdb_name:
                         star_name, src_tag = cdb_name, 'custom_db'
                     else:
                         star_name, src_tag = resolve_procedural_system_name(
-                            addr_v, gx, gy, gz, self._phoneme_tables, self._regions,
+                            addr_v, gx, gy, gz, phoneme_tables, regions,
                         )
                 stars.append(GalaxyMapStarView(
                     system_address=addr_v,
@@ -658,7 +687,21 @@ class NativeGalaxyMapReader:
             active_render_count=int(cnt),
             hovered_star=hovered_star,
             selected_star=selected_star,
-        )
+        ), staged
+
+    def read_in_packet(
+        self,
+        session,
+        game: dict[str, Any] | None,
+        *,
+        build_id: str | None = None,
+        max_stars: int | None = None,
+    ) -> GalaxyMapSnapshot | None:
+        """Read Galaxy Map camera + emitted stars inside an already-open batch packet."""
+        snap, staged = self._read_in_packet_core(session, game, build_id=build_id, max_stars=max_stars)
+        if snap is not None:
+            self._commit_naming_cache(staged)
+        return snap
 
     def read_galaxy_map(
         self,
@@ -680,12 +723,14 @@ class NativeGalaxyMapReader:
             try:
                 session.begin(max_commands=4096, max_elapsed_ms=2500, fast=True)
                 packet_open = True
-                snap = self.read_in_packet(session, game, build_id=bid, max_stars=max_stars)
+                snap, staged = self._read_in_packet_core(session, game, build_id=bid, max_stars=max_stars)
                 end_fn = getattr(session, 'end_retry', None) or getattr(session, 'end', None)
                 end_res = end_fn() if callable(end_fn) else None
                 packet_open = False
                 if isinstance(end_res, dict) and end_res.get('validated', True) is not True:
                     continue
+                if snap is not None:
+                    self._commit_naming_cache(staged)
                 return snap
             except (PacketAnchorChanged, NativeReadError, ValueError, KeyError):
                 continue

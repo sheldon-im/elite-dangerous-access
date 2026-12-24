@@ -571,6 +571,10 @@ class GalaxyMapSnapAssist:
             last_dist = dist
 
             if cam.hovered_system_address == target_addr:
+                ab = _aborted()
+                if ab is not None:
+                    self._finish(gen, ab)
+                    return
                 select_attempts += 1
                 sel_key, sel_mods = keys['select']
                 try:

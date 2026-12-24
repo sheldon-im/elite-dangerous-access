@@ -1,6 +1,7 @@
 """Typed DataStore view builders for non-outfitting UI root screens."""
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from .views import (
@@ -449,8 +450,10 @@ class UIRootViewBuildersMixin:
         def _opt_int(v: Any) -> int | None:
             if isinstance(v, bool) or v is None:
                 return None
-            if isinstance(v, (int, float)):
+            if isinstance(v, int):
                 return int(v)
+            if isinstance(v, float):
+                return int(v) if math.isfinite(v) else None
             return None
 
         power_name = tr(info.get('powerName') or info.get('powerTitle'))
