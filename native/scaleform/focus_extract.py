@@ -37,6 +37,7 @@ from native.scaleform.screens.cockpit_panels import (
 )
 from native.scaleform.screens.death_rebuy import _peek_death_insurance_context
 from native.scaleform.screens.location_details import _peek_location_details_focus
+from native.scaleform.screens.map_focus_zones import extract_map_focus_context
 from native.scaleform.screens.map_panels import _peek_map_button_details, _peek_map_rhs_summary
 from native.scaleform.screens.map_ui import _peek_map_bookmark_panel_state, _peek_map_ui_context
 from native.scaleform.screens.navigation import _peek_navigation_row
@@ -79,6 +80,7 @@ def _extract_focused_node_hit(
     popup_label: str | None = None,
     focused_index: int | None = None,
     ancestors: tuple[tuple[dict, str | None], ...] = (),
+    start_node: dict | None = None,
 ) -> dict[str, Any] | None:
     """Extract formatted texts, context, and control state from an already-focused node."""
     addr = node['address']
@@ -605,6 +607,22 @@ def _extract_focused_node_hit(
             ) is not None
             if extra_expanded is None and toggled_raw is True and not in_level1_menu_list:
                 expanded = True
+        map_focus_meta: dict[str, Any] | None = None
+        if root_class == 'MapUIApp':
+            map_focus_meta = extract_map_focus_context(
+                graph,
+                start_node,
+                node,
+                obj,
+                short_cls,
+                ancestors,
+                section_name,
+                popup_label,
+                node_name,
+                focused_index,
+                expanded,
+                cache,
+            )
         return {
             'section_name': section_name,
             'section_label': section_label,
@@ -622,5 +640,6 @@ def _extract_focused_node_hit(
             'is_editing': is_editing,
             'slot_id': outfitting_slot_id,
             'is_wait_state': is_wait_state,
+            'map_focus_meta': map_focus_meta,
         }
     return None

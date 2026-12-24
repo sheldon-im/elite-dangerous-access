@@ -1,0 +1,361 @@
+"""Offline unit tests for NativeGalaxyMapReader and 3-tier native system naming."""
+from __future__ import annotations
+
+import math
+import struct
+import unittest
+
+from elite_access.native_client import NativeReadError
+from native.as3_catalog import BUILD_ID as CURRENT_MENU_BUILD_ID
+from native.data_flow import DataFlowHub
+from native.data_flow.galaxy_map_reader import (
+    GALAXY_MAP_VERIFIED_BUILD_ID as BUILD_ID,
+    KNOWN_GALAXY_MAP_POOLS_BY_BUILD,
+    NativeGalaxyMapReader,
+    decode_system_address_coords,
+    format_boxel_suffix,
+    generate_sector_name_4d50e40,
+    generate_word_4d51360,
+    is_galaxy_map_build_supported,
+    resolve_procedural_system_name,
+    resolve_sector_name_at_pos,
+    unpack_star_record_pos,
+    wang_hash_u64,
+)
+from native.data_flow.route_reader import _SOL_ORIGIN, decode_route_star_pos
+
+
+class _FakeMemory:
+    """Sparse flat address-space helper simulating Cobra pool slabs and heap structs."""
+
+    def __init__(self, module_base: int = 0x7FF7D8B00000) -> None:
+        self.mb = module_base
+        self._chunks: dict[int, bytearray] = {}
+
+    def alloc(self, addr: int, size: int) -> bytearray:
+        buf = bytearray(size)
+        self._chunks[addr] = buf
+        return buf
+
+    def write(self, addr: int, data: bytes) -> None:
+        for base, buf in self._chunks.items():
+            if base <= addr and addr + len(data) <= base + len(buf):
+                off = addr - base
+                buf[off:off + len(data)] = data
+                return
+        buf = bytearray(data)
+        self._chunks[addr] = buf
+
+    def read_bytes(self, addr: int, size: int) -> bytes:
+        for base, buf in self._chunks.items():
+            if base <= addr and addr + size <= base + len(buf):
+                off = addr - base
+                return bytes(buf[off:off + size])
+        raise NativeReadError('invalid_fake_address')
+
+
+class _FakeGalMapSession:
+    def __init__(self, mem: _FakeMemory, *, build_id: str = BUILD_ID, fail_first_swap: bool = False) -> None:
+        self._mem = mem
+        self.build_id = build_id
+        self.module_base = mem.mb
+        self.closed = False
+        self.connection_failed = False
+        self.packet_id: int | None = None
+        self.supports_fast_packet = True
+        self._fail_first_swap = fail_first_swap
+        self._attempts = 0
+        self.game = {'pid': 100, 'creation': '1', 'build_id': build_id}
+
+    def begin(self, max_commands: int, max_elapsed_ms: int, *, fast: bool = False) -> dict:
+        self.packet_id = 1
+        return {'packet_id': 1, 'pending': True, 'validated': False}
+
+    def read(self, address: int, size: int, owner_slot: int, expected_owner: int, span: int) -> bytes:
+        return self._mem.read_bytes(address, size)
+
+    def read_batch(self, requests) -> list[bytes]:
+        return [self.read(*req) for req in requests]
+
+    def module_batch(self, reqs) -> list[bytes]:
+        return [self._mem.read_bytes(self.module_base + rva, size) for rva, size in reqs]
+
+    def end_retry(self) -> dict:
+        self._attempts += 1
+        self.packet_id = None
+        if self._fail_first_swap and self._attempts == 1:
+            raise NativeReadError('owner_anchor_mismatch')
+        return {'validated': True}
+
+    def discard(self) -> None:
+        self.packet_id = None
+
+
+def _pack_cobra_pool(mem: _FakeMemory, pool_rva: int, vtable_rva: int, inst_addr: int, inst_size: int) -> None:
+    """Populate a single active component instance matching CobraPoolRegistry."""
+    mb = mem.mb
+    pool_addr = mb + pool_rva
+    slab_addr = inst_addr
+    mem.alloc(pool_addr, 0x30)
+    # _slot_cache / CobraPoolRegistry reads slab ptr at pool + 0x08 and active bitmask at slab + 0x08?
+    # Check exact CobraPoolRegistry layout by packing minimal struct:
+    # Actually let's inspect exact CobraPoolRegistry fields cleanly via pool spec defaults:
+    # slab_offset=0x10, active_flag/instance_offset etc. Wait — let's query CobraPoolRegistry in helper!
+    mem.alloc(slab_addr, max(0x80, inst_size + 0x40))
+    mem.write(slab_addr, struct.pack('<Q', mb + vtable_rva))
+    mem.write(pool_addr + 0x10, struct.pack('<Q', slab_addr))
+
+
+class GalaxyMapMathAndNamingTests(unittest.TestCase):
+    def test_fail_closed_on_unknown_build(self) -> None:
+        self.assertTrue(is_galaxy_map_build_supported(BUILD_ID))
+        self.assertTrue(is_galaxy_map_build_supported(CURRENT_MENU_BUILD_ID))
+        self.assertTrue(
+            is_galaxy_map_build_supported('ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e')
+        )
+        expected_pools = {'GalaxyRenderManager', 'GalaxyMapCamera', 'GalaxyForgeNaming'}
+        for bid, specs in KNOWN_GALAXY_MAP_POOLS_BY_BUILD.items():
+            with self.subTest(build_id=bid):
+                self.assertEqual({sp.name for sp in specs}, expected_pools)
+        self.assertFalse(is_galaxy_map_build_supported('deadbeef'))
+        self.assertFalse(is_galaxy_map_build_supported(None))
+
+        reader = NativeGalaxyMapReader()
+        mem = _FakeMemory()
+        sess = _FakeGalMapSession(mem, build_id='0000unknown')
+        self.assertIsNone(reader.read_galaxy_map(sess, {'build_id': '0000unknown'}))
+
+    def test_unpack_star_record_pos_and_system_address_coords(self) -> None:
+        # Match verified live WISE J004945 StarRecord values:
+        # pk=0x000004e120004b48, flg=0x4a08 (class=T enum=8), sx=0x0134, sy=0x0125, sz=0x00a8
+        pk = 0x000004E120004B48
+        gx, gy, gz = unpack_star_record_pos(pk, 0x0134, 0x0125, 0x00A8)
+        pos = decode_route_star_pos(gx, gy, gz)
+        self.assertIsNotNone(pos)
+        self.assertAlmostEqual(pos[0], -15.375, places=4)
+        self.assertAlmostEqual(pos[1], -15.84375, places=4)
+        self.assertAlmostEqual(pos[2], -9.75, places=4)
+
+        lvl, n2, bx, by, bz, _ = decode_system_address_coords(0x049C280025A1)
+        self.assertEqual(lvl, 1)
+        self.assertEqual(n2, 2)
+        self.assertEqual(bx >> 7, 39)
+        self.assertEqual(by >> 7, 32)
+        self.assertEqual(bz >> 7, 18)
+
+    def test_sector_name_and_region_resolution(self) -> None:
+        tables = {
+            'init': (('Wreg', 100), ('Al', 200)),
+            'after_vowel': (('oe', 10),),
+            'after_cons': (('oe', 10),),
+            'stop_vowel': (('b', 1),),
+            'stop_cons': (('oe', 1),),
+            'thresh_vowel': 1,
+            'thresh_cons': 1,
+        }
+        # Test word generator with single/continuation paths
+        word = generate_word_4d51360(0, tables)
+        self.assertEqual(word, 'Wregoe')
+        self.assertTrue(generate_sector_name_4d50e40(0x1234, tables))
+
+        # Test region sphere resolution taking priority over procedural naming
+        sys_addr = 0x049C280025A1
+        gx, gy, gz = unpack_star_record_pos(sys_addr, 0, 0, 0)
+        rx = int((49985.0 - 50.0) * 32)
+        ry = int((40985.0 - 50.0) * 32)
+        rz = int((24105.0 - 50.0) * 32)
+        regions = (
+            (_SOL_ORIGIN[0], _SOL_ORIGIN[1], _SOL_ORIGIN[2], 60.0 ** 2, 'Core Sys Sector', (rx, ry, rz)),
+        )
+        rname, tag = resolve_procedural_system_name(sys_addr, gx, gy, gz, tables, regions)
+        self.assertEqual(tag, 'region')
+        self.assertTrue(rname.startswith('Core Sys Sector '))
+
+        # Outside region sphere falls back cleanly to procedural sector naming
+        pg_name, pg_tag = resolve_procedural_system_name(sys_addr, gx + 1000.0, gy, gz, tables, regions)
+        self.assertEqual(pg_tag, 'procedural')
+        self.assertEqual(format_boxel_suffix(0, 0, 2), 'AA-A a0-2')
+        self.assertIn(' b0-2', pg_name)
+        self.assertEqual(resolve_sector_name_at_pos(gx, gy, gz, tables, regions), 'Core Sys Sector')
+        self.assertTrue(resolve_sector_name_at_pos(gx + 1000.0, gy, gz, tables, regions).startswith('Wrego'))
+
+
+class NativeGalaxyMapReaderIntegrationTests(unittest.TestCase):
+    def _build_synthetic_galaxy_map(self) -> tuple[_FakeMemory, dict[str, int]]:
+        mem = _FakeMemory()
+        mb = mem.mb
+        specs = {sp.name: sp for sp in KNOWN_GALAXY_MAP_POOLS_BY_BUILD[BUILD_ID]}
+
+        def build_pool(name: str, inst_addr: int, inst_size: int) -> None:
+            sp = specs[name]
+            pool_addr = mb + sp.pool_rva
+            slab_addr = inst_addr - sp.instance_offset
+            slab_size = sp.instance_offset + inst_size + 0x40
+            mem.alloc(pool_addr, 0x40)
+            mem.write(pool_addr + sp.slab_offset, struct.pack('<Q', slab_addr))
+            mem.alloc(slab_addr, slab_size)
+            mem.write(slab_addr + 0x48, struct.pack('<Q', slab_size))
+            mem.write(inst_addr, struct.pack('<Q', mb + sp.vtable_rva))
+
+        cam_inst = 0x17700B10080
+        gr_inst = 0x17700AC0080
+        gfn_inst = 0x17701D35880
+        build_pool('GalaxyMapCamera', cam_inst, 0x4C0)
+        build_pool('GalaxyRenderManager', gr_inst, 0x1420)
+        build_pool('GalaxyForgeNaming', gfn_inst, 0x400)
+
+        # Populate GalaxyMapCamera: pitch=45deg, yaw=30deg, zoom=25.0, pivot=(-10, 0, 10)
+        pitch = math.radians(45.0)
+        yaw = math.radians(30.0)
+        piv_g = (_SOL_ORIGIN[0] - 10.0, _SOL_ORIGIN[1], _SOL_ORIGIN[2] + 10.0)
+        eye_g = (piv_g[0] - 10.0, piv_g[1] + 17.677, piv_g[2] - 15.0)
+        mem.write(cam_inst + 0xE0, struct.pack('<f 12x f 12x f', pitch, yaw, 25.0))
+        mem.write(cam_inst + 0x150, struct.pack('<3f', *piv_g))
+        mem.write(cam_inst + 0x160, struct.pack('<3f', math.cos(yaw), 0.0, -math.sin(yaw)))
+        mem.write(cam_inst + 0x170, struct.pack('<3f', 0.354, 0.707, 0.612))
+        mem.write(cam_inst + 0x180, struct.pack('<3f', 0.354, -0.707, 0.612))
+        mem.write(cam_inst + 0x190, struct.pack('<3f', *eye_g))
+
+        # Selection component (+0x440 -> hovered +0x260, selected +0x268)
+        p440 = 0x17700AB00D8
+        sw1 = 0x177278E9430  # Catalog system "WISE J004945"
+        sw2 = 0x177278E9500  # CustomDB system "Rohini"
+        sw3 = 0x177278E95D0  # Procedural system "Wregoeu ..."
+        mem.alloc(p440, 0x2A0)
+        mem.write(cam_inst + 0x440, struct.pack('<Q', p440))
+        mem.write(p440 + 0x260, struct.pack('<QQ', sw3, sw1))
+
+        # 3 stars in GalaxyRenderManager vector (active_idx = 1 -> hdr +0xD90)
+        vec_ptr = 0x1789803A1B0
+        mem.alloc(vec_ptr, 3 * 0x40 + 0x40)
+        mem.write(gr_inst + 0xD90, struct.pack('<QQQ I', 4, 3, vec_ptr, 1))
+        for idx, (sw_p, sel_flag) in enumerate(((sw1, 1), (sw2, 0), (sw3, 0))):
+            mem.write(vec_ptr + idx * 0x40, struct.pack('<Q x B', sw_p, sel_flag))
+
+        # Catalog string + StarRecords
+        cat_str_ptr = 0x1771115092F  # intentionally unaligned (packed string arena!)
+        mem.alloc(0x17711150920, 0x60)
+        mem.write(cat_str_ptr, b'WISE J004945\x00')
+
+        rec1 = 0x177223E0440
+        rec2 = 0x177223E04B0
+        rec3 = 0x177223E0520
+        for sw_p, addr, rec_p in (
+            (sw1, 0x000004E120004B48, rec1),
+            (sw2, 0x0000025235FF983A, rec2),
+            (sw3, 0x0000049C280025A1, rec3),
+        ):
+            mem.alloc(sw_p, 0x80)
+            mem.write(sw_p + 0x20, struct.pack('<I 4x Q Q Q', 2, addr, 0x177183FF960, rec_p))
+            mem.alloc(rec_p, 0x60)
+
+        # StarRecord 1: WISE J004945 (class T = enum 8), catalog string ptr
+        mem.write(rec1, struct.pack('<QQ', 0x000004E120004B48, cat_str_ptr))
+        mem.write(rec1 + 0x40, struct.pack('<HHHH', 8, 0x0134, 0x0125, 0x00A8))
+
+        # StarRecord 2: Rohini (class K = enum 4), no catalog ptr -> hits customDB!
+        mem.write(rec2, struct.pack('<QQ', 0x0000025235FF983A, 0))
+        mem.write(rec2 + 0x40, struct.pack('<HHHH', 4, 100, 200, 300))
+
+        # StarRecord 3: Procedural (class M = enum 5), far outside Sol region sphere
+        mem.write(rec3, struct.pack('<QQ', 0x0000049C280025A1, 0))
+        mem.write(rec3 + 0x40, struct.pack('<HHHH', 5, 10, 20, 30))
+
+        # CustomDB at gfn + 0x140
+        cdb_ptr = 0x17701A4DED8
+        b_outer = 0x177114FD9A0
+        node_outer = 0x17717547040
+        b_inner = 0x17717547100
+        node_inner = 0x17717547180
+        custom_rec = 0x17712210C60
+        custom_str = 0x17712210CE0
+        mem.write(gfn_inst + 0x140, struct.pack('<Q', cdb_ptr))
+        mem.alloc(cdb_ptr, 0xA0)
+        mem.write(cdb_ptr + 0x40, struct.pack('<QQQQ', b_outer, 1, 0, 1))
+        mem.alloc(b_outer, 0x30)
+        mem.write(b_outer, struct.pack('<Q', node_outer))
+        mem.alloc(node_outer, 0x60)
+        mem.write(node_outer, struct.pack('<QQ QQQQ', b_outer, 0x0000025235FF983A, b_inner, 1, 0, 1))
+        mem.alloc(b_inner, 0x30)
+        mem.write(b_inner, struct.pack('<Q', node_inner))
+        mem.alloc(node_inner, 0x60)
+        mem.write(node_inner, struct.pack('<QQQ', b_inner, 0x0000025235FF983A, custom_rec))
+        mem.alloc(custom_rec, 0x60)
+        mem.alloc(custom_str, 0x40)
+        mem.write(custom_str, b'Rohini\x00')
+        mem.write(custom_rec + 0x08, struct.pack('<Q', custom_str))
+        mem.write(custom_rec + 0x3C, struct.pack('<I', 0x8000))
+
+        # SectorNameGenerator at [[gfn + 0xb0] + 0x180]
+        p_b0 = 0x17700ADB8E0
+        sgen = 0x17721BBA3A0
+        mem.write(gfn_inst + 0xB0, struct.pack('<Q', p_b0))
+        mem.alloc(p_b0, 0x240)
+        mem.write(p_b0 + 0x180, struct.pack('<Q', sgen))
+        mem.alloc(sgen, 0x100)
+        arena = 0x1771C2EC980
+        mem.alloc(arena, 0x100)
+        mem.write(arena + 0x03, b'Wreg\x00')
+        mem.write(arena + 0x10, b'oe\x00')
+        t_init = 0x177216467F0
+        t_cont = 0x17721910C60
+        t_stop = 0x177215623A0
+        mem.alloc(t_init, 0x40)
+        mem.alloc(t_cont, 0x40)
+        mem.alloc(t_stop, 0x40)
+        mem.write(t_init, struct.pack('<QII', arena + 0x03, 100, 0))
+        mem.write(t_cont, struct.pack('<QII', arena + 0x10, 10, 0))
+        mem.write(t_stop, struct.pack('<QII', arena + 0x10, 1, 0))
+        mem.write(sgen + 0x70, struct.pack('<QI', t_init, 1))
+        mem.write(sgen + 0x80, struct.pack('<QI', t_cont, 1))
+        mem.write(sgen + 0x90, struct.pack('<QI', t_cont, 1))
+        mem.write(sgen + 0xA0, struct.pack('<QI', t_stop, 100000000))
+        mem.write(sgen + 0xB0, struct.pack('<QI', t_stop, 100000000))
+
+        return mem, {'cam': cam_inst}
+
+    def test_synthetic_read_galaxy_map_3tier_naming_and_retry(self) -> None:
+        mem, _ = self._build_synthetic_galaxy_map()
+        sess = _FakeGalMapSession(mem, fail_first_swap=True)
+        hub = DataFlowHub()
+
+        snap = hub.read_galaxy_map(sess, {'pid': 100, 'creation': '1', 'build_id': BUILD_ID})
+        self.assertIsNotNone(snap)
+        assert snap is not None
+        self.assertEqual(snap.active_render_count, 3)
+        self.assertAlmostEqual(snap.camera.yaw_deg, 30.0, places=2)
+        self.assertAlmostEqual(snap.camera.pitch_deg, 45.0, places=2)
+        self.assertEqual(snap.camera.zoom, 25.0)
+        self.assertAlmostEqual(snap.camera.pivot_pos[0], -10.0, places=3)
+        self.assertTrue(snap.camera.camera_sector.startswith('Wrego'))
+
+        self.assertIsNotNone(snap.selected_star)
+        self.assertEqual(snap.selected_star.star_system, 'WISE J004945')
+        self.assertEqual(snap.selected_star.name_source, 'catalog')
+        self.assertIsNotNone(snap.hovered_star)
+        self.assertEqual(snap.hovered_star.name_source, 'procedural')
+
+        by_name = {s.star_system: s for s in snap.stars}
+        self.assertIn('WISE J004945', by_name)
+        self.assertIn('Rohini', by_name)
+        self.assertTrue(by_name['WISE J004945'].is_selected)
+        self.assertFalse(by_name['Rohini'].is_selected)
+        self.assertEqual(by_name['Rohini'].name_source, 'custom_db')
+        self.assertEqual(by_name['Rohini'].star_class, 'G')
+        proc_stars = [s for s in snap.stars if s.name_source == 'procedural']
+        self.assertEqual(len(proc_stars), 1)
+        self.assertFalse(proc_stars[0].is_selected)
+        self.assertTrue(proc_stars[0].star_system.startswith('Wrego'))
+
+        # Fast camera-only read succeeds without reading GalaxyRenderManager or star records.
+        cam_only = hub.read_galaxy_map_camera(sess, {'pid': 100, 'creation': '1', 'build_id': BUILD_ID})
+        self.assertIsNotNone(cam_only)
+        assert cam_only is not None
+        self.assertEqual(cam_only.zoom, 25.0)
+        self.assertEqual(cam_only.selected_system_address, snap.selected_star.system_address)
+        self.assertEqual(cam_only.hovered_system_address, snap.hovered_star.system_address)
+        self.assertIsNone(hub.read_galaxy_map_camera(sess, {'pid': 100, 'creation': '1', 'build_id': '0' * 64}))
+
+
+if __name__ == '__main__':
+    unittest.main()

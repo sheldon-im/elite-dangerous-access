@@ -3,6 +3,8 @@ from .builders import UIRootViewBuildersMixin
 from .formatters import (
     enrich_focus_text_from_ui_root,
     format_external_panel_summary,
+    format_map_powerplay_lines,
+    format_map_ui_detail_lines,
     format_map_ui_summary,
     format_mission_board_summary,
     format_mission_detail_summary,
@@ -14,6 +16,7 @@ from .formatters import (
     format_role_panel_summary,
     format_station_menu_summary,
     format_ui_root_context_summary,
+    map_ui_panel_match_mode,
 )
 from .hub import UIRootHub
 from .outfitting_builder import OutfittingViewBuilderMixin
@@ -29,6 +32,7 @@ from .views import (
     GameStateRootView,
     KNOWN_UI_COMPONENT_POOLS_BY_BUILD,
     MainMenuRootView,
+    MapPowerplayInfoView,
     MapUIRootView,
     MissionBoardRootView,
     MissionCategoryCountView,
@@ -64,6 +68,7 @@ __all__ = [
     'GameStateRootView',
     'KNOWN_UI_COMPONENT_POOLS_BY_BUILD',
     'MainMenuRootView',
+    'MapPowerplayInfoView',
     'MapUIRootView',
     'MissionBoardRootView',
     'MissionCategoryCountView',
@@ -90,6 +95,8 @@ __all__ = [
     '_safe_int',
     'enrich_focus_text_from_ui_root',
     'format_external_panel_summary',
+    'format_map_powerplay_lines',
+    'format_map_ui_detail_lines',
     'format_map_ui_summary',
     'format_mission_board_summary',
     'format_mission_detail_summary',
@@ -101,4 +108,5 @@ __all__ = [
     'format_role_panel_summary',
     'format_station_menu_summary',
     'format_ui_root_context_summary',
+    'map_ui_panel_match_mode',
 ]

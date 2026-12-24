@@ -107,7 +107,11 @@ class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin):
                     walk(elem, depth + 1)
             elif isinstance(v, dict):
                 for k, elem in v.items():
-                    if str(k).lower().endswith(('icon', 'asset', 'image', 'colour', 'color')):
+                    k_low = str(k).lower()
+                    if (
+                        k_low in ('sortfield', 'id', 'visible', 'unselectable', 'portraitid')
+                        or k_low.endswith(('icon', 'asset', 'image', 'colour', 'color'))
+                    ):
                         continue
                     walk(elem, depth + 1)
         walk(obj, 0)
@@ -168,7 +172,9 @@ class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin):
         if include_external_panel:
             sub_specs.append(('/CockpitExternal', 5, 512))
         if include_map_ui:
-            sub_specs.append(('/GalaxyMap', 4, 512))
+            sub_specs.append(('/GalaxyMap', 2, 128))
+            sub_specs.append(('/GalaxyMap/RouteTracker', 3, 128))
+            sub_specs.append(('/GalaxyMap/SelectedSystemDetails', 4, 512))
             sub_specs.append(('/SystemMap', 4, 512))
             sub_specs.append(('/MapUI', 4, 512))
         if include_codex:
@@ -302,6 +308,18 @@ class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin):
         ep_enabled = raw_ep if (include_external_panel and isinstance(raw_ep, dict) and raw_ep) else None
 
         raw_gmap = trees.get('/GalaxyMap')
+        raw_gmap_route = trees.get('/GalaxyMap/RouteTracker')
+        raw_gmap_sel = trees.get('/GalaxyMap/SelectedSystemDetails')
+        if (
+            (isinstance(raw_gmap_route, dict) and raw_gmap_route)
+            or (isinstance(raw_gmap_sel, dict) and raw_gmap_sel)
+        ):
+            merged_gmap = dict(raw_gmap) if isinstance(raw_gmap, dict) else {}
+            if isinstance(raw_gmap_route, dict) and raw_gmap_route:
+                merged_gmap['RouteTracker'] = raw_gmap_route
+            if isinstance(raw_gmap_sel, dict) and raw_gmap_sel:
+                merged_gmap['SelectedSystemDetails'] = raw_gmap_sel
+            raw_gmap = merged_gmap
         raw_smap = trees.get('/SystemMap')
         raw_mapui = trees.get('/MapUI')
         map_enabled: dict[str, Any] | None = None

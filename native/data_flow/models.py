@@ -159,6 +159,49 @@ class CommsNotificationsView:
 
 
 @dataclass(frozen=True)
+class GalaxyMapCameraView:
+    """Live 3D Galaxy Map camera orientation, position, and cursor selection state."""
+
+    pitch_deg: float = 0.0
+    yaw_deg: float = 0.0
+    zoom: float = 0.0
+    pivot_pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    eye_pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    right_vec: tuple[float, float, float] = (1.0, 0.0, 0.0)
+    up_vec: tuple[float, float, float] = (0.0, 1.0, 0.0)
+    forward_vec: tuple[float, float, float] = (0.0, 0.0, 1.0)
+    forward_xz: tuple[float, float, float] = (0.0, 0.0, 1.0)
+    hovered_system_address: int | None = None
+    selected_system_address: int | None = None
+    camera_sector: str = ''
+
+
+@dataclass(frozen=True)
+class GalaxyMapStarView:
+    """One star system rendered in the Galaxy Map with 3-tier native name resolution."""
+
+    system_address: int
+    star_system: str
+    star_class: str = ''
+    star_pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    is_selected: bool = False
+    name_source: str = 'unknown'
+
+
+@dataclass(frozen=True)
+class GalaxyMapSnapshot:
+    """Read-only native Galaxy Map snapshot combining camera basis and emitted stars."""
+
+    captured_mono: float = 0.0
+    build_id: str = ''
+    camera: GalaxyMapCameraView = GalaxyMapCameraView()
+    stars: tuple[GalaxyMapStarView, ...] = ()
+    active_render_count: int = 0
+    hovered_star: GalaxyMapStarView | None = None
+    selected_star: GalaxyMapStarView | None = None
+
+
+@dataclass(frozen=True)
 class DataFlowEvent:
     """Deterministic native state-delta event emitted by DataFlowHub without Journal files."""
 

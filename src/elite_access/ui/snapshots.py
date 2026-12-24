@@ -5,6 +5,41 @@ import time
 
 
 class SnapshotsMixin:
+    def current_focus_snapshot(self):
+        """Return the latest read-only ``(UIFocusSnapshot | None, completed_ns | None)`` pair."""
+        with self._lock:
+            return self._current_snapshot, self._current_completed_ns
+
+    def request_focus_refresh(self, *, timeout: float = 0.28):
+        """Wake the idle UIProvider worker for one immediate focus read and return ``(snapshot, ts_ns)``."""
+        with self._lock:
+            thread = self._thread
+            if (thread is None or not thread.is_alive() or self._cancel.is_set()
+                    or (self._host_stop is not None and self._host_stop.is_set())):
+                return self._current_snapshot, self._current_completed_ns
+            start_seq = getattr(self, '_focus_poll_seq', 0)
+            done_ev = getattr(self, '_focus_refresh_done', None)
+            if done_ev is not None:
+                done_ev.clear()
+            self._focus_refresh_requested = True
+            self._wake.set()
+        if self._input_gate is not None:
+            self._input_gate.wake_waiters()
+        if done_ev is not None:
+            deadline = time.monotonic() + max(0.0, float(timeout))
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                done_ev.wait(min(remaining, 0.05))
+                with self._lock:
+                    if (getattr(self, '_focus_poll_seq', 0) > start_seq
+                            or self._cancel.is_set()
+                            or (self._host_stop is not None and self._host_stop.is_set())):
+                        break
+                    done_ev.clear()
+        return self.current_focus_snapshot()
+
     def request_hud_snapshot(self, *, topic: str = 'all', timeout: float = 0.8):
         """Request a fresh on-demand HUD telemetry snapshot on the single collector worker."""
         with self._lock:
@@ -315,6 +350,78 @@ class SnapshotsMixin:
     def latest_radar_snapshot(self, *, max_age_s: float = 2.0):
         pair = self.latest_radar_snapshot_with_timestamp(max_age_s=max_age_s)
         return pair[0] if pair is not None else None
+
+    def set_galaxy_map_monitoring(
+        self,
+        enabled: bool,
+        *,
+        callback=None,
+        interval_s: float = 0.40,
+    ) -> None:
+        """Enable lightweight periodic Galaxy Map camera and star polling while GuiFocus == 6."""
+        with self._lock:
+            self._galmap_monitor_enabled = bool(enabled)
+            self._galmap_monitor_interval_s = max(0.15, float(interval_s))
+            if callback is not None or not enabled:
+                self._galmap_monitor_callback = callback if enabled else None
+            self._wake.set()
+        if self._input_gate is not None:
+            self._input_gate.wake_waiters()
+
+    def request_galaxy_map_snapshot(self, *, timeout: float = 1.2):
+        """Request one fresh GalaxyMapSnapshot on the single collector worker."""
+        with self._lock:
+            thread = self._thread
+            if (thread is None or not thread.is_alive() or self._cancel.is_set()
+                    or (self._host_stop is not None and self._host_stop.is_set())):
+                return None
+            start_seq = self._galmap_read_seq
+            self._galmap_done_event.clear()
+            self._galmap_req_event.set()
+            self._wake.set()
+        if self._input_gate is not None:
+            self._input_gate.wake_waiters()
+        if not self._galmap_done_event.wait(timeout):
+            return self.latest_galaxy_map_snapshot(max_age_s=60.0)
+        with self._lock:
+            if self._galmap_read_seq <= start_seq:
+                return None
+            return self._last_galmap_snapshot
+
+    def latest_galaxy_map_snapshot(self, *, max_age_s: float = 60.0):
+        """Return latest cached GalaxyMapSnapshot if younger than ``max_age_s``."""
+        with self._lock:
+            snap = self._last_galmap_snapshot
+            ts = self._last_galmap_ns
+        if snap is None or ts is None:
+            return None
+        if 0 <= time.monotonic_ns() - ts <= int(max_age_s * 1_000_000_000):
+            return snap
+        return None
+
+    def request_galaxy_map_camera(self, *, timeout: float = 0.30):
+        """Request one fast camera-only GalaxyMapCameraView (no star-buffer scan)."""
+        with self._lock:
+            thread = self._thread
+            if (thread is None or not thread.is_alive() or self._cancel.is_set()
+                    or (self._host_stop is not None and self._host_stop.is_set())):
+                return None
+            req_ev = getattr(self, '_galmap_cam_req_event', None)
+            done_ev = getattr(self, '_galmap_cam_done_event', None)
+            if req_ev is None or done_ev is None:
+                return None
+            start_seq = getattr(self, '_galmap_cam_read_seq', 0)
+            done_ev.clear()
+            req_ev.set()
+            self._wake.set()
+        if self._input_gate is not None:
+            self._input_gate.wake_waiters()
+        if not done_ev.wait(timeout):
+            return None
+        with self._lock:
+            if getattr(self, '_galmap_cam_read_seq', 0) <= start_seq:
+                return None
+            return getattr(self, '_last_galmap_cam', None)
 
     def set_combat_survival_monitoring(
         self,

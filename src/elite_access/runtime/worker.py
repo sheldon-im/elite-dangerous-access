@@ -21,6 +21,7 @@ from ..docking_monitor import ManualDockingMonitor
 from ..enhanced_beacon import EnhancedBeaconRouter, TurnCountdownMonitor
 from ..flight_monitor import CompassWhisperGate, FlightStateMonitor
 from ..fuel_estimate import FuelBurnEstimator
+from ..galaxy_map_navigator import GalaxyMapNavigator
 from ..i18n import pick
 from ..launcher_settings import LauncherSettings
 from ..obstacle_avoidance import FlightTrajectoryRecorder, ObstacleAvoidanceAdvisor
@@ -39,6 +40,7 @@ from .dashboard_sync import DashboardSyncMixin
 from .dashboard_tactical_sync import DashboardTacticalSyncMixin
 from .enhanced_beacon_sync import EnhancedBeaconSyncMixin
 from .game_attach import GameAttachMixin
+from .galaxy_map_mixin import GalaxyMapRuntimeMixin
 from .hotkeys import HotkeysMixin
 from .lifecycle import LifecycleMixin
 from .monitors_flight import FlightMonitorsMixin
@@ -61,6 +63,7 @@ class ProductWorker(
     AssistsMixin,
     RadarCompassMixin,
     HotkeysMixin,
+    GalaxyMapRuntimeMixin,
     SpeechDeliveryMixin,
     FlightMonitorsMixin,
     TacticalMonitorsMixin,
@@ -173,6 +176,8 @@ class ProductWorker(
         self.obstacle_advisor = ObstacleAvoidanceAdvisor()
         self.trajectory_recorder = FlightTrajectoryRecorder()
         self.star_avoidance = StarAvoidanceAdvisor()
+        self.galaxy_map_navigator = GalaxyMapNavigator()
+        self.galaxy_map_snap = None
         self.enhanced_router = EnhancedBeaconRouter()
         self.turn_countdown = TurnCountdownMonitor()
         self._enhanced_lock = threading.RLock()
@@ -201,6 +206,8 @@ class ProductWorker(
         self._combat_survival_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._collision_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._radar_samples: queue.SimpleQueue = queue.SimpleQueue()
+        self._galaxy_map_samples: queue.SimpleQueue = queue.SimpleQueue()
+        self._galaxy_map_snap_results: queue.SimpleQueue = queue.SimpleQueue()
         self._escape_aligned_queue: queue.SimpleQueue = queue.SimpleQueue()
         self._post_jump_complete_queue: queue.SimpleQueue = queue.SimpleQueue()
         self._post_jump_abort_queue: queue.SimpleQueue = queue.SimpleQueue()
@@ -224,6 +231,8 @@ class ProductWorker(
         self._collision_monitor_interval_s = 0.28
         self._radar_monitor_active = False
         self._radar_monitor_interval_s = 0.35
+        self._galaxy_map_monitor_active = False
+        self._galaxy_map_monitor_interval_s = 0.40
         self._latest_heat_pct: float | None = None
         self._latest_heat_pct_mono: float = 0.0
         self._star_blocks_forward_path = False
@@ -275,6 +284,7 @@ class ProductWorker(
         self._last_whispered_input_ns = 0
         self._last_whisper_mono = 0.0
         self._last_journal_poll = 0.0
+        self._journal_bootstrapped_anchor: tuple[str, tuple[float, float, float]] | None = None
         self._last_status_poll = 0.0
         self._last_native_status_seq = 0
         self._ship_state_req_fail_until = 0.0

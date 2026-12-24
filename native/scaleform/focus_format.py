@@ -212,6 +212,16 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
             parts.append(val_display)
         return ', '.join(part for part in parts if part)
 
+    if (
+        not full
+        and same_root
+        and prev_obs is not None
+        and obs.root_class == 'MapUIApp'
+        and obs.control_name == 'map_selection'
+        and prev_obs.control_name != 'map_selection'
+    ):
+        parts.append(_pick('3D 지도', '3D map'))
+
     if full or not same_root:
         if obs.screen_label:
             parts.append(obs.screen_label)
@@ -272,6 +282,35 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
                 parts.append(edit_tok)
             parts.append(val_display)
     elif shown_texts:
+        cur_meta = getattr(obs, 'map_focus_meta', None)
+        prev_meta = getattr(prev_obs, 'map_focus_meta', None) if prev_obs is not None else None
+        if (
+            not full
+            and obs.root_class == 'MapUIApp'
+            and isinstance(cur_meta, dict)
+            and isinstance(prev_meta, dict)
+            and cur_meta.get('subzone') == 'left_level0'
+            and prev_meta.get('subzone') == 'left_level0'
+        ):
+            g_idx = cur_meta.get('group_index')
+            g_cnt = cur_meta.get('group_count')
+            prev_g_idx = prev_meta.get('group_index')
+            has_prefix = (
+                len(shown_texts) >= 2
+                and (
+                    shown_texts[0].casefold() == 'map mode'
+                    or (bool(prev_obs.texts) and shown_texts[0] == prev_obs.texts[0])
+                )
+            )
+            if (
+                type(g_idx) is int
+                and type(g_cnt) is int
+                and g_cnt >= 2
+                and type(prev_g_idx) is int
+                and g_idx != prev_g_idx
+                and not has_prefix
+            ):
+                parts.append(_t('그룹 {}/{}', 'Group {} of {}', g_idx + 1, g_cnt))
         parts.extend(shown_texts)
     else:
         fb_lbl = _control_fallback_label(

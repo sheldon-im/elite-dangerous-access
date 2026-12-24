@@ -746,6 +746,7 @@ def _read_focus_via_focus_manager(
             section_name=section_name, section_label=section_label,
             popup_label=popup_label, focused_index=focused_index,
             ancestors=ancestors,
+            start_node=(ancestors[0][0] if (root_class == 'MapUIApp' and ancestors) else None),
         )
         if hit is not None:
             return hit

@@ -428,6 +428,9 @@ class SpeechDeliveryMixin:
         self.publish('product_stopping', required=False)
         if self.dashboard_gate is not None:
             self.dashboard_gate.force_close()
+        reset_rc = getattr(self, '_reset_review_cursor', None)
+        if callable(reset_rc):
+            reset_rc()
         if self.engine is not None:
             self.engine.end_session()
         self.controller = self.engine = None
@@ -529,6 +532,9 @@ class SpeechDeliveryMixin:
         self._ship_destroyed = False
         self._drain_queue(self._collision_samples)
         self._drain_queue(self._radar_samples)
+        td_gal = getattr(self, '_teardown_galaxy_map_state', None)
+        if callable(td_gal):
+            td_gal(close_snap=True)
         self._proximity_error_announced = False
         self._proximity_error_spoken_beacon = None
         self._last_orbital_pitch_deg = None

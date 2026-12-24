@@ -126,16 +126,62 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
 
 ---
 
-## 6. Using the Galaxy Map & System Map
+## 6. Galaxy Map: Understanding the 3D Map, Camera & Keyboard Exploration
 
-- Press `` ` `` for the **Galaxy Map** or `\` for the **System Map**.
-- **Searching and Plotting Routes:**
-  1. Move to the **Search** icon on the left bar and activate the search box. While the Galaxy Map (or Comms / any text input field) is open, the `/` dashboard pauses automatically so your keystrokes go straight into search.
-  2. Type a system name (such as `Sharur` or `Matet`), press `Enter`, then move down to the search result and choose **Plot Route** on the right-hand bar.
-- **Browsing Map Modes & Filters:**
-  - Open **Map Mode** on the left bar to filter by **Pilots' Federation**, **Allegiance**, **Economy**, **Star Type**, **User Data**, and more. Each button announces its label and current filter setting.
-  - Moving across stars in the map announces nearby system info cards.
-- Press `Escape` or `` ` `` to return to the cockpit.
+Press `` ` `` to open the **Galaxy Map** and `\` to open the **System Map**. Press `Escape` or `` ` `` to return to your cockpit.
+
+### 6.1 How the 3D Galaxy Map and Camera Work
+
+Unlike a flat station menu, the Galaxy Map places star systems in open 3D space (forward/back, left/right, and up/down). Moving around the map moves a virtual **camera** through space—your ship stays safely parked wherever it is until you plot a route and jump.
+
+1. **Two Reference Points (Current Ship System vs Camera Center):**
+   - **Current ship system:** Where your ship actually is right now. By default, distance and direction announcements for every star are anchored from here so you know real jump range and heading.
+   - **Camera center:** The point in the galaxy your map view is currently looking at. As you pan away from home, the star list updates around the camera center. Press `Home` anytime to snap the camera right back to your current system.
+2. **Zoom Out (`X`) vs Zoom In (`Z`):**
+   - **Zoom Out (`X`):** Pulls the camera higher above the galaxy. Each press of `W`/`S`/`A`/`D`/`R`/`F` now covers hundreds or thousands of light-years quickly so you can travel across whole sectors. However, when zoomed very far out, Elite Dangerous hides individual local stars and keeps only about 27 galaxy-wide landmark icons rendered. When that happens, the mod lets you know and prompts you to zoom back in with `Z`.
+   - **Zoom In (`Z`):** Drops the camera back down into the local starfield. Movement becomes finer, and nearby individual systems (including unexplored procedural systems) load into the star list.
+   - **Practical rhythm for long trips:** Hold `X` to zoom out → pan toward a distant region with `W`/`A`/`S`/`D`/`R`/`F` → hold `Z` to zoom back in until the local star cluster loads → browse the stars around your new viewpoint.
+3. **Automatic Empty-Space Skipping:**
+   - When you release the camera movement keys, the navigator waits for the camera to settle, automatically skips empty void between clusters, and refreshes the loaded star list around the camera—announcing the sector name, star count, and the first star.
+
+### 6.2 Moving Between Map Zones & List Edges
+
+The Galaxy Map has four screen zones in predictable order: **Top search bar**, **Left menu bar**, **Right panel** (shown when a system is selected), and **3D map canvas**.
+
+1. Press `Tab` / `Shift+Tab` (outside active text editing and pop-ups) to cycle cleanly through those zones in order. `Alt+Tab` and `Ctrl+Tab` remain untouched.
+2. Pressing `Up` at the top of a list or `Down` at the bottom of a submenu or empty search box stays clamped inside that list with a short edge cue (`Top of list`, `End of list`, or `No search results`) instead of jumping unexpectedly to the search bar or Back button.
+3. When crossing between icon groups in the left top-level menu, the mod announces `Group X of Y`.
+
+### 6.3 Exploring Stars & Plotting Routes Step by Step
+
+1. **Open the Galaxy Map** with `` ` ``. The `/` dashboard pauses automatically while the map or any text box is open so every keystroke reaches the map cleanly.
+2. **Move the camera** with `W`/`S` (forward/back), `A`/`D` (left/right), `R`/`F` (up/down), `Q`/`E` (turn left/right), `T`/`G` (tilt up/down), and `Z`/`X` (zoom in/out), then release the keys so the nearby star list refreshes. Press `Home` to return to your current system.
+3. **Step through stars on the 3D map canvas** using **`J` / `K`** or **`Left Alt + Left/Right Arrow`** (hold any of these keys to repeat continuously). Each step announces the star's position in the list, name, star class (including whether it is KGBFOAM fuel-scoopable), distance, and direction.
+4. **Preview the pointed star's details** with **`Left Alt + Up/Down Arrow`** line by line (keeping `Space` selection ready), or press **`Left Alt + I`** to hear full details plus the camera-to-star steering distance.
+5. **Select and open the star** by pressing **`Space`** on the 3D map canvas. Using your own camera movement bindings (`W`/`S`/`A`/`D`/`R`/`F`, and `Z`/`X` if needed), the mod guides the game's 3D reticle straight onto that star, confirms it is hovered, and opens it. Press `Space` or any movement key to cancel mid-move. Whenever focus is on a panel button (such as **Plot Route**), a search result, or a text input, `Space` passes normally to the game.
+6. **Inspect system details and plot your route:** Press `Tab` to enter the **Right panel**. Open **System Information** or **Powerplay Information** and use **`Left Alt + Up/Down Arrow`** to read every astronomical, political, and powerplay line cleanly without moving focus (star type, star class, distance, allegiance, population, government, state, economies, security level, controlling Power, control points, and defence ratings). Then return to the right-panel actions to choose **Plot Route**, **Set Target**, or **Add to Bookmarks**.
+
+### 6.4 Galaxy Map Keyboard Shortcut Reference
+
+Action hotkeys use **`Left Alt` only** so `Right Alt` (IME language toggle) stays untouched.
+
+- **Camera movement (in-game):** `W`/`S` forward/back, `A`/`D` left/right, `R`/`F` up/down, `Q`/`E` turn left/right, `T`/`G` tilt up/down, `Z` zoom in, `X` zoom out, `Home` return to current system.
+- **Zone navigation:** `Tab` / `Shift+Tab` cycle Top search, Left menu, Right panel (when open), and 3D map canvas.
+- **Star stepping & selection (3D map canvas):** `J` / `K` or `Left Alt + Left/Right Arrow` (hold to repeat) to step stars; `Space` to move the 3D reticle onto the pointed star and select/open it.
+- **Line-by-line reading:** `Left Alt + Up/Down Arrow` reads pointed star details on the 3D map canvas (without clearing `Space` readiness), or reads **System Information**, **Powerplay Information**, and pop-up text line by line.
+- **Star list & info actions (`Left Alt`):**
+  - `Left Alt + I`: Full star detail plus camera-to-star steering distance.
+  - `Left Alt + C`: Copy the pointed star name to the clipboard (paste with `Ctrl+V` in Search).
+  - `Left Alt + F`: Cycle filters (`All` -> `Scoopable KGBFOAM` -> `Special stars`).
+  - `Left Alt + S`: Toggle sorting (`Nearest to camera` / `Nearest to current system`).
+  - `Left Alt + D`: Toggle direction mode (`Camera-relative` front/back/left/right/up/down vs `Galactic cardinal`).
+  - `Left Alt + R`: Refresh the star list manually around the current camera position.
+
+### 6.5 Searching by Name, Map Modes & System Map
+
+1. **Searching by system name:** Press `Tab` to reach the **Top search bar**, type a system name (such as `Sharur` or `Matet`, or press `Ctrl+V` to paste a name copied with `Left Alt + C`), press `Enter`, move `Down` to the search result, and trigger **Plot Route** in the right panel.
+2. **Map Modes & Filters:** Open **Map Mode** on the left bar to filter by **Pilots' Federation**, **Allegiance**, **Economy**, **Star Type**, **User Data**, and more. Each button announces its live label and current filter value. Moving across the 3D map also announces hovered system cards when present.
+3. **System Map:** Press `\` to inspect bodies and stations inside a system, and use `Tab` / `Shift+Tab` and `Left Alt + Up/Down Arrow` on the right information panel the same way. Press `Escape` or `` ` `` to return to the cockpit.
 
 ---
 

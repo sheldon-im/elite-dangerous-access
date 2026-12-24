@@ -112,12 +112,36 @@ class FrontierTokensAndBoundaryTests(unittest.TestCase):
                 'Reward $500 CR',
                 'Reward $500 CR',
             ),
+            (
+                '&113020',
+                '113020',
+            ),
+            (
+                'Population: &113020',
+                'Population: 113020',
+            ),
+            (
+                '(&1,234,567)',
+                '(1,234,567)',
+            ),
+            (
+                '1 & 2',
+                '1 & 2',
+            ),
+            (
+                'AT&T',
+                'AT&T',
+            ),
         )
         for raw, expected in tricky_cases:
             self.assertEqual(clean_frontier_text(raw), expected, f'clean_frontier_text({raw!r})')
             self.assertEqual(parse_clean_text(raw), expected, f'parse_clean_text({raw!r})')
             sf = _sanitize_scaleform_text(raw, drop_symbols=True)
             self.assertEqual(sf or '', expected, f'_sanitize_scaleform_text({raw!r})')
+
+        # HTML numeric character references remain untouched by DataStore literal-& stripping.
+        self.assertEqual(clean_frontier_text('&#123;'), '&#123;')
+        self.assertEqual(parse_clean_text('&#123;'), '&#123;')
 
         # mission_reader._clean_param_token must fail closed on MissionUtil_* keys
         self.assertEqual(_clean_param_token('$MissionUtil_RewardUnits;'), '')

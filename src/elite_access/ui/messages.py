@@ -274,6 +274,33 @@ class MessagesMixin:
                 return self.latest_ui_root_snapshot(max_age_s=5.0)
             return self._last_ui_root_snapshot
 
+    def current_ui_root_snapshot(self):
+        """Return the UIRootSnapshot bound to the active screen while it stays mounted.
+
+        Mirrors ``current_review_snapshot()`` across transient key-press windows
+        (such as ``Left Alt``) where ``_current_snapshot`` and ``_current_ui_root``
+        are cleared with ``keep_history=True``, while returning ``None`` when the
+        '/' dashboard is open or cockpit UI absence is confirmed.
+        """
+        with self._lock:
+            if self._paused_for_dashboard:
+                return None
+            if (self._current_snapshot is None
+                    and getattr(self, '_gui_focus', None) is None
+                    and getattr(self, '_cockpit_ui_absent_confirmed', False)):
+                return None
+            if self._current_ui_root is not None:
+                return self._current_ui_root
+            active_snap = self._current_snapshot or self._prev_announced
+            cur_root = getattr(active_snap, 'root_class', None)
+            if (self._last_ui_root_snapshot is not None
+                    and cur_root is not None
+                    and self._last_ui_root_class == cur_root):
+                return self._last_ui_root_snapshot
+            if self._current_snapshot is None and self._prev_announced_ui_root is not None:
+                return self._prev_announced_ui_root
+            return None
+
     def latest_ui_root_snapshot(self, *, max_age_s: float = 5.0, full_only: bool = False):
         """Return latest centralized UIRootSnapshot if fresher than ``max_age_s``."""
         with self._lock:

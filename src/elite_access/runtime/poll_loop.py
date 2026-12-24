@@ -55,6 +55,9 @@ class PollLoopMixin:
             ca.update_hostiles(())
         self.obstacle_advisor.reset()
         self.star_avoidance.reset()
+        td_gal = getattr(self, '_teardown_galaxy_map_state', None)
+        if callable(td_gal):
+            td_gal(close_snap=False)
         pja = getattr(self, 'post_jump_avoidance', None)
         if callable(getattr(pja, 'reset', None)):
             pja.reset()
@@ -488,6 +491,15 @@ class PollLoopMixin:
         self._poll_dashboard()
         self._poll_collision_monitor()
         self._poll_radar_monitor()
+        poll_gal = getattr(self, '_poll_galaxy_map_monitor', None)
+        if callable(poll_gal):
+            poll_gal()
+        poll_snap = getattr(self, '_poll_galaxy_map_snap_results', None)
+        if callable(poll_snap):
+            poll_snap()
+        poll_mf = getattr(self, '_poll_map_focus_results', None)
+        if callable(poll_mf):
+            poll_mf()
         self._poll_ship_computer_monitor()
         self._poll_flight_monitor()
         self._poll_attitude_monitor()

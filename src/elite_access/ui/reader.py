@@ -313,6 +313,41 @@ class _DefaultScaleformReader:
             return None
         return snap, events, time.monotonic_ns()
 
+    def read_galaxy_map(
+        self,
+        context: ProductContext,
+        *,
+        max_stars: int | None = None,
+    ):
+        """Read current Galaxy Map camera state and emitted stars via DataFlowHub."""
+        session, _cache = self._ensure_session(context)
+        hub = self._ensure_data_hub()
+        game = {
+            'pid': context.pid,
+            'creation': context.creation,
+            'path': context.executable,
+            'build_id': context.build_id,
+        }
+        snap = hub.read_galaxy_map(session, game, max_stars=max_stars)
+        if snap is None:
+            return None
+        return snap, time.monotonic_ns()
+
+    def read_galaxy_map_camera(self, context: ProductContext):
+        """Read only GalaxyMapCamera + hover/selection state via DataFlowHub."""
+        session, _cache = self._ensure_session(context)
+        hub = self._ensure_data_hub()
+        game = {
+            'pid': context.pid,
+            'creation': context.creation,
+            'path': context.executable,
+            'build_id': context.build_id,
+        }
+        cam = hub.read_galaxy_map_camera(session, game)
+        if cam is None:
+            return None
+        return cam, time.monotonic_ns()
+
     def read_docking_pad(
         self,
         context: ProductContext,

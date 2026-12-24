@@ -34,6 +34,7 @@ class _PollLoopState:
         'last_native_status_poll',
         'last_ship_state_poll',
         'last_data_flow_poll',
+        'last_galmap_monitor_poll',
     )
 
     def __init__(self) -> None:
@@ -50,6 +51,7 @@ class _PollLoopState:
         self.last_native_status_poll = 0.0
         self.last_ship_state_poll = 0.0
         self.last_data_flow_poll = 0.0
+        self.last_galmap_monitor_poll = 0.0
 
 
 class PollingMixin:
@@ -279,6 +281,7 @@ class PollingMixin:
                                     not self._cancel.is_set()
                                     and (self._host_stop is None or not self._host_stop.is_set())
                                     and not self._paused_for_dashboard
+                                    and not getattr(self, '_focus_speech_suppressed', False)
                                     and self._input_allows_locked(stamp)
                                     and gui_focus_epoch == self._gui_focus_epoch
                                     and not (
@@ -326,7 +329,7 @@ class PollingMixin:
                                             include_player_data=False,
                                             include_audio_player=False,
                                             include_extra_contexts=False,
-                                            max_attempts=1,
+                                            max_attempts=(2 if snap_root_cls == 'MapUIApp' else 1),
                                             timeout_ms=800,
                                         )
                                     except TypeError:
@@ -408,6 +411,11 @@ class PollingMixin:
                                             self._outfitting_header_announced = True
                                             self._last_outfitting_header_text = hdr_txt
                         with self._lock:
+                            self._focus_poll_seq = getattr(self, '_focus_poll_seq', 0) + 1
+                            self._focus_refresh_requested = False
+                            done_ev = getattr(self, '_focus_refresh_done', None)
+                            if done_ev is not None:
+                                done_ev.set()
                             if self._gui_focus_epoch != gui_focus_epoch:
                                 continue
                             self._absent_streak = 0
@@ -429,6 +437,11 @@ class PollingMixin:
                         self._wait_slice(input_epoch, delay, ui_press_epoch=ui_press_epoch)
                     else:
                         with self._lock:
+                            self._focus_poll_seq = getattr(self, '_focus_poll_seq', 0) + 1
+                            self._focus_refresh_requested = False
+                            done_ev = getattr(self, '_focus_refresh_done', None)
+                            if done_ev is not None:
+                                done_ev.set()
                             if self._gui_focus_epoch != gui_focus_epoch:
                                 continue
                             self._absent_streak += 1
@@ -476,6 +489,10 @@ class PollingMixin:
                         retry_delay = (0.008, 0.02, 0.05, 0.15, 0.5)[min(error_streak - 1, 4)]
                     err_sig = f'{reason}:{type(error).__name__}:{err_text[:160]}'
                     with self._lock:
+                        self._focus_refresh_requested = False
+                        done_ev = getattr(self, '_focus_refresh_done', None)
+                        if done_ev is not None:
+                            done_ev.set()
                         self._clear_live_locked(keep_history=True)
                         if reason == 'ui_read_retry' and error_streak <= 3:
                             self._settle_retries = max(self._settle_retries, 3)

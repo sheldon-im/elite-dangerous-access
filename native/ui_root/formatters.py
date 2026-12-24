@@ -1,6 +1,8 @@
 """Bilingual (KO/EN) UI root context formatters and Scaleform focus enrichment."""
 from __future__ import annotations
 
+import re
+
 from elite_access.i18n import current_language
 from .views import (
     ExternalPanelRootView,
@@ -248,7 +250,7 @@ def format_external_panel_summary(view: ExternalPanelRootView, *, lang: str | No
     return ', '.join(parts)
 
 
-def format_map_ui_summary(view: MapUIRootView, *, lang: str | None = None) -> str:
+def _format_map_ui_summary_parts(view: MapUIRootView, *, lang: str | None = None) -> list[str]:
     is_ko = (lang or current_language()) == 'ko'
     parts: list[str] = []
     body_nm = _clean_ui_text(view.selected_body_name)
@@ -263,17 +265,207 @@ def format_map_ui_summary(view: MapUIRootView, *, lang: str | None = None) -> st
             f'항로 {route_dest} ({view.route_jumps}회 도약)'
             if is_ko else f'Route {route_dest} ({view.route_jumps} jumps)'
         )
-    pol = _clean_ui_text(view.political_summary)
-    if pol:
-        parts.append(pol)
-    astro = _clean_ui_text(view.astronomical_summary)
-    if astro:
-        parts.append(astro)
+    if view.political_details:
+        for item in view.political_details[:4]:
+            c = _clean_ui_text(item)
+            if c:
+                parts.append(c)
+    else:
+        pol = _clean_ui_text(view.political_summary)
+        if pol:
+            parts.append(pol)
+    if view.astronomical_details:
+        for item in view.astronomical_details[:4]:
+            c = _clean_ui_text(item)
+            if c:
+                parts.append(c)
+    else:
+        astro = _clean_ui_text(view.astronomical_summary)
+        if astro:
+            parts.append(astro)
     if view.missions_count > 0:
         parts.append(f'임무 {view.missions_count}건' if is_ko else f'{view.missions_count} missions')
     if view.stored_ships_count > 0:
         parts.append(f'보관 함선 {view.stored_ships_count}척' if is_ko else f'{view.stored_ships_count} stored ships')
-    return ', '.join(parts)
+    return parts
+
+
+def format_map_ui_summary(view: MapUIRootView, *, lang: str | None = None) -> str:
+    return ', '.join(_format_map_ui_summary_parts(view, lang=lang))
+
+
+def format_map_powerplay_lines(
+    view: MapUIRootView,
+    *,
+    lang: str | None = None,
+    brief: bool = False,
+) -> tuple[str, ...]:
+    """Format labeled Powerplay lines for a selected map system (never bare numbers)."""
+    is_ko = (lang or current_language()) == 'ko'
+    pp = view.powerplay_info
+    if pp is not None:
+        if brief:
+            pname = _clean_ui_text(pp.power_name)
+            sname = _clean_ui_text(pp.state_name)
+            if pname and sname:
+                return ((f'파워플레이: {pname}, {sname}',) if is_ko else (f'Powerplay: {pname}, {sname}',))
+            if pname:
+                return ((f'파워플레이: {pname}',) if is_ko else (f'Powerplay: {pname}',))
+            if sname:
+                return ((f'파워플레이 상태: {sname}',) if is_ko else (f'Powerplay State: {sname}',))
+            return ()
+        out: list[str] = []
+        seen: set[str] = set()
+
+        def _push(raw: str | None) -> None:
+            c = _clean_ui_text(raw or '')
+            if c and c.casefold() not in seen:
+                seen.add(c.casefold())
+                out.append(c)
+
+        if pp.power_name:
+            _push(f'지배 세력: {pp.power_name}' if is_ko else f'Controlling Power: {pp.power_name}')
+        if pp.state_name:
+            _push(f'파워플레이 상태: {pp.state_name}' if is_ko else f'Powerplay State: {pp.state_name}')
+        if pp.opposing_power_name:
+            _push(f'경쟁 세력: {pp.opposing_power_name}' if is_ko else f'Opposing Power: {pp.opposing_power_name}')
+        if pp.control_points is not None and (pp.power_name or pp.control_points > 0):
+            _push(f'통제 점수: {pp.control_points:,}' if is_ko else f'Control Points: {pp.control_points:,}')
+        if pp.opposing_control_points is not None and (pp.opposing_power_name or pp.opposing_control_points > 0):
+            _push(
+                f'경쟁 통제 점수: {pp.opposing_control_points:,}'
+                if is_ko else f'Opposing Control Points: {pp.opposing_control_points:,}'
+            )
+        if pp.fortification_value is not None and pp.fortification_value > 0:
+            _push(f'강화 점수: {pp.fortification_value:,}' if is_ko else f'Fortification: {pp.fortification_value:,}')
+        if pp.undermining_value is not None and pp.undermining_value > 0:
+            _push(f'약화 점수: {pp.undermining_value:,}' if is_ko else f'Undermining: {pp.undermining_value:,}')
+        if pp.territory_defence:
+            _push(f'영역 방어: {pp.territory_defence}' if is_ko else f'Territory Defence: {pp.territory_defence}')
+        if pp.frontline_defence:
+            _push(f'전선 방어: {pp.frontline_defence}' if is_ko else f'Frontline Defence: {pp.frontline_defence}')
+        if pp.state_description:
+            _push(pp.state_description)
+        if pp.last_update_label:
+            _push(pp.last_update_label)
+        return tuple(out)
+    if view.powerplay_details:
+        return view.powerplay_details
+    if view.powerplay_summary:
+        cleaned = _clean_ui_text(view.powerplay_summary)
+        return (cleaned,) if cleaned else ()
+    return ()
+
+
+def format_map_ui_detail_lines(
+    view: MapUIRootView,
+    *,
+    lang: str | None = None,
+    include_powerplay: bool = True,
+) -> tuple[str, ...]:
+    """Return ordered, deduplicated player-facing detail lines for a selected map system/body."""
+    is_ko = (lang or current_language()) == 'ko'
+    lines: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: str | None) -> None:
+        c = _clean_ui_text(raw or '')
+        if not c:
+            return
+        k = c.casefold()
+        if k not in seen:
+            seen.add(k)
+            lines.append(c)
+
+    def _add_section(details: tuple[str, ...], summary: str) -> None:
+        if details:
+            for item in details:
+                _add(item)
+        elif summary:
+            for part in summary.split(', '):
+                _add(part)
+
+    _add(view.selected_body_name or view.selected_system_name)
+    dist_clean = _clean_ui_text(view.distance_label)
+    if dist_clean:
+        dist_val = dist_clean.split(':', 1)[1].strip() if ':' in dist_clean else dist_clean
+        astro_has_dist = any(
+            dist_val.casefold() in _clean_ui_text(item).casefold()
+            for item in view.astronomical_details
+        )
+        if not astro_has_dist:
+            if ':' in dist_clean:
+                _add(dist_clean)
+            else:
+                _add(f'거리: {dist_clean}' if is_ko else f'Distance: {dist_clean}')
+    _add(view.description)
+    route_dest = _clean_ui_text(view.route_destination)
+    if route_dest and view.route_jumps is not None:
+        _add(
+            f'항로 {route_dest} ({view.route_jumps}회 도약)'
+            if is_ko else f'Route {route_dest} ({view.route_jumps} jumps)'
+        )
+    _add_section(view.astronomical_details, view.astronomical_summary)
+    _add_section(view.political_details, view.political_summary)
+    if include_powerplay:
+        for pp_line in format_map_powerplay_lines(view, lang=lang, brief=True):
+            _add(pp_line)
+    if view.missions_count > 0:
+        _add(f'임무 {view.missions_count}건' if is_ko else f'{view.missions_count} missions')
+    if view.stored_ships_count > 0:
+        _add(f'보관 함선 {view.stored_ships_count}척' if is_ko else f'{view.stored_ships_count} stored ships')
+    return tuple(lines)
+
+
+_MAP_UNAVAILABLE_MARKERS = (
+    'system data unavailable',
+    'data unavailable',
+    '데이터 없음',
+    '사용할 수 없음',
+)
+_MAP_SYSTEM_HEADINGS = (
+    'system information',
+    'astronomical information',
+    'body information',
+    'system summary',
+)
+
+
+def _text_matches_map_name(text_cf: str, name_cf: str) -> bool:
+    if text_cf == name_cf:
+        return True
+    return re.search(rf'(?<!\w){re.escape(name_cf)}(?!\w)', text_cf) is not None
+
+
+def map_ui_panel_match_mode(focus_snapshot: object, view: MapUIRootView) -> str | None:
+    """Return ``'system'``, ``'powerplay'``, or ``None`` for a MapUIApp right subpanel."""
+    raw_texts = getattr(focus_snapshot, 'texts', ()) or ()
+    texts_cf = [
+        cleaned.casefold()
+        for t in raw_texts
+        if isinstance(t, str) and (cleaned := t.strip())
+    ]
+    if not texts_cf:
+        return None
+    if any(marker in lc for lc in texts_cf for marker in _MAP_UNAVAILABLE_MARKERS):
+        return None
+    sel_names = [
+        n.strip().casefold()
+        for n in (view.selected_system_name, view.selected_body_name)
+        if isinstance(n, str) and n.strip()
+    ]
+    has_sys_info = any('system information' in lc for lc in texts_cf)
+    if any('powerplay' in lc for lc in texts_cf) and not has_sys_info:
+        if not (view.powerplay_info is not None or view.powerplay_details or view.powerplay_summary):
+            return None
+        if sel_names and not any(_text_matches_map_name(lc, sn) for sn in sel_names for lc in texts_cf):
+            return None
+        return 'powerplay'
+    if not any(hd in lc for hd in _MAP_SYSTEM_HEADINGS for lc in texts_cf):
+        return None
+    if sel_names:
+        return 'system' if any(_text_matches_map_name(lc, sn) for sn in sel_names for lc in texts_cf) else None
+    return 'system'
 
 
 def format_role_panel_summary(view: RolePanelRootView, *, lang: str | None = None) -> str:
@@ -439,8 +631,20 @@ def enrich_focus_text_from_ui_root(
         pass
     elif root_cls == 'MapUIApp' and ui_root.map_ui is not None:
         ctl_nm = getattr(focus_snapshot, 'control_name', None) or ''
+        meta = getattr(focus_snapshot, 'map_focus_meta', None)
+        zone = meta.get('zone') if isinstance(meta, dict) else None
+        subzone = meta.get('subzone') if isinstance(meta, dict) else None
         if ctl_nm == 'map_selection' or entered_screen:
-            _add_unique(format_map_ui_summary(ui_root.map_ui, lang=lang))
+            for part in _format_map_ui_summary_parts(ui_root.map_ui, lang=lang):
+                _add_unique(part)
+        elif zone == 'right_panel' and subzone == 'right_subpanel':
+            mode = map_ui_panel_match_mode(focus_snapshot, ui_root.map_ui)
+            if mode == 'system':
+                for part in _format_map_ui_summary_parts(ui_root.map_ui, lang=lang):
+                    _add_unique(part)
+            elif mode == 'powerplay':
+                for item in format_map_powerplay_lines(ui_root.map_ui, lang=lang, brief=False)[:3]:
+                    _add_unique(item)
     elif root_cls in ('RolePanel3App', 'CockpitRolePanelApp') and ui_root.role_panel is not None:
         if entered_screen:
             _add_unique(format_role_panel_summary(ui_root.role_panel, lang=lang))

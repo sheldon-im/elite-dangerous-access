@@ -38,6 +38,7 @@ from native.scaleform.models import UIFocusSnapshot, UIReadAborted, UISessionCac
 from native.scaleform.resources import _finish_packet
 from native.scaleform.root_select import _select_active_root
 from native.scaleform.screens._batch import _batch_from_display, _read_refs_or_child_texts_batch
+from native.scaleform.screens.map_focus_zones import extract_map_canvas_context
 from native.scaleform.screens.map_ui import (
     _read_galaxy_map_labels_overlay,
     _read_map_selection_fallback,
@@ -207,6 +208,7 @@ def _read_active_ui_focus_once(
     dialog_structured = False
     empty_section_fallback: tuple[str, str, tuple[str, ...]] | None = None
     map_selection_fallback: tuple[str | None, str | None, tuple[str, ...], str | None] | None = None
+    map_canvas_meta: dict[str, Any] | None = None
     options_dialog_fallback: tuple[str | None, tuple[str, ...]] | None = None
     screen_text_fallback: tuple[tuple[str, ...], str | None] | None = None
     resolved_screen_label: str | None = None
@@ -320,6 +322,7 @@ def _read_active_ui_focus_once(
                     map_selection_fallback = _read_map_selection_fallback(
                         graph, start_node, cache, is_system_map=map_is_system,
                     )
+                map_canvas_meta = extract_map_canvas_context(graph, start_node, cache)
             elif hit is None and cls == 'OptionScreen2App' and start_node is not None:
                 start_obj = _safe_from_display(graph, start_node)
                 db_obj, db_node = _read_ref_or_child_node(graph, start_obj, start_node, 'dialogBox', cache, max_depth=2)
@@ -392,6 +395,7 @@ def _read_active_ui_focus_once(
                 validated=True,
                 elapsed_ms=packet_end.get('elapsed_ms', 0),
                 request_count=io.count,
+                map_focus_meta=map_canvas_meta,
             ), False
         if options_dialog_fallback is not None:
             od_popup, od_texts = options_dialog_fallback
@@ -511,6 +515,7 @@ def _read_active_ui_focus_once(
         is_editing=bool(hit.get('is_editing', False)),
         slot_id=hit.get('slot_id'),
         is_wait_state=bool(hit.get('is_wait_state', False)),
+        map_focus_meta=hit.get('map_focus_meta'),
     ), False
 
 

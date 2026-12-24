@@ -10,14 +10,17 @@ from .views import (
     CommunityGoalView,
     CompleteMissionView,
     ExternalPanelRootView,
+    FACTION_STATE_TOKENS_BY_ENUM,
     GameStateRootView,
     MainMenuRootView,
+    MapPowerplayInfoView,
     MapUIRootView,
     MissionBoardRootView,
     MissionCategoryCountView,
     MissionDetailView,
     MissionListEntryView,
     MissionRewardView,
+    POWERPLAY_SYSTEM_STATE_TOKENS_BY_ENUM,
     PlayerDataRootView,
     PowerplayRootView,
     RolePanelRootView,
@@ -406,6 +409,168 @@ class UIRootViewBuildersMixin:
             motherlode_detonation_s=det_s,
         )
 
+    def _resolve_faction_state_text(self, session, game: dict[str, Any], entry: dict[str, Any]) -> str:
+        raw_items: list[Any] = []
+        states_val = entry.get('states')
+        if isinstance(states_val, (list, tuple)):
+            raw_items.extend(states_val)
+        fstate_val = entry.get('factionState')
+        if fstate_val is not None:
+            raw_items.append(fstate_val)
+        labels: list[str] = []
+        seen: set[str] = set()
+        for item in raw_items:
+            txt = ''
+            if type(item) is int:
+                if 0 <= item < len(FACTION_STATE_TOKENS_BY_ENUM):
+                    txt = self.translate(session, game, FACTION_STATE_TOKENS_BY_ENUM[item])
+            elif isinstance(item, str):
+                txt = self.translate(session, game, item)
+            if txt and txt.casefold() not in seen:
+                seen.add(txt.casefold())
+                labels.append(txt)
+        return ', '.join(labels)
+
+    def _build_map_powerplay_info(
+        self,
+        session,
+        game: dict[str, Any],
+        raw_pp: Any,
+        *,
+        fallback_last_update: Any = None,
+    ) -> MapPowerplayInfoView | None:
+        if not isinstance(raw_pp, dict):
+            return None
+        info = raw_pp.get('PowerplayInfo') if isinstance(raw_pp.get('PowerplayInfo'), dict) else raw_pp
+        if not isinstance(info, dict):
+            return None
+        tr = lambda v: self.translate(session, game, v)
+
+        def _opt_int(v: Any) -> int | None:
+            if isinstance(v, bool) or v is None:
+                return None
+            if isinstance(v, (int, float)):
+                return int(v)
+            return None
+
+        power_name = tr(info.get('powerName') or info.get('powerTitle'))
+        opposing_power_name = tr(info.get('opposingPowerName'))
+        raw_state = info.get('state')
+        if type(raw_state) is int:
+            tok = POWERPLAY_SYSTEM_STATE_TOKENS_BY_ENUM.get(raw_state)
+            state_name = tr(tok) if tok else ''
+        elif isinstance(raw_state, str):
+            state_name = tr(raw_state)
+        else:
+            state_name = ''
+        state_description = tr(info.get('stateDescription'))
+        control_points = _opt_int(info.get('controlPoints'))
+        opposing_control_points = _opt_int(info.get('opposingControlPoints'))
+        occ = info.get('Occupancy') if isinstance(info.get('Occupancy'), dict) else {}
+        fortification_value = _opt_int(occ.get('fortificationValue'))
+        undermining_value = _opt_int(occ.get('underminingValue'))
+        territory_defence = tr(occ.get('territoryDefence'))
+        frontline_defence = tr(occ.get('frontlineDefence'))
+        last_update_label = tr(info.get('lastUpdateLabel') or fallback_last_update)
+        has_any_text = any((
+            power_name,
+            opposing_power_name,
+            state_name,
+            state_description,
+            territory_defence,
+            frontline_defence,
+            last_update_label,
+        ))
+        has_points = (control_points is not None and control_points > 0) or (
+            opposing_control_points is not None and opposing_control_points > 0
+        )
+        if not has_any_text and not has_points:
+            return None
+        return MapPowerplayInfoView(
+            power_name=power_name,
+            opposing_power_name=opposing_power_name,
+            state_name=state_name,
+            state_description=state_description,
+            control_points=control_points,
+            opposing_control_points=opposing_control_points,
+            fortification_value=fortification_value,
+            undermining_value=undermining_value,
+            territory_defence=territory_defence,
+            frontline_defence=frontline_defence,
+            last_update_label=last_update_label,
+        )
+
+    def _extract_map_detail_rows(
+        self,
+        session,
+        game: dict[str, Any],
+        raw_section: Any,
+        *,
+        max_rows: int = 16,
+    ) -> tuple[str, ...]:
+        tr = lambda v: self.translate(session, game, v)
+
+        def _translate_multiline(raw_val: Any) -> str:
+            if isinstance(raw_val, str) and '\n' in raw_val:
+                parts: list[str] = []
+                seen_p: set[str] = set()
+                for seg in raw_val.splitlines():
+                    cleaned = tr(seg)
+                    if cleaned and cleaned.casefold() not in seen_p:
+                        seen_p.add(cleaned.casefold())
+                        parts.append(cleaned)
+                return ', '.join(parts)
+            return tr(raw_val)
+
+        if isinstance(raw_section, dict):
+            structured_items = [
+                (key, entry)
+                for key, entry in raw_section.items()
+                if isinstance(entry, dict)
+                and any(fld in entry for fld in ('label', 'detail', 'heading', 'description'))
+            ]
+            if structured_items:
+                structured_items.sort(key=lambda kv: (_safe_int(kv[1].get('sortField'), 10**9), str(kv[0])))
+                rows: list[str] = []
+                seen: set[str] = set()
+                for _key, entry in structured_items:
+                    lbl = tr(entry.get('label') or entry.get('heading'))
+                    det = _translate_multiline(entry.get('detail') or entry.get('description'))
+                    fstate = self._resolve_faction_state_text(session, game, entry)
+                    if not det and fstate:
+                        det = fstate
+                        fstate = ''
+                    if lbl and not det and ('factionState' in entry or 'states' in entry):
+                        continue
+                    if lbl and det:
+                        row_txt = f"{lbl.rstrip(':').strip()}: {det}"
+                    else:
+                        row_txt = det or lbl
+                    if not row_txt:
+                        continue
+                    if fstate and fstate.casefold() not in row_txt.casefold():
+                        row_txt = f'{row_txt} ({fstate})'
+                    rk = row_txt.casefold()
+                    if rk not in seen:
+                        seen.add(rk)
+                        rows.append(row_txt)
+                    if len(rows) >= max_rows:
+                        break
+                return tuple(rows)
+            pp_keys = ('powerTitle', 'state', 'stateDescription', 'lastUpdateLabel')
+            if any(k in raw_section for k in pp_keys):
+                rows = []
+                seen = set()
+                for k in pp_keys:
+                    txt = tr(raw_section.get(k))
+                    if txt and txt.casefold() not in seen:
+                        seen.add(txt.casefold())
+                        rows.append(txt)
+                    if len(rows) >= max_rows:
+                        break
+                return tuple(rows)
+        return tuple(self._flatten_translated_values(session, game, raw_section, max_items=max_rows))
+
     def build_map_ui_view(
         self,
         session,
@@ -423,25 +588,49 @@ class UIRootViewBuildersMixin:
         if not isinstance(route, dict):
             route = {}
 
-        sys_name = tr(sel.get('systemName') or sel.get('name') or raw_map.get('selectedSystemName'))
+        sys_name = tr(
+            sel.get('systemName')
+            or sel.get('selectedName')
+            or sel.get('name')
+            or raw_map.get('selectedSystemName')
+        )
         body_name = tr(
             sel.get('bodyName')
             or sel_body.get('bodyName')
             or sel_body.get('name')
             or raw_map.get('selectedBodyName')
         )
+        distance_label = tr(sel.get('distanceLabel') or raw_map.get('distanceLabel'))
+        description = tr(sel.get('description'))
         raw_jumps = route.get('remainingJumps') if 'remainingJumps' in route else route.get('jumps')
         route_jumps = _safe_int(raw_jumps) if isinstance(raw_jumps, (int, float)) and not isinstance(raw_jumps, bool) else None
         route_dest = tr(route.get('destinationName') or route.get('destination') or route.get('finalSystem'))
-        pol_txt = ', '.join(self._flatten_translated_values(
-            session, game, sel.get('PoliticalDetails') or raw_map.get('PoliticalDetails'), max_items=4,
-        ))
-        astro_txt = ', '.join(self._flatten_translated_values(
-            session, game, sel.get('AstronomicalDetails') or raw_map.get('AstronomicalDetails'), max_items=4,
-        ))
-        pp_txt = ', '.join(self._flatten_translated_values(
-            session, game, sel.get('PowerplayDetails') or sel.get('Powerplay'), max_items=3,
-        ))
+        pol_rows = self._extract_map_detail_rows(
+            session, game, sel.get('PoliticalDetails') or raw_map.get('PoliticalDetails'), max_rows=16,
+        )
+        astro_rows = self._extract_map_detail_rows(
+            session, game, sel.get('AstronomicalDetails') or raw_map.get('AstronomicalDetails'), max_rows=16,
+        )
+        pp_src = (
+            sel.get('PowerplayDetails')
+            or sel.get('PowerplayInfo')
+            or sel.get('Powerplay')
+            or raw_map.get('PowerplayDetails')
+        )
+        pp_info = self._build_map_powerplay_info(
+            session, game, pp_src, fallback_last_update=sel.get('lastUpdateLabel'),
+        )
+        if pp_info is not None:
+            pp_rows = tuple(x for x in (pp_info.power_name, pp_info.state_name, pp_info.last_update_label) if x)
+        elif (
+            isinstance(pp_src, dict)
+            and 'PowerplayInfo' not in pp_src
+            and 'Occupancy' not in pp_src
+            and all(not isinstance(v, (dict, list)) for v in pp_src.values())
+        ):
+            pp_rows = self._extract_map_detail_rows(session, game, pp_src, max_rows=8)
+        else:
+            pp_rows = ()
 
         def _count_dict(d: Any) -> int:
             if isinstance(d, dict):
@@ -456,12 +645,18 @@ class UIRootViewBuildersMixin:
             selected_body_name=body_name,
             route_jumps=route_jumps,
             route_destination=route_dest,
-            political_summary=pol_txt,
-            astronomical_summary=astro_txt,
+            political_summary=', '.join(pol_rows[:4]),
+            astronomical_summary=', '.join(astro_rows[:4]),
             market_count=_count_dict(sel.get('MarketList') or raw_map.get('MarketList')),
             stored_ships_count=_count_dict(sel.get('StoredShips') or raw_map.get('StoredShips')),
             missions_count=_count_dict(sel.get('Missions') or raw_map.get('Missions')),
-            powerplay_summary=pp_txt,
+            powerplay_summary=', '.join(pp_rows[:3]),
+            distance_label=distance_label,
+            description=description,
+            political_details=pol_rows,
+            astronomical_details=astro_rows,
+            powerplay_details=pp_rows,
+            powerplay_info=pp_info,
         )
 
     def build_codex_view(

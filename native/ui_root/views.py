@@ -446,6 +446,73 @@ class ExternalPanelRootView:
     motherlode_detonation_s: float | None = None
 
 
+FACTION_STATE_TOKENS_BY_ENUM: tuple[str, ...] = (
+    '$FactionState_None;',
+    '$FactionState_Boom;',
+    '$FactionState_Bust;',
+    '$FactionState_CivilUnrest;',
+    '$FactionState_CivilWar;',
+    '$FactionState_Famine;',
+    '$FactionState_Outbreak;',
+    '$FactionState_Expansion;',
+    '$FactionState_War;',
+    '$FactionState_Lockdown;',
+    '$FactionState_Election;',
+    '$FactionState_Retreat;',
+    '$FactionState_Investment;',
+    '$FactionState_Infested;',
+    '$FactionState_Unknown;',
+    '$FactionState_Incursion;',
+    '$FactionState_InfestedCured;',
+    '$FactionState_CivilLiberty;',
+    '$FactionState_PirateAttack;',
+    '$FactionState_InfrastructureFailure;',
+    '$FactionState_PublicHoliday;',
+    '$FactionState_NaturalDisaster;',
+    '$FactionState_Aid;',
+    '$FactionState_Colonisation;',
+    '$FactionState_Drought;',
+    '$FactionState_Revolution;',
+    '$FactionState_ColdWar;',
+    '$FactionState_TechnologicalLeap;',
+    '$FactionState_TradeWar;',
+    '$FactionState_Terrorism;',
+    '$FactionState_HistoricEvent;',
+    '$FactionState_IncursionPending;',
+    '$FactionState_Blight;',
+    '$FactionState_Thargoid_Probing;',
+    '$FactionState_Thargoid_Harvest;',
+    '$FactionState_Thargoid_Controlled;',
+    '$FactionState_Thargoid_Stronghold;',
+    '$FactionState_Thargoid_Recovery;',
+)
+
+POWERPLAY_SYSTEM_STATE_TOKENS_BY_ENUM: dict[int, str] = {
+    1: '$PP2_Hub_SystemState_Unoccupied;',
+    3: '$PP2_Hub_SystemState_Exploited;',
+    5: '$PP2_Hub_SystemState_Fortified;',
+    6: '$PP2_Hub_SystemState_Stronghold;',
+    7: '$PP2_Hub_SystemState_Contested;',
+}
+
+
+@dataclass(frozen=True)
+class MapPowerplayInfoView:
+    """Labeled view of ``SelectedSystemDetails.Powerplay.PowerplayInfo``."""
+
+    power_name: str = ''
+    opposing_power_name: str = ''
+    state_name: str = ''
+    state_description: str = ''
+    control_points: int | None = None
+    opposing_control_points: int | None = None
+    fortification_value: int | None = None
+    undermining_value: int | None = None
+    territory_defence: str = ''
+    frontline_defence: str = ''
+    last_update_label: str = ''
+
+
 @dataclass(frozen=True)
 class MapUIRootView:
     """Typed view over Galaxy/System Map DataStore (``MapUIApp``, Depth 2-4)."""
@@ -461,6 +528,12 @@ class MapUIRootView:
     stored_ships_count: int = 0
     missions_count: int = 0
     powerplay_summary: str = ''
+    distance_label: str = ''
+    description: str = ''
+    political_details: tuple[str, ...] = ()
+    astronomical_details: tuple[str, ...] = ()
+    powerplay_details: tuple[str, ...] = ()
+    powerplay_info: MapPowerplayInfoView | None = None
 
 
 @dataclass(frozen=True)

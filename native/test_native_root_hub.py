@@ -2883,6 +2883,360 @@ class NativeRootHubTests(unittest.TestCase):
             self.assertNotIn('Mission 12', tr_inputs)
             self.assertNotIn('Mission 17', tr_inputs)
 
+    def test_map_ui_structured_details_amp_sanitization_and_subpanel_enrichment(self) -> None:
+        from types import SimpleNamespace
+        from native.ui_root import (
+            ScaleformRootGate,
+            UIRootHub,
+            UIRootSnapshot,
+            enrich_focus_text_from_ui_root,
+            format_map_ui_detail_lines,
+            format_map_ui_summary,
+        )
+
+        raw_map = {
+            'SelectedSystemDetails': {
+                'selectedName': 'Ross 780',
+                'distanceLabel': 'Distance: 11.74Ly',
+                'description': 'Industrial refining colony.',
+                'PoliticalDetails': {
+                    'Detail_6': {'id': 'Detail_6', 'sortField': 6, 'label': 'Security Level:', 'detail': 'High Security'},
+                    'Detail_2': {'id': 'Detail_2', 'sortField': 2, 'label': 'Population:', 'detail': '&113020'},
+                    'Detail_0': {
+                        'id': 'Detail_0',
+                        'sortField': 0,
+                        'label': 'Allegiance:',
+                        'detail': 'Federation',
+                        'factionState': 'Boom',
+                    },
+                },
+                'AstronomicalDetails': {
+                    'Detail_Stars': {'id': 'Detail_Stars', 'sortField': 1, 'label': 'Star type:', 'detail': 'M4 V'},
+                },
+                'PowerplayInfo': {
+                    'powerTitle': 'Jerome Archer',
+                    'state': 'Fortified',
+                    'lastUpdateLabel': 'Updated 1m ago',
+                },
+            },
+            'RouteTracker': {'destinationName': 'Sol', 'remainingJumps': 1},
+        }
+
+        class _SplitGalaxyDS:
+            def invalidate(self) -> None:
+                return None
+
+            def read_subtrees(self, _s, _g, specs, **_kw):
+                return ['/GalaxyMap'], {
+                    '/GalaxyMap': {'LeftHandSideButtons': {'0': {'label': 'Bookmarks'}}},
+                    '/GalaxyMap/SelectedSystemDetails': raw_map['SelectedSystemDetails'],
+                    '/GalaxyMap/RouteTracker': raw_map['RouteTracker'],
+                }
+
+        class _PassLoc:
+            def invalidate(self) -> None:
+                return None
+
+            def resolve_text(self, _s, _g, text: str, **_kw) -> str:
+                return text
+
+        class _NullStatus:
+            def invalidate(self) -> None:
+                return None
+
+            def read_snapshot(self, _s, _g):
+                return None
+
+        hub = UIRootHub(datastore=_SplitGalaxyDS(), localisation=_PassLoc(), status=_NullStatus())
+        snap = hub.read_snapshot(
+            None,
+            {},
+            include_outfitting=False,
+            include_mission_board=False,
+            include_role_panel=False,
+            include_player_data=False,
+            include_audio_player=False,
+            include_station_menu=False,
+            include_external_panel=False,
+            include_map_ui=True,
+            include_codex=False,
+            include_main_menu=False,
+            include_extra_contexts=False,
+        )
+        assert snap.map_ui is not None
+        mv = snap.map_ui
+        self.assertEqual(mv.selected_system_name, 'Ross 780')
+        self.assertEqual(mv.distance_label, 'Distance: 11.74Ly')
+        self.assertEqual(mv.route_destination, 'Sol')
+        self.assertEqual(mv.route_jumps, 1)
+        self.assertEqual(
+            mv.political_details,
+            ('Allegiance: Federation (Boom)', 'Population: 113020', 'Security Level: High Security'),
+        )
+        self.assertEqual(mv.astronomical_details, ('Star type: M4 V',))
+        self.assertEqual(mv.powerplay_details, ('Jerome Archer', 'Fortified', 'Updated 1m ago'))
+
+        for lang in ('ko', 'en'):
+            summary = format_map_ui_summary(mv, lang=lang)
+            self.assertNotIn('&113020', summary)
+            self.assertNotIn(', 6,', summary)
+            self.assertNotIn(', 1,', summary)
+            self.assertIn('Population: 113020', summary)
+            self.assertIn('Security Level: High Security', summary)
+            self.assertIn('Star type: M4 V', summary)
+
+            lines = format_map_ui_detail_lines(mv, lang=lang)
+            self.assertEqual(lines[0], 'Ross 780')
+            self.assertEqual(lines[1], 'Distance: 11.74Ly')
+            self.assertIn('Star type: M4 V', lines)
+            self.assertIn('Population: 113020', lines)
+            self.assertIn('Security Level: High Security', lines)
+
+            sys_focus = SimpleNamespace(
+                root_class='MapUIApp',
+                control_name=None,
+                texts=('System Information', 'Ross 780', 'Distance: 11.74Ly', 'Astronomical Information'),
+                map_focus_meta={'zone': 'right_panel', 'subzone': 'right_subpanel'},
+            )
+            base_txt = 'System Information, Ross 780, Distance: 11.74Ly, Astronomical Information'
+            enriched = enrich_focus_text_from_ui_root(sys_focus, snap, base_txt, prev_obs=sys_focus, lang=lang)
+            self.assertEqual(enriched.count('Ross 780'), 1)
+            self.assertIn('Population: 113020', enriched)
+            self.assertIn('Security Level: High Security', enriched)
+            self.assertIn('Star type: M4 V', enriched)
+
+            unavail_focus = SimpleNamespace(
+                root_class='MapUIApp',
+                control_name=None,
+                texts=('System data unavailable', 'Ross 780'),
+                map_focus_meta={'zone': 'right_panel', 'subzone': 'right_subpanel'},
+            )
+            self.assertEqual(
+                enrich_focus_text_from_ui_root(unavail_focus, snap, 'System data unavailable', prev_obs=unavail_focus, lang=lang),
+                'System data unavailable',
+            )
+
+            other_sys_focus = SimpleNamespace(
+                root_class='MapUIApp',
+                control_name=None,
+                texts=('System Information', 'LHS 2'),
+                map_focus_meta={'zone': 'right_panel', 'subzone': 'right_subpanel'},
+            )
+            self.assertEqual(
+                enrich_focus_text_from_ui_root(other_sys_focus, snap, 'System Information, LHS 2', prev_obs=other_sys_focus, lang=lang),
+                'System Information, LHS 2',
+            )
+
+            pp_focus = SimpleNamespace(
+                root_class='MapUIApp',
+                control_name=None,
+                texts=('Powerplay Information', 'Ross 780'),
+                map_focus_meta={'zone': 'right_panel', 'subzone': 'right_subpanel'},
+            )
+            pp_enriched = enrich_focus_text_from_ui_root(pp_focus, snap, 'Powerplay Information, Ross 780', prev_obs=pp_focus, lang=lang)
+            self.assertIn('Jerome Archer', pp_enriched)
+            self.assertNotIn('Population: 113020', pp_enriched)
+
+            # Mismatched system must not leak the previous system's Powerplay data.
+            pp_other_focus = SimpleNamespace(
+                root_class='MapUIApp',
+                control_name=None,
+                texts=('Powerplay Information', 'Sol'),
+                map_focus_meta={'zone': 'right_panel', 'subzone': 'right_subpanel'},
+            )
+            self.assertEqual(
+                enrich_focus_text_from_ui_root(pp_other_focus, snap, 'Powerplay Information, Sol', prev_obs=pp_other_focus, lang=lang),
+                'Powerplay Information, Sol',
+            )
+
+            # Substring collisions and unrelated right_subpanel headings must fail closed.
+            from native.ui_root import MapUIRootView, ScaleformRootGate, UIRootSnapshot, map_ui_panel_match_mode
+            for bad_texts in (
+                ('Stored Ships', 'Ross 780'),
+                ('Bookmarks', 'Ross 780'),
+            ):
+                bad_focus = SimpleNamespace(
+                    root_class='MapUIApp',
+                    control_name=None,
+                    texts=bad_texts,
+                    map_focus_meta={'zone': 'right_panel', 'subzone': 'right_subpanel'},
+                )
+                self.assertIsNone(map_ui_panel_match_mode(bad_focus, snap.map_ui))
+                base = ', '.join(bad_texts)
+                self.assertEqual(
+                    enrich_focus_text_from_ui_root(bad_focus, snap, base, prev_obs=bad_focus, lang=lang),
+                    base,
+                )
+            for short_name, longer_name in (('Sol', 'Solaris'), ('LHS 2', 'LHS 20')):
+                short_view = MapUIRootView(
+                    selected_system_name=short_name,
+                    political_details=('Population: 99',),
+                    powerplay_details=('Power: Test Power',),
+                )
+                short_snap = UIRootSnapshot(
+                    status=None, active_contexts=('GalaxyMap',), game_state={}, gate=ScaleformRootGate(), map_ui=short_view,
+                )
+                for heading in ('System Information', 'Powerplay Information'):
+                    col_focus = SimpleNamespace(
+                        root_class='MapUIApp',
+                        control_name=None,
+                        texts=(heading, longer_name),
+                        map_focus_meta={'zone': 'right_panel', 'subzone': 'right_subpanel'},
+                    )
+                    self.assertIsNone(map_ui_panel_match_mode(col_focus, short_view))
+                    base = f'{heading}, {longer_name}'
+                    self.assertEqual(
+                        enrich_focus_text_from_ui_root(col_focus, short_snap, base, prev_obs=col_focus, lang=lang),
+                        base,
+                    )
+
+    def test_map_ui_kitchang_mu_faction_state_multiline_distance_and_labeled_powerplay(self) -> None:
+        from types import SimpleNamespace
+        from native.ui_root import (
+            UIRootHub,
+            enrich_focus_text_from_ui_root,
+            format_map_powerplay_lines,
+            format_map_ui_detail_lines,
+        )
+
+        ovl_map = {
+            '$GALAXY_SYSTEM_security;': 'Security Level:',
+            '$SYSTEM_SECURITY_high;': 'High Security',
+            '$GALAXY_MAP_INFO_economies;': 'Economies:',
+            '$economy_HighTech;': 'High Tech',
+            '$economy_Refinery;': 'Refinery',
+            '$GALAXY_MAP_INFO_state;': 'State:',
+            '$FactionState_Boom;': 'Boom',
+            '$GALAXY_SYSTEM_government;': 'Government:',
+            '$government_Corporate;': 'Corporate',
+            '$GALAXY_SYSTEM_population;': 'Population:',
+            '$GALAXY_SYSTEM_allegiance;': 'Allegiance:',
+            '$faction_Empire;': 'Empire',
+            '$GALAXY_MAP_INFO_star_type;': 'Star type:',
+            '$GALAXY_SYSTEM_star_class;': 'Star Class:',
+            '$GALAXY_MAP_STARCLASS_SHORT_M;': 'M (red dwarf) star',
+            '$GALAXY_MAP_INFO_distance;': 'Distance:',
+            '$PP2_Hub_SystemState_Stronghold;': 'Stronghold',
+            '$PP2_Hub_SystemState_Stronghold_desc;': 'Stronghold systems maintain nearby Exploited systems.',
+            '$PowerWarRoom_DefenceModifer_VeryHigh;': 'Very High',
+            '$PowerWarRoom_DefenceModifer_Standard;': 'Standard',
+        }
+
+        class _LiveLikeDS:
+            def invalidate(self) -> None:
+                return None
+
+            def read_subtrees(self, _s, _g, _specs, **_kw):
+                return ['/GalaxyMap'], {
+                    '/GalaxyMap': {},
+                    '/GalaxyMap/SelectedSystemDetails': {
+                        'selectedName': 'Kitchang Mu',
+                        'distanceLabel': '166.36Ly',
+                        'PoliticalDetails': {
+                            'Detail_6': {'detail': '$SYSTEM_SECURITY_high;', 'label': '$GALAXY_SYSTEM_security;', 'id': 6, 'sortField': 6},
+                            'Detail_5': {'detail': '$economy_HighTech;\n$economy_Refinery;', 'label': '$GALAXY_MAP_INFO_economies;', 'id': 5, 'sortField': 5},
+                            'Detail_4': {'states': [1], 'label': '$GALAXY_MAP_INFO_state;', 'id': 4, 'factionState': 1, 'sortField': 4},
+                            'Detail_Unknown': {'states': [999], 'label': '$GALAXY_MAP_INFO_state;', 'id': 9, 'factionState': 999, 'sortField': 9},
+                            'Detail_3': {'detail': '$government_Corporate;', 'label': '$GALAXY_SYSTEM_government;', 'id': 3, 'sortField': 3},
+                            'Detail_2': {'detail': '9.9 million', 'label': '$GALAXY_SYSTEM_population;', 'id': 2, 'sortField': 2},
+                            'Detail_1': {'detail': '$faction_Empire;', 'label': '$GALAXY_SYSTEM_allegiance;', 'id': 1, 'sortField': 1},
+                        },
+                        'AstronomicalDetails': {
+                            'Detail_Stars': {'label': '$GALAXY_MAP_INFO_star_type;', 'id': 1, 'detail': 'M3 Va', 'sortField': 1},
+                            'Detail_6': {'detail': '166.36Ly', 'label': '$GALAXY_MAP_INFO_distance;', 'id': 6, 'sortField': 6},
+                            'Detail_7': {'detail': '$GALAXY_MAP_STARCLASS_SHORT_M;', 'label': '$GALAXY_SYSTEM_star_class;', 'id': 7, 'sortField': 7},
+                        },
+                        'Powerplay': {
+                            'PowerplayInfo': {
+                                'powerName': 'Nakato Kaine',
+                                'controlPoints': 703,
+                                'opposingControlPoints': 24000,
+                                'opposingPowerName': None,
+                                'state': 6,
+                                'stateDescription': '$PP2_Hub_SystemState_Stronghold_desc;',
+                                'Occupancy': {
+                                    'initialPosition': 0.8406,
+                                    'underminingLevel': 3,
+                                    'reinforcementLevel': 3,
+                                    'fortificationValue': 124,
+                                    'underminingValue': 0,
+                                    'territoryDefence': '$PowerWarRoom_DefenceModifer_VeryHigh;',
+                                    'frontlineDefence': '$PowerWarRoom_DefenceModifer_Standard;',
+                                },
+                            },
+                        },
+                    },
+                }
+
+        class _MapLoc:
+            def invalidate(self) -> None:
+                return None
+
+            def resolve_text(self, _s, _g, text: str, **_kw) -> str:
+                return ovl_map.get(text, text)
+
+        class _NullStatus:
+            def invalidate(self) -> None:
+                return None
+
+            def read_snapshot(self, _s, _g):
+                return None
+
+        hub = UIRootHub(datastore=_LiveLikeDS(), localisation=_MapLoc(), status=_NullStatus())
+        snap = hub.read_snapshot(
+            None,
+            {},
+            include_outfitting=False,
+            include_mission_board=False,
+            include_role_panel=False,
+            include_player_data=False,
+            include_audio_player=False,
+            include_station_menu=False,
+            include_external_panel=False,
+            include_map_ui=True,
+            include_codex=False,
+            include_main_menu=False,
+            include_extra_contexts=False,
+        )
+        assert snap.map_ui is not None
+        mv = snap.map_ui
+        self.assertIn('State: Boom', mv.political_details)
+        self.assertIn('Economies: High Tech, Refinery', mv.political_details)
+        self.assertFalse(any('(1)' in r or '[1]' in r or '999' in r for r in mv.political_details))
+        self.assertIsNotNone(mv.powerplay_info)
+
+        for lang, brief_pp, ctrl_lbl, opp_lbl, fort_lbl, td_lbl, fd_lbl in (
+            ('ko', '파워플레이: Nakato Kaine, Stronghold', '통제 점수: 703', '경쟁 통제 점수: 24,000', '강화 점수: 124', '영역 방어: Very High', '전선 방어: Standard'),
+            ('en', 'Powerplay: Nakato Kaine, Stronghold', 'Control Points: 703', 'Opposing Control Points: 24,000', 'Fortification: 124', 'Territory Defence: Very High', 'Frontline Defence: Standard'),
+        ):
+            lines = format_map_ui_detail_lines(mv, lang=lang)
+            self.assertNotIn('166.36Ly', lines)
+            self.assertEqual(sum(1 for x in lines if '166.36Ly' in x), 1)
+            self.assertIn(brief_pp, lines)
+            for leaked in ('24000', '703', '0.8406', '3', '0', 'Very High', 'Standard', 'State: (1)', 'State: ([1])'):
+                self.assertNotIn(leaked, lines)
+
+            pp_lines = format_map_powerplay_lines(mv, lang=lang, brief=False)
+            self.assertIn(ctrl_lbl, pp_lines)
+            self.assertIn(opp_lbl, pp_lines)
+            self.assertIn(fort_lbl, pp_lines)
+            self.assertIn(td_lbl, pp_lines)
+            self.assertIn(fd_lbl, pp_lines)
+            self.assertIn('Stronghold systems maintain nearby Exploited systems.', pp_lines)
+            self.assertFalse(any('0.8406' in x or x == '3' or x == '0' for x in pp_lines))
+
+            sys_focus = SimpleNamespace(
+                root_class='MapUIApp',
+                control_name=None,
+                texts=('System Information', 'Kitchang Mu', 'Distance: 166.36Ly', 'Astronomical Information'),
+                map_focus_meta={'zone': 'right_panel', 'subzone': 'right_subpanel'},
+            )
+            base_txt = 'System Information, Kitchang Mu, Distance: 166.36Ly, Astronomical Information'
+            enriched = enrich_focus_text_from_ui_root(sys_focus, snap, base_txt, prev_obs=sys_focus, lang=lang)
+            self.assertEqual(enriched.count('Distance: 166.36Ly'), 1)
+            self.assertIn('State: Boom', enriched)
+            self.assertNotIn('State: (1)', enriched)
+
 
 if __name__ == '__main__':
     unittest.main()

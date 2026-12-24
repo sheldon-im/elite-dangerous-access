@@ -710,6 +710,10 @@ class HotkeysMixin:
         if review_spec is not None:
             dispatch_review_hotkey(self, self._ensure_review_router(), review_spec[0], review_spec[1])
             return
+        if isinstance(topic, str) and topic.startswith('map_'):
+            gal_hk = getattr(self, '_handle_galaxy_map_hotkey', None)
+            if callable(gal_hk): gal_hk(topic)
+            return
         if topic == 'compass_beacon':
             self._handle_compass_beacon_toggle()
             return

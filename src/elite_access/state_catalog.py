@@ -16,6 +16,7 @@ import json
 import math
 from typing import Any, Callable
 
+from .eddn_schemas import is_finite_star_pos
 from .i18n import is_korean, pick
 from .protocol import Observation, SemanticState, parse_timestamp
 from .official_data import OfficialOrigin
@@ -99,6 +100,7 @@ _DEFS = [
     StateDefinition('position.altitude', '고도', 'Altitude', '미터', 'm'),
     StateDefinition('position.altitude_mean_radius', '평균 반지름 기준 고도', 'Altitude from mean radius'),
     StateDefinition('location.system', '성계', 'System', policy='journal_transition_ttl'),
+    StateDefinition('location.star_pos', '성계 좌표', 'System Coordinates', policy='journal_transition_ttl'),
     StateDefinition('location.station', '정거장', 'Station', policy='journal_transition_ttl'),
     StateDefinition('ship.model', '함선 기종', 'Ship model', contexts=SHIPS, policy='journal_transition_ttl'),
     StateDefinition('ship.name', '함선 이름', 'Ship name', contexts=SHIPS, policy='journal_transition_ttl'),
@@ -472,7 +474,7 @@ class StateCatalog:
         updates = {}
         journal_context = None
         if event in {'LoadGame', 'Died', 'Resurrect'}:
-            updates = {key: None for key in ('location.system', 'location.station', 'vehicle.docked',
+            updates = {key: None for key in ('location.system', 'location.star_pos', 'location.station', 'vehicle.docked',
                                              'docking.status', 'docking.pad', 'docking.denied_reason',
                                              'target.locked', 'target.ship', 'target.pilot',
                                              'target.legal_status', 'target.shield_percent',
@@ -540,9 +542,12 @@ class StateCatalog:
             updates = {'docking.status': 'cancelled' if event == 'DockingCancelled' else 'timeout',
                        'docking.pad': None}
         elif event == 'Location':
+            spos_raw = data.get('StarPos')
             updates = {'location.system': _text(data.get('StarSystem')),
                        'vehicle.docked': data.get('Docked') if type(data.get('Docked')) is bool else None,
                        'location.station': _text(data.get('StationName')) if data.get('Docked') is True else None}
+            if is_finite_star_pos(spos_raw):
+                updates['location.star_pos'] = (float(spos_raw[0]), float(spos_raw[1]), float(spos_raw[2]))
         elif event == 'FSDTarget':
             journal_context = 'ship'
             rem = data.get('RemainingJumpsInRoute')
@@ -551,14 +556,18 @@ class StateCatalog:
                 'navigation.next_jump_star_class': _text(data.get('StarClass')),
                 'navigation.remaining_jumps': rem if type(rem) is int and rem >= 0 else None,
             }
-        elif event == 'FSDJump':
+        elif event in {'FSDJump', 'CarrierJump'}:
             journal_context = 'ship'
+            spos_raw = data.get('StarPos')
             updates = {'location.system': _text(data.get('StarSystem')),
                        'location.station': None, 'vehicle.docked': None,
                        'navigation.next_jump_system': None, 'navigation.next_jump_star_class': None}
+            if is_finite_star_pos(spos_raw):
+                updates['location.star_pos'] = (float(spos_raw[0]), float(spos_raw[1]), float(spos_raw[2]))
         elif event == 'StartJump' and data.get('JumpType') == 'Hyperspace':
             journal_context = 'ship'
-            updates = {'location.system': None, 'location.station': None, 'vehicle.docked': None,
+            updates = {'location.system': None, 'location.star_pos': None,
+                       'location.station': None, 'vehicle.docked': None,
                        'navigation.next_jump_system': _text(data.get('StarSystem')),
                        'navigation.next_jump_star_class': _text(data.get('StarClass'))}
         elif event == 'ShipTargeted':

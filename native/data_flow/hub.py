@@ -19,12 +19,14 @@ from .datastore_views import (
     parse_missions_view,
 )
 from .entity_readers import NativeEntityContext, NativeEntityContextReader
+from .galaxy_map_reader import NativeGalaxyMapReader
 from .loadout_readers import NativeLoadoutCargoReader
 from .mission_reader import NativeActiveMissionsReader
 from .models import (
     CargoItemView,
     DataFlowEvent,
     DataFlowSnapshot,
+    GalaxyMapSnapshot,
     MissionItemView,
     ModuleItemView,
     RouteHop,
@@ -71,6 +73,7 @@ class DataFlowHub:
         loadout_reader: NativeLoadoutCargoReader | None = None,
         mission_reader: NativeActiveMissionsReader | None = None,
         route_reader: NativeRouteReader | None = None,
+        galaxy_map_reader: NativeGalaxyMapReader | None = None,
     ) -> None:
         self.datastore = datastore_bridge or DataStoreBridge()
         self.status_bridge = status_bridge or NativeStatusBridge()
@@ -78,6 +81,7 @@ class DataFlowHub:
         self.loadout_reader = loadout_reader or NativeLoadoutCargoReader()
         self.mission_reader = mission_reader or NativeActiveMissionsReader()
         self.route_reader = route_reader or NativeRouteReader()
+        self.galaxy_map_reader = galaxy_map_reader or NativeGalaxyMapReader()
         self._identity: tuple[int | None, str | None, str, int] | None = None
         self._generation: int = 0
         self._latest: DataFlowSnapshot | None = None
@@ -98,6 +102,7 @@ class DataFlowHub:
         self.loadout_reader.invalidate()
         self.mission_reader.invalidate()
         self.route_reader.invalidate()
+        self.galaxy_map_reader.invalidate()
         self._identity = None
         self._latest = None
         self._cached_subtrees.clear()
@@ -607,3 +612,34 @@ class DataFlowHub:
         self._emit_deltas(prev, snap, ship_snapshot=ship_snapshot, status_snapshot=eff_status, now_mono=now)
         self._latest = snap
         return snap
+
+    def read_galaxy_map(
+        self,
+        session,
+        game: dict[str, Any] | None,
+        *,
+        max_stars: int | None = None,
+    ) -> GalaxyMapSnapshot | None:
+        """Read current Galaxy Map camera state and emitted stars (fail-closed by build)."""
+        ok, bid = self._ensure_identity(session, game)
+        if not ok:
+            return None
+        return self.galaxy_map_reader.read_galaxy_map(
+            session,
+            {'build_id': bid, **(game or {})},
+            max_stars=max_stars,
+        )
+
+    def read_galaxy_map_camera(
+        self,
+        session,
+        game: dict[str, Any] | None,
+    ):
+        """Read only GalaxyMapCamera + hover/selection state in a tiny fast packet."""
+        ok, bid = self._ensure_identity(session, game)
+        if not ok:
+            return None
+        return self.galaxy_map_reader.read_camera(
+            session,
+            {'build_id': bid, **(game or {})},
+        )

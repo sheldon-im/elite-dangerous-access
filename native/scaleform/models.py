@@ -30,6 +30,7 @@ class UIFocusSnapshot:
     is_editing: bool = False
     slot_id: int | None = None
     is_wait_state: bool = False
+    map_focus_meta: dict[str, Any] | None = None
 
     @property
     def signature(self) -> tuple[Any, ...]:
@@ -79,6 +80,7 @@ class UIFocusSnapshot:
             'is_editing': self.is_editing,
             'slot_id': self.slot_id,
             'is_wait_state': self.is_wait_state,
+            'map_focus_meta': self.map_focus_meta,
         }
 
 

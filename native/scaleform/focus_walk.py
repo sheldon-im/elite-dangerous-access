@@ -83,6 +83,7 @@ def _walk_focus_tree(
     visited: set[int] | None = None,
     section_seen: list[tuple[dict, str, str]] | None = None,
     hud_popup_seen: list[dict[str, Any]] | None = None,
+    start_node: dict | None = None,
 ) -> dict[str, Any] | None:
     """Walk visible display branches to the active focused control.
 
@@ -92,6 +93,8 @@ def _walk_focus_tree(
     """
     if visited is None:
         visited = set()
+    if start_node is None and depth == 0:
+        start_node = node
     addr = node['address']
     if depth > max_depth or addr in visited or node.get('own_visible') is False:
         return None
@@ -227,6 +230,7 @@ def _walk_focus_tree(
             section_name=section_name, section_label=section_label,
             popup_label=popup_label, focused_index=focused_index,
             ancestors=ancestors,
+            start_node=start_node if root_class == 'MapUIApp' else None,
         )
         if hit is not None:
             return hit
@@ -249,6 +253,7 @@ def _walk_focus_tree(
                         order_index=None, order_ttl=0,
                         ancestors=next_ancestors, visited=visited, section_seen=section_seen,
                         hud_popup_seen=hud_popup_seen,
+                        start_node=start_node,
                     )
                     if hit is not None:
                         return hit
@@ -273,6 +278,7 @@ def _walk_focus_tree(
                         order_index=None, order_ttl=0,
                         ancestors=next_ancestors, visited=visited, section_seen=section_seen,
                         hud_popup_seen=hud_popup_seen,
+                        start_node=start_node,
                     )
                     if hit is not None:
                         return hit
@@ -303,6 +309,7 @@ def _walk_focus_tree(
                 order_index=next_order_index, order_ttl=next_order_ttl,
                 ancestors=next_ancestors, visited=visited, section_seen=section_seen,
                 hud_popup_seen=hud_popup_seen,
+                start_node=start_node,
             )
             if hit is not None:
                 return hit

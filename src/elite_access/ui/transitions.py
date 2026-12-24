@@ -267,11 +267,31 @@ class TransitionsMixin:
             return False
 
         if snap_root_cls == 'MapUIApp':
-            if ctl_nm == 'map_selection':
+            meta = getattr(snapshot, 'map_focus_meta', None)
+            is_right_subpanel = (
+                isinstance(meta, dict)
+                and meta.get('zone') == 'right_panel'
+                and meta.get('subzone') == 'right_subpanel'
+            )
+            if ctl_nm == 'map_selection' or is_right_subpanel:
                 return focus_changed and elapsed_since_poll >= 0.25
             return False
 
         return False
+
+    def _update_focus_flags_locked(self, snapshot) -> None:
+        now_ti = bool(getattr(snapshot, 'is_text_input', False))
+        now_mc = bool(
+            not now_ti
+            and getattr(snapshot, 'screen_kind', None) == 'map_ui'
+            and getattr(snapshot, 'control_name', None) == 'map_selection'
+        )
+        prev_mc = bool(getattr(self, '_on_map_canvas', False))
+        ti_changed = (now_ti != self._in_text_input) or (now_mc != prev_mc)
+        self._in_text_input = now_ti
+        self._on_map_canvas = now_mc
+        if ti_changed:
+            self.publication_ready.set()
 
     def _publish(self, snapshot, completed_ns: int, stamp, *, gui_focus_epoch: int | None = None) -> bool:
         from native.scaleform.focus_format import format_ui_focus
@@ -284,6 +304,19 @@ class TransitionsMixin:
                 return False
             if self._gui_focus is None and getattr(snapshot, 'screen_kind', None) == 'cockpit_panel':
                 return False
+            if getattr(self, '_focus_speech_suppressed', False):
+                self._transition_candidate_sig = None
+                self._transition_candidate_since_ns = None
+                self._transition_confirm_pending = False
+                if self._announced_sig is not None and snapshot.signature != self._announced_sig:
+                    self._announced_sig = None
+                self._current_snapshot = snapshot
+                self._current_completed_ns = completed_ns
+                self._current_stamp = stamp
+                self._update_focus_flags_locked(snapshot)
+                self._reason, self._error_type = f'ui_focus:{snapshot.screen_kind}', None
+                self._last_observed_reason = self._reason
+                return False
             if snapshot.signature == self._announced_sig or self._is_transient_index_drop(self._prev_announced, snapshot):
                 self._transition_candidate_sig = None
                 self._transition_candidate_since_ns = None
@@ -291,11 +324,7 @@ class TransitionsMixin:
                 self._current_snapshot = snapshot
                 self._current_completed_ns = completed_ns
                 self._current_stamp = stamp
-                now_ti = bool(getattr(snapshot, 'is_text_input', False))
-                ti_changed = (now_ti != self._in_text_input)
-                self._in_text_input = now_ti
-                if ti_changed:
-                    self.publication_ready.set()
+                self._update_focus_flags_locked(snapshot)
                 self._reason, self._error_type = f'ui_focus:{snapshot.screen_kind}', None
                 self._last_observed_reason = self._reason
                 return False
@@ -308,11 +337,7 @@ class TransitionsMixin:
                 self._current_stamp = stamp
                 self._announced_sig = snapshot.signature
                 self._prev_announced = snapshot
-                now_ti = bool(getattr(snapshot, 'is_text_input', False))
-                ti_changed = (now_ti != self._in_text_input)
-                self._in_text_input = now_ti
-                if ti_changed:
-                    self.publication_ready.set()
+                self._update_focus_flags_locked(snapshot)
                 self._reason, self._error_type = f'ui_focus:{snapshot.screen_kind}', None
                 self._last_observed_reason = self._reason
                 return False
@@ -343,11 +368,7 @@ class TransitionsMixin:
             self._current_snapshot = snapshot
             self._current_completed_ns = completed_ns
             self._current_stamp = stamp
-            now_ti = bool(getattr(snapshot, 'is_text_input', False))
-            ti_changed = (now_ti != self._in_text_input)
-            self._in_text_input = now_ti
-            if ti_changed:
-                self.publication_ready.set()
+            self._update_focus_flags_locked(snapshot)
             self._reason, self._error_type = f'ui_focus:{snapshot.screen_kind}', None
             self._last_observed_reason = self._reason
             is_outf = getattr(snapshot, 'root_class', None) == 'Outfitting3App'

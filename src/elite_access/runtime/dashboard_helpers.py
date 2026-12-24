@@ -55,6 +55,7 @@ _SAMPLE_QUEUE_ATTRS = (
     '_combat_survival_samples',
     '_collision_samples',
     '_radar_samples',
+    '_galaxy_map_samples',
 )
 
 
@@ -474,12 +475,24 @@ class DashboardHelpersMixin:
         )
         provider = getattr(self, 'provider', None)
         ui_live_for_cancel = False
+        on_map_canvas = False
         if provider is not None:
             live_fn = getattr(provider, 'has_live_ui_focus_for_cancel', None)
             if callable(live_fn):
                 ui_live_for_cancel = bool(live_fn())
             elif callable(getattr(provider, 'has_active_ui_context', None)):
                 ui_live_for_cancel = bool(provider.has_active_ui_context())
+            mc_fn = getattr(provider, 'on_map_canvas', None)
+            if callable(mc_fn):
+                on_map_canvas = bool(mc_fn())
+        gal_snap = getattr(self, 'galaxy_map_snap', None)
+        gal_snap_active = bool(gal_snap is not None and getattr(gal_snap, 'active', False))
+        gal_nav_k = getattr(self, 'galaxy_map_navigator', None)
+        has_map_star = bool(
+            gal_nav_k is not None
+            and callable(getattr(gal_nav_k, 'current_star', None))
+            and gal_nav_k.current_star() is not None
+        )
         last_mode_dec = getattr(self, '_last_beacon_mode_decision', None)
         beacon_combat = bool(last_mode_dec is not None and getattr(last_mode_dec, 'is_combat', False))
         return (
@@ -503,6 +516,9 @@ class DashboardHelpersMixin:
             bool(getattr(self, '_docking_monitor_active', False)),
             bool(ui_text_input),
             ui_live_for_cancel,
+            on_map_canvas,
+            gal_snap_active,
+            has_map_star,
             bool(in_game),
             bool(frontend_blocked),
             bindings_fp,
@@ -667,6 +683,11 @@ class DashboardHelpersMixin:
             if cmd == 'boost_guard_override':
                 reason = self.state.get('dashboard_gate', {}).get('boost_guard_reason')
                 self.record('system', 'boost_guard_override', {'reason': reason})
+                continue
+            if cmd in ('map_zone_next', 'map_zone_prev', 'map_edge_up', 'map_edge_down', 'map_edge_right'):
+                mf_fn = getattr(self, '_handle_map_focus_command', None)
+                if callable(mf_fn):
+                    mf_fn(cmd)
                 continue
             if cmd.startswith('hud:'):
                 self._handle_hud_hotkey(cmd.split(':', 1)[1])

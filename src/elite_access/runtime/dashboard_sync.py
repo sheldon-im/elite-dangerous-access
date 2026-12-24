@@ -125,6 +125,9 @@ class DashboardSyncMixin:
                 and not hud_topic_upgrade_needed
                 and not shutdown_teardown_pending
                 and sync_key == self._last_dashboard_sync_key):
+            sync_mfg = getattr(self, '_sync_map_focus_guard_fast', None)
+            if callable(sync_mfg):
+                sync_mfg(in_game_now=in_game_key, is_fg=is_fg, dash_open=dash_open)
             return
         if horizon_err:
             self._horizon_beacon_enabled = False
@@ -215,31 +218,20 @@ class DashboardSyncMixin:
         # 5s; retain the last non-invalidated GuiFocus across that TTL.
         gui_val = self._read_valid_state('navigation.gui_focus')
         gui_focus = gui_val if type(gui_val) is int else None
+        self._last_synced_gui_focus = gui_focus
         toggle_vk, require_alt = self._resolve_toggle_binding(vehicle_ctx)
         self._check_odyssey_on_foot_warning(vehicle_ctx or '')
-        # Never intercept '/' or Left Alt HUD hotkeys while outside cockpit gameplay,
-        # in Comms (GuiFocus=3), Galaxy Map search (GuiFocus=6), or Scaleform text input.
+        # Never intercept '/' or Left Alt HUD hotkeys outside cockpit, in Comms (3), or text inputs.
+        # On Galaxy Map (GuiFocus=6 outside text inputs), activate Galaxy Map keyboard navigation.
         gate_obj = self.dashboard_gate
-        gate_cfg = (
-            toggle_vk,
-            bool(require_alt),
-            bool(gui_focus in (3, 6) or ui_text_input),
-            bool(not in_game),
-        )
+        gm_fn = getattr(self, '_resolve_galaxy_map_gate_flags', None)
+        gm_on, gm_sel = gm_fn(in_game=in_game, gui_focus=gui_focus, ui_text_input=ui_text_input) if callable(gm_fn) else (False, False)
+        gate_cfg = (toggle_vk, bool(require_alt), bool(gui_focus in (3, 6) or ui_text_input), bool(not in_game), gm_on, gm_sel)
         sync_changed = (rev is None or sync_key != self._last_dashboard_sync_key)
-        gate_changed = (
-            getattr(self, '_last_dashboard_gate_cfg_gate', None) is not gate_obj
-            or getattr(self, '_last_dashboard_gate_cfg', None) != gate_cfg
-        )
+        gate_changed = (getattr(self, '_last_dashboard_gate_cfg_gate', None) is not gate_obj or getattr(self, '_last_dashboard_gate_cfg', None) != gate_cfg)
         if sync_changed or gate_changed:
-            gate_obj.configure(
-                toggle_vk=gate_cfg[0],
-                require_alt=gate_cfg[1],
-                text_input_blocked=gate_cfg[2],
-                in_game_blocked=gate_cfg[3],
-            )
-            self._last_dashboard_gate_cfg = gate_cfg
-            self._last_dashboard_gate_cfg_gate = gate_obj
+            gate_obj.configure(toggle_vk=gate_cfg[0], require_alt=gate_cfg[1], text_input_blocked=gate_cfg[2], in_game_blocked=gate_cfg[3], galaxy_map_active=gate_cfg[4], galaxy_map_select_active=gate_cfg[5])
+            self._last_dashboard_gate_cfg, self._last_dashboard_gate_cfg_gate = gate_cfg, gate_obj
         if not in_game:
             dash_obj = getattr(self, 'dashboard', None)
             if dash_obj is not None and getattr(dash_obj, 'is_open', False):
@@ -308,6 +300,9 @@ class DashboardSyncMixin:
                 self.post_jump_avoidance.reset()
             if isinstance(self.provider, UIProvider) and getattr(self.provider, '_compass_streaming', False):
                 self.provider.set_compass_streaming(False, callback=None)
+            td_gal = getattr(self, '_teardown_galaxy_map_state', None)
+            if callable(td_gal):
+                td_gal(close_snap=False)
             self._shutdown_teardown_done = True
         if isinstance(self.provider, UIProvider):
             self.provider.set_gui_focus(gui_focus, paused_for_dashboard=dash_open)

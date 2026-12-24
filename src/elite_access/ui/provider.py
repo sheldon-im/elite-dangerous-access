@@ -90,6 +90,7 @@ class UIProvider(
         self._current_message: SpeechMessage | None = None
         self._pending: SpeechMessage | None = None
         self._in_text_input: bool = False
+        self._on_map_canvas: bool = False
         self._announced_sig = None
         self._prev_announced = None
         self._prev_announced_ui_root = None
@@ -204,6 +205,23 @@ class UIProvider(
         self._radar_read_seq = 0
         self._last_radar_snapshot = None
         self._last_radar_ns: int | None = None
+        self._galmap_req_event = threading.Event()
+        self._galmap_done_event = threading.Event()
+        self._galmap_monitor_enabled = False
+        self._galmap_monitor_callback = None
+        self._galmap_monitor_interval_s = 0.40
+        self._galmap_read_seq = 0
+        self._last_galmap_snapshot = None
+        self._last_galmap_ns: int | None = None
+        self._galmap_cam_req_event = threading.Event()
+        self._galmap_cam_done_event = threading.Event()
+        self._galmap_cam_read_seq = 0
+        self._last_galmap_cam = None
+        self._last_galmap_cam_ns: int | None = None
+        self._focus_poll_seq: int = 0
+        self._focus_refresh_requested: bool = False
+        self._focus_refresh_done = threading.Event()
+        self._focus_speech_suppressed: bool = False
 
     def bind_input_gate(self, gate) -> None:
         with self._lock:
@@ -275,6 +293,9 @@ class UIProvider(
                 if effective_value != 5:
                     self._outfitting_header_announced = False
                     self._last_outfitting_header_text = None
+                if effective_value != 6 and self._on_map_canvas:
+                    self._on_map_canvas = False
+                    self.publication_ready.set()
             self._absent_streak = 0
             if effective_value is not None or paused:
                 self._cockpit_ui_absent_confirmed = False
@@ -352,8 +373,9 @@ class UIProvider(
             self._last_started_sig = None
             self._last_started_rollback = None
             self._last_started_mono = 0.0
-            if self._in_text_input:
+            if self._in_text_input or self._on_map_canvas:
                 self._in_text_input = False
+                self._on_map_canvas = False
                 self.publication_ready.set()
 
     def _has_active_ui_locked(self) -> bool:
@@ -393,6 +415,27 @@ class UIProvider(
         """True while Scaleform focus is inside an editable text-input control."""
         with self._lock:
             return self._in_text_input
+
+    def on_map_canvas(self) -> bool:
+        """True while Scaleform focus sits directly on the 3D MapUIApp canvas (not a panel button or input)."""
+        lock = getattr(self, '_lock', None)
+        if lock is None:
+            return False
+        with lock:
+            return bool(getattr(self, '_on_map_canvas', False))
+
+    def set_focus_speech_suppressed(self, suppressed: bool) -> None:
+        """Suppress intermediate focus speech during closed-loop zone switching while keeping snapshots live."""
+        wake = False
+        with self._lock:
+            prev = bool(getattr(self, '_focus_speech_suppressed', False))
+            now = bool(suppressed)
+            self._focus_speech_suppressed = now
+            if prev and not now:
+                wake = True
+                self._wake.set()
+        if wake and self._input_gate is not None:
+            self._input_gate.wake_waiters()
 
     def _sync_input_locked(self) -> None:
         gate = self._input_gate
@@ -510,6 +553,9 @@ class UIProvider(
         self._survival_done_event.set()
         self._ui_root_done_event.set()
         self._ship_state_done_event.set()
+        self._galmap_done_event.set()
+        self._galmap_cam_done_event.set()
+        self._focus_refresh_done.set()
         if self._input_gate is not None:
             self._input_gate.wake_waiters()
         with self._lock:
@@ -529,6 +575,9 @@ class UIProvider(
             self._collision_monitor_callback = None
             self._radar_monitor_enabled = False
             self._radar_monitor_callback = None
+            self._galmap_monitor_enabled = False
+            self._galmap_monitor_callback = None
+            self._focus_speech_suppressed = False
             self._reason = 'stop_requested'
             self._clear_live_locked(keep_history=False)
             thread = self._thread

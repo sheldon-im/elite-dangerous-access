@@ -26,7 +26,7 @@ _BARE_INTERNAL_TOKEN_RE = re.compile(
     r'|\bLIGHT_YEAR_DISTANCE[A-Z0-9_]*\b',
 )
 _DATASTORE_LITERAL_AMP_RE = re.compile(
-    r'(^|(?<=[\s,;(]))&(?!amp;|lt;|gt;|quot;|apos;)([A-Za-z])',
+    r'(^|(?<=[\s,;(]))&(?!amp;|lt;|gt;|quot;|apos;)([A-Za-z0-9])',
 )
 
 

@@ -51,6 +51,9 @@ class RequestPollingMixin:
                                     if norm_gf != 5:
                                         self._outfitting_header_announced = False
                                         self._last_outfitting_header_text = None
+                                    if norm_gf != 6 and getattr(self, '_on_map_canvas', False):
+                                        self._on_map_canvas = False
+                                        self.publication_ready.set()
                                     if norm_gf is not None:
                                         self._cockpit_ui_absent_confirmed = False
                                         self._settle_retries = max(self._settle_retries, 6)
@@ -97,7 +100,10 @@ class RequestPollingMixin:
                 # 15.0s hard starvation ceiling) so a slow synchronous read never stalls the
                 # focus read that just woke the loop.
                 if elapsed_df < 15.0 and (
-                    cur_settle > 0 or (press_now is not None and press_now != cur_press_seen)
+                    cur_settle > 0
+                    or bool(getattr(self, '_focus_refresh_requested', False))
+                    or bool(getattr(self, '_focus_speech_suppressed', False))
+                    or (press_now is not None and press_now != cur_press_seen)
                 ):
                     input_busy = True
                 elif elapsed_df < 3.0:
@@ -398,4 +404,82 @@ class RequestPollingMixin:
                     pass
             self._survival_done_event.set()
             return True
+        galmap_cam_req = getattr(self, '_galmap_cam_req_event', None)
+        if galmap_cam_req is not None and galmap_cam_req.is_set():
+            galmap_cam_req.clear()
+            cam_fn = getattr(reader, 'read_galaxy_map_camera', None)
+            if callable(cam_fn):
+                try:
+                    cres = cam_fn(self._context)
+                    if cres is not None:
+                        cam_view, cns = cres
+                        with self._lock:
+                            self._last_galmap_cam = cam_view
+                            self._last_galmap_cam_ns = cns
+                            self._galmap_cam_read_seq = getattr(self, '_galmap_cam_read_seq', 0) + 1
+                except Exception:
+                    pass
+            galmap_cam_done = getattr(self, '_galmap_cam_done_event', None)
+            if galmap_cam_done is not None:
+                galmap_cam_done.set()
+            return True
+        galmap_req = getattr(self, '_galmap_req_event', None)
+        if galmap_req is not None and galmap_req.is_set():
+            galmap_req.clear()
+            with self._lock:
+                gm_cb = getattr(self, '_galmap_monitor_callback', None) if getattr(self, '_galmap_monitor_enabled', False) else None
+            gm_fn = getattr(reader, 'read_galaxy_map', None)
+            if callable(gm_fn):
+                try:
+                    gres = gm_fn(self._context)
+                    if gres is not None:
+                        gsnap, gns = gres
+                        with self._lock:
+                            self._last_galmap_snapshot = gsnap
+                            self._last_galmap_ns = gns
+                            self._galmap_read_seq = getattr(self, '_galmap_read_seq', 0) + 1
+                        if callable(gm_cb):
+                            gm_cb(gsnap)
+                except Exception:
+                    pass
+            galmap_done = getattr(self, '_galmap_done_event', None)
+            if galmap_done is not None:
+                galmap_done.set()
+            return True
+        if getattr(self, '_galmap_monitor_enabled', False):
+            with self._lock:
+                gm_enabled = bool(getattr(self, '_galmap_monitor_enabled', False))
+                gm_cb = getattr(self, '_galmap_monitor_callback', None)
+                gm_iv = float(getattr(self, '_galmap_monitor_interval_s', 0.40))
+                gm_gf = getattr(self, '_gui_focus', None)
+                gm_paused = bool(getattr(self, '_paused_for_dashboard', False))
+                gm_busy = bool(
+                    getattr(self, '_focus_refresh_requested', False)
+                    or getattr(self, '_focus_speech_suppressed', False)
+                    or self._settle_retries > 0
+                )
+            gm_elapsed = time.monotonic() - getattr(loop_state, 'last_galmap_monitor_poll', 0.0)
+            if (
+                gm_enabled
+                and not gm_paused
+                and fg_ns
+                and gm_gf == 6
+                and gm_elapsed >= gm_iv
+                and not (gm_busy and gm_elapsed < 3.0)
+            ):
+                gm_fn = getattr(reader, 'read_galaxy_map', None)
+                if callable(gm_fn):
+                    loop_state.last_galmap_monitor_poll = time.monotonic()
+                    try:
+                        gres = gm_fn(self._context)
+                        if gres is not None:
+                            gsnap, gns = gres
+                            with self._lock:
+                                self._last_galmap_snapshot = gsnap
+                                self._last_galmap_ns = gns
+                                self._galmap_read_seq = getattr(self, '_galmap_read_seq', 0) + 1
+                            if callable(gm_cb):
+                                gm_cb(gsnap)
+                    except Exception:
+                        pass
         return False

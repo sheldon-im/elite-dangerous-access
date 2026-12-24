@@ -498,6 +498,10 @@ class DashboardTacticalSyncMixin:
                     if rad_q is not None:
                         self._drain_queue(rad_q)
 
+        sync_gal = getattr(self, '_sync_galaxy_map_monitor', None)
+        if callable(sync_gal):
+            sync_gal(in_game_now=in_game_now, is_fg=is_fg, dash_open=dash_open, gui_focus=gui_focus)
+
         prox_beacon = getattr(self, 'proximity_beacon', None)
         if prox_beacon is not None:
             hard_suppressed = bool(
