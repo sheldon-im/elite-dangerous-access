@@ -758,6 +758,44 @@ class SpeechServiceTests(unittest.TestCase):
             backend.release.set()
             self.assertTrue(svc.stop(1.0)['complete'])
 
+    def test_interrupt_focus_navigation_keydown_skips_rollback_for_completed_focus(self):
+        impl = _FakePrismBackendImpl(name='NVDA')
+        backend = PrismBackend(_prism_module=_FakePrismModule(impl))
+        done_first = threading.Event()
+        done_second = threading.Event()
+        interrupted: list[str] = []
+
+        def _on_fin(m, _r, _ok):
+            if m.key == 'f-done-1':
+                done_first.set()
+            elif m.key == 'f-done-2':
+                done_second.set()
+
+        svc = SpeechService(
+            backend,
+            is_current=lambda _m: True,
+            on_message_finished=_on_fin,
+            on_focus_interrupted=lambda m: interrupted.append(m.key),
+        )
+        try:
+            svc.enqueue([_msg('Napier Hub', key='f-done-1', scope='current_menu')])
+            self.assertTrue(done_first.wait(2.0))
+            self.assertTrue(svc.interrupt_focus(reason='navigation_keydown'))
+            self.assertEqual(impl.stopped, 1)
+            self.assertEqual(interrupted, [])
+            cancelled = [r for r in svc.drain_results() if r['kind'] == 'speech_cancelled']
+            self.assertEqual(len(cancelled), 1)
+            self.assertEqual(cancelled[0]['reason'], 'navigation_keydown')
+
+            # Non-navigation interrupts of completed focus still emit on_focus_interrupted.
+            svc.enqueue([_msg('Blaha Enterprise', key='f-done-2', scope='current_menu')])
+            self.assertTrue(done_second.wait(2.0))
+            self.assertTrue(svc.interrupt_focus(reason='non_navigation'))
+            self.assertEqual(impl.stopped, 2)
+            self.assertEqual(interrupted, ['f-done-2'])
+        finally:
+            self.assertTrue(svc.stop(1.0)['complete'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -326,7 +326,11 @@ class SpeechService:
                 should_stop = True
                 is_completed_focus = True
                 target_seq = self._utterance_seq
-                interrupted_msg = self._last_spoken_focus_msg
+                # A fresh navigation keydown silencing an already-completed async focus
+                # utterance means the player is moving away from that item; rolling back
+                # _announced_sig here makes UIProvider re-speak the previous item before
+                # Scaleform finishes advancing focus.
+                interrupted_msg = None if reason == 'navigation_keydown' else self._last_spoken_focus_msg
                 self._last_spoken_was_focus = False
                 self._last_spoken_focus_msg = None
                 self._last_spoken_scope = None

@@ -219,7 +219,8 @@ class Beta2HotfixRegressionTests(unittest.TestCase):
         prov.message_interrupted(msg_b2)
         self.assertEqual(prov._announced_sig, snap_a.signature)
 
-        # SpeechService emits on_focus_interrupted on immediate interrupt_focus.
+        # SpeechService skips on_focus_interrupted on completed focus for navigation_keydown
+        # while still silencing audio and keeping rollback for non-navigation interrupts.
         interrupted: list[SpeechMessage] = []
         started: list[SpeechMessage] = []
         backend = _DummySpeechBackend()
@@ -233,13 +234,133 @@ class Beta2HotfixRegressionTests(unittest.TestCase):
             m = _make_focus_msg('Play', seq=4)
             svc.enqueue([m])
             deadline = time.monotonic() + 1.0
-            while not backend.spoken and time.monotonic() < deadline:
+            while len(backend.spoken) < 1 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            deadline = time.monotonic() + 1.0
+            while svc.status()['active_key'] is not None and time.monotonic() < deadline:
                 time.sleep(0.005)
             self.assertEqual(len(started), 1)
             self.assertTrue(svc.interrupt_focus(reason='navigation_keydown'))
-            self.assertEqual(interrupted, [m])
+            self.assertEqual(backend.stops, 1)
+            self.assertEqual(interrupted, [])
+
+            m2 = _make_focus_msg('Continue', seq=5)
+            svc.enqueue([m2])
+            deadline = time.monotonic() + 1.0
+            while len(backend.spoken) < 2 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            deadline = time.monotonic() + 1.0
+            while svc.status()['active_key'] is not None and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertTrue(svc.interrupt_focus(reason='manual_interrupt'))
+            self.assertEqual(backend.stops, 2)
+            self.assertEqual(interrupted, [m2])
         finally:
             svc.stop(1.0)
+
+    def test_rapid_navigation_keydown_within_180ms_does_not_respeak_previous_row(self) -> None:
+        def _nav_row(name: str, index: int) -> UIFocusSnapshot:
+            return UIFocusSnapshot(
+                screen_kind='cockpit_panel',
+                root_class='CockpitExternalPanelApp',
+                screen_label='External Panel',
+                section_name='LocationPanelNew',
+                section_label='Navigation',
+                popup_label=None,
+                control_name=f'row{index}',
+                control_class='LocationRow',
+                texts=(name,),
+                focused_index=index,
+                gui_focus=2,
+                enabled=True,
+            )
+
+        row_1 = _nav_row('Merbold Ring', 0)
+        row_2 = _nav_row('Napier Hub', 1)
+        row_3 = _nav_row('Blaha Enterprise', 2)
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                state = {'snap': row_1, 'stale_reads_left': 0}
+
+                class _Reader:
+                    def read_focus(self, _ctx, *, gui_focus=None, should_abort=None):
+                        if state['stale_reads_left'] > 0:
+                            state['stale_reads_left'] -= 1
+                            return row_2, time.monotonic_ns()
+                        return state['snap'], time.monotonic_ns()
+
+                    def close(self):
+                        return CLOSED
+
+                stop = threading.Event()
+                owned = object()
+                gate = InputEpochGate(CONTEXT, owned)
+                gate.bind()
+                gate.foreground(True, neutral=True)
+                prov = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _p: _Reader(),
+                )
+                prov.bind_input_gate(gate)
+                prov.set_gui_focus(2)
+                backend = _DummySpeechBackend()
+                finished_keys: list[str] = []
+                svc = SpeechService(
+                    backend,
+                    is_current=prov.message_is_current,
+                    on_message_started=prov.message_started,
+                    on_message_finished=lambda m, r, ok: (
+                        prov.message_finished(m, r, ok),
+                        finished_keys.append(m.key),
+                    ),
+                    on_focus_interrupted=prov.message_interrupted,
+                )
+                prov.start(CONTEXT, owned_handle=owned, stop=stop)
+                try:
+                    def _deliver_until_spoken(expected_substr: str, timeout: float = 1.5) -> SpeechMessage:
+                        deadline = time.monotonic() + timeout
+                        last_msg: SpeechMessage | None = None
+                        while time.monotonic() < deadline:
+                            for msg in prov.poll_messages(verified_only=True):
+                                last_msg = msg
+                                svc.enqueue([msg])
+                            if last_msg is not None and any(expected_substr in t for t, _ in backend.spoken):
+                                fin_deadline = time.monotonic() + 1.0
+                                while last_msg.key not in finished_keys and time.monotonic() < fin_deadline:
+                                    time.sleep(0.002)
+                                return last_msg
+                            time.sleep(0.005)
+                        raise AssertionError(f'Timed out waiting for {expected_substr!r}; spoken={backend.spoken}')
+
+                    # 1. Observe and speak Row 1.
+                    _deliver_until_spoken('Merbold Ring')
+
+                    # 2. Move to Row 2 and finish sending Row 2 to the backend.
+                    state['snap'] = row_2
+                    gate.event(0x28, True)
+                    gate.event(0x28, False)
+                    _deliver_until_spoken('Napier Hub')
+
+                    # 3. Within <= 180 ms, press Down again while Scaleform still reports Row 2
+                    #    for 2 reads before advancing to Row 3.
+                    state['stale_reads_left'] = 2
+                    state['snap'] = row_3
+                    gate.event(0x28, True)
+                    self.assertTrue(svc.interrupt_focus(reason='navigation_keydown'))
+                    self.assertGreaterEqual(backend.stops, 1)
+                    gate.event(0x28, False)
+
+                    _deliver_until_spoken('Blaha Enterprise')
+                    napier_count = sum(1 for text, _ in backend.spoken if 'Napier Hub' in text)
+                    blaha_count = sum(1 for text, _ in backend.spoken if 'Blaha Enterprise' in text)
+                    self.assertEqual(napier_count, 1, f'Expected Napier Hub once, got {backend.spoken}')
+                    self.assertEqual(blaha_count, 1, f'Expected Blaha Enterprise once, got {backend.spoken}')
+                finally:
+                    stop.set()
+                    svc.stop(1.0)
+                    self.assertTrue(prov.stop().complete)
 
     def test_pre_refresh_skips_main_menu_and_external_panel_and_throttles_slow_failure(self) -> None:
         mm_focus = UIFocusSnapshot(
