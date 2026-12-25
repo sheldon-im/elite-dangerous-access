@@ -70,18 +70,23 @@ _ALWAYS_WIDE_ITEMS = ('basicmissilerack', 'drunkmissilerack', 'advancedtorppylon
 
 @dataclass(frozen=True)
 class BeaconModeDecision:
-    """Result of the deterministic Navigation-vs-Combat arbiter."""
+    """Result of the deterministic 3-tier Combat > Mining > Navigation arbiter."""
 
-    mode: str  # 'navigation' | 'combat_pursuit' | 'combat_crosshair'
+    mode: str  # 'navigation' | 'mining_sonar' | 'combat_pursuit' | 'combat_crosshair'
     reason: str
     allow_compass_align: bool
     allow_crosshair: bool
     allow_hostile_soundscape: bool
     suppress_nav_whispers: bool
+    allow_mining_sonar: bool = False
 
     @property
     def is_combat(self) -> bool:
         return self.mode in ('combat_pursuit', 'combat_crosshair')
+
+    @property
+    def is_mining(self) -> bool:
+        return self.mode == 'mining_sonar'
 
 
 @dataclass(frozen=True)
@@ -437,6 +442,7 @@ def evaluate_beacon_mode(
     docked: bool = False,
     landed: bool = False,
     interdicted: bool = False,
+    docking_computer: bool = False,
     cargo_scoop: bool = False,
     hardpoints: bool = False,
     hud_analysis_mode: bool = False,
@@ -449,9 +455,11 @@ def evaluate_beacon_mode(
     radar_has_armed: bool = False,
     radar_target_is_ship: bool = False,
     in_range: bool = False,
+    mining_sonar_enabled: bool = False,
+    in_planetary_ring: bool = False,
 ) -> BeaconModeDecision:
-    """Deterministic Navigation-vs-Combat arbiter enforcing strict safety invariants."""
-    # --- Hard Navigation Locks (NEVER enter combat mode) ---
+    """Deterministic 3-tier Combat > Mining > Navigation arbiter with hard safety locks."""
+    # --- Hard Navigation / Non-Hazard Locks (NEVER enter combat or mining sonar) ---
     if supercruise or fsd_jump or glide_mode or docked or landed:
         return BeaconModeDecision(
             mode='navigation',
@@ -460,6 +468,7 @@ def evaluate_beacon_mode(
             allow_crosshair=False,
             allow_hostile_soundscape=False,
             suppress_nav_whispers=False,
+            allow_mining_sonar=False,
         )
 
     if interdicted:
@@ -470,9 +479,26 @@ def evaluate_beacon_mode(
             allow_crosshair=False,
             allow_hostile_soundscape=False,
             suppress_nav_whispers=False,
+            allow_mining_sonar=False,
         )
 
-    if cargo_scoop and (compass_source == 'cargo_scoop' or not radar_target_is_ship):
+    if docking_computer:
+        return BeaconModeDecision(
+            mode='navigation',
+            reason='auto_docking_lock',
+            allow_compass_align=False,
+            allow_crosshair=False,
+            allow_hostile_soundscape=False,
+            suppress_nav_whispers=False,
+            allow_mining_sonar=False,
+        )
+
+    mining_eligible = bool(mining_sonar_enabled and in_planetary_ring)
+
+    # Manual canister scooping always stays in navigation; during laser mining, an open
+    # cargo scoop for collector limpets (without a canister scoop compass) does NOT block
+    # mining sonar or combat preemption.
+    if cargo_scoop and (compass_source == 'cargo_scoop' or (not radar_target_is_ship and not mining_eligible)):
         return BeaconModeDecision(
             mode='navigation',
             reason='cargo_scoop_lock',
@@ -480,12 +506,16 @@ def evaluate_beacon_mode(
             allow_crosshair=False,
             allow_hostile_soundscape=bool(radar_has_hostile),
             suppress_nav_whispers=False,
+            allow_mining_sonar=False,
         )
 
     # Deliberate non-ship navigation destination (station/system/planet/retreat High-Wake)
-    # with hardpoints stowed ALWAYS stays in navigation, even with nearby radar ships.
+    # with hardpoints stowed stays in navigation unless peaceful mining sonar is active
+    # inside a planetary ring (deliberate stowed-hardpoint High-Wake retreat under threat
+    # always keeps navigation alignment active without forcing the pilot to toggle Alt+N).
     if (
-        not hardpoints
+        (not mining_eligible or radar_has_hostile or in_danger)
+        and not hardpoints
         and compass_active
         and compass_source in ('compass', 'location_pointer')
         and not radar_target_is_ship
@@ -497,11 +527,29 @@ def evaluate_beacon_mode(
             allow_crosshair=False,
             allow_hostile_soundscape=bool(radar_has_hostile),
             suppress_nav_whispers=False,
+            allow_mining_sonar=False,
         )
 
-    # Analysis mode scanning (cargo/wake/data-link/mining) without active combat engagement.
+    # --- Tier 1: Combat (ALWAYS preempts Mining and Navigation) ---
     ship_locked = (compass_source == 'radar_target') or radar_target_is_ship
-    if hud_analysis_mode and not target_is_hostile and not in_danger and not (hardpoints and ship_locked and radar_has_hostile):
+    analysis_noncombat = (
+        hud_analysis_mode
+        and not target_is_hostile
+        and not in_danger
+        and not (hardpoints and ship_locked and radar_has_hostile)
+        and not (mining_eligible and radar_has_hostile)
+    )
+    if analysis_noncombat:
+        if mining_eligible:
+            return BeaconModeDecision(
+                mode='mining_sonar',
+                reason='mining_sonar_active',
+                allow_compass_align=False,
+                allow_crosshair=False,
+                allow_hostile_soundscape=bool(radar_has_hostile),
+                suppress_nav_whispers=True,
+                allow_mining_sonar=True,
+            )
         return BeaconModeDecision(
             mode='navigation',
             reason='analysis_mode_noncombat_lock',
@@ -509,20 +557,28 @@ def evaluate_beacon_mode(
             allow_crosshair=False,
             allow_hostile_soundscape=bool(radar_has_hostile),
             suppress_nav_whispers=False,
+            allow_mining_sonar=False,
         )
 
-    # --- Hard Combat Locks (NEVER drop to navigation mid-fight) ---
-    # Deliberate High-Wake retreat is already isolated above by stowed_nav_destination_lock
-    # (which requires not hardpoints). While hardpoints remain deployed with hostiles on radar,
-    # stay in combat_pursuit (allow_compass_align=False) even if a background nav compass is active.
     combat_engaged = (
         (ship_locked and (hardpoints or target_is_hostile or in_danger))
         or (compass_source == 'radar_contact' and (radar_has_hostile or (hardpoints and radar_has_armed)))
         or (hardpoints and radar_has_hostile)
         or (not compass_active and radar_has_hostile and in_danger)
+        or (mining_eligible and radar_has_hostile)
     )
 
     if not combat_engaged:
+        if mining_eligible:
+            return BeaconModeDecision(
+                mode='mining_sonar',
+                reason='mining_sonar_active',
+                allow_compass_align=False,
+                allow_crosshair=False,
+                allow_hostile_soundscape=bool(radar_has_hostile),
+                suppress_nav_whispers=True,
+                allow_mining_sonar=True,
+            )
         return BeaconModeDecision(
             mode='navigation',
             reason='no_active_combat_engagement',
@@ -530,6 +586,7 @@ def evaluate_beacon_mode(
             allow_crosshair=False,
             allow_hostile_soundscape=bool(radar_has_hostile),
             suppress_nav_whispers=False,
+            allow_mining_sonar=False,
         )
 
     # 5 strict gates required before emitting the 1 kHz auditory crosshair:
@@ -651,4 +708,6 @@ def format_beacon_mode_label(mode: str) -> str:
         return pick('전투 조준 모드', 'Combat crosshair mode')
     if mode == 'combat_pursuit':
         return pick('전투 추격 모드', 'Combat pursuit mode')
+    if mode == 'mining_sonar':
+        return pick('채굴 소행성 소나 모드', 'Mining asteroid sonar mode')
     return pick('항법 나침반 모드', 'Navigation compass mode')
