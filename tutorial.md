@@ -64,7 +64,7 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
 ### `/` Ship Dashboard (Quick Browsing + 23 Ship Controls)
 - Press `/` (or Numpad `/`) to open the dashboard; press `Escape` or `/` to close.
 - Use Left/Right arrows for categories, Up/Down arrows for items, and `Enter`/`Space` to hear details or trigger a ship control (landing gear, cargo scoop, hardpoints, FSD, power pips, lights, panel shortcuts, and more).
-- Single-letter quick-read keys inside the dashboard: `F` Fuel, `S` Shields, `H` Hull & Heat, `P` Power Pips, `G` Ship Systems, `T` Target, `N` Navigation & FSD, `L` Location & Docking, `C` Cargo, `M` Missions, `W` Warnings, `R` Recent Comms, `A` Coordinates, `I` or `K` Help.
+- Single-letter quick-read keys inside the dashboard: `F` Fuel, `S` Shields, `H` Hull & Heat, `P` Power Pips, `G` Ship Systems, `T` Target, `N` Navigation & FSD, `L` Location & Docking, `C` Cargo, `M` Missions, `W` Warnings, `R` Recent Comms, `A` Coordinates, `U` Universe & Mining, `I` or `K` Help.
 
 ### One-Stroke Flight Hotkeys (`Left Alt` + Letter — Outside Dashboard)
 Always use **Left Alt** so Right Alt (language/IME key) is never affected:
@@ -85,6 +85,7 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 14. `Left Alt + B`: Nearby stars/bodies and 3D radar contacts summary (hostiles, armed ships, locked target, nearest contact).
 15. `Left Alt + F`: Nearest star neutral 3D bearing (matching `Left Alt + G` degrees) with hazard-zone status, heat, fuel, scoopable star class, and active scoop rate.
 16. `Left Alt + E`: Hostile ship count and nearest hostile neutral 3D bearing, distance (`m`/`km` in normal space), closing/opening cue, and lock status (or armed ships separately when no hostiles are present).
+17. `Left Alt + U`: Surrounding universe and mining briefing (current system, space zone, celestial bodies, planetary rings/belts, stations, signals, active ring asteroids, refinery, and limpets).
 
 ### Reading the Details Pop-Up Line by Line
 Opening an entry in the Navigation list reads its facts and description in full. To hear them again one at a time:
