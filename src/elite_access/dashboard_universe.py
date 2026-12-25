@@ -195,6 +195,9 @@ def _build_refinery_item(item_cls, data_flow_snap: Any) -> Any:
     for u in refinery.unallocated:
         nm = humanize_resource_name(u.name) or pick('미할당 광물', 'Unallocated ore')
         detail_parts.append(t('미할당 {n} {p}%', 'Unallocated {n} {p}%', n=nm, p=u.fill_pct))
+    for h in refinery.hopper:
+        nm = humanize_resource_name(h.name) or pick('호퍼 광물', 'Hopper ore')
+        detail_parts.append(t('호퍼 {n} {p}%', 'Hopper {n} {p}%', n=nm, p=h.fill_pct))
     if not detail_parts:
         detail_parts.append(pick('모든 정제 칸 비어 있음', 'All refinery bins empty'))
     return item_cls('um.refinery', pick('정제기', 'Refinery'), ', '.join(bits), detail_text=', '.join(detail_parts))
@@ -243,7 +246,9 @@ def _build_ignore_list_item(item_cls, data_flow_snap: Any) -> Any:
     raw_names = getattr(ign, 'ignored_resources', ()) or ()
     if not raw_names:
         return item_cls('um.ignore_list', pick('광물 무시 목록', 'Ignored resources'), pick('비어 있음', 'Empty'))
-    pretty = [humanize_resource_name(n) for n in raw_names]
+    pretty = [p for n in raw_names if (p := humanize_resource_name(n))]
+    if not pretty:
+        return item_cls('um.ignore_list', pick('광물 무시 목록', 'Ignored resources'), pick('확인 불가', 'Unavailable'))
     val = t(
         '{n}개: {preview}',
         '{n_en}: {preview}',
