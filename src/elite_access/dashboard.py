@@ -14,6 +14,7 @@ from typing import Any, Mapping
 
 from .accessibility import AccessibilityEngine, FOCUS, GUI_FOCUS, INFO
 from .dashboard_help import dashboard_help_text
+from .dashboard_universe import build_universe_category_for_dashboard, format_universe_quick_read
 from .docking_reasons import docking_denied_reason
 from .i18n import format_credits, format_tons, is_korean, pick, plural_en, position_text, t
 from .protocol import SpeechMessage
@@ -257,6 +258,7 @@ QUICK_KEY_MAP = {
     'w': 'warnings',
     'r': 'comms',
     'a': 'position',
+    'u': 'universe',
     'i': 'help',
     'k': 'help',
 }
@@ -584,6 +586,7 @@ class ShipDashboard:
         ('navigation', '항법과 경로', 'Navigation and Route'),
         ('target', '표적과 위험', 'Target and Warnings'),
         ('cargo_missions', '화물과 임무', 'Cargo and Missions'),
+        ('universe_mining', '우주와 채굴', 'Universe and Mining'),
     )
 
     @property
@@ -602,6 +605,8 @@ class ShipDashboard:
         orbital_snapshot_getter=None,
         ui_root_snapshot_getter=None,
         ship_state_snapshot_getter=None,
+        universe_snapshot_getter=None,
+        data_flow_snapshot_getter=None,
     ) -> None:
         self.engine = engine
         self._bindings = bindings
@@ -612,6 +617,8 @@ class ShipDashboard:
         self._orbital_snapshot_getter = orbital_snapshot_getter
         self._ui_root_snapshot_getter = ui_root_snapshot_getter
         self._ship_state_snapshot_getter = ship_state_snapshot_getter
+        self._universe_snapshot_getter = universe_snapshot_getter
+        self._data_flow_snapshot_getter = data_flow_snapshot_getter
         self._hud_snapshot = None
         self._open = False
         self._cat_index = 0
@@ -679,21 +686,26 @@ class ShipDashboard:
         except Exception:
             return ()
 
-    def _ui_root_snapshot(self):
-        if not callable(self._ui_root_snapshot_getter):
+    @staticmethod
+    def _call_snapshot_getter(getter):
+        if not callable(getter):
             return None
         try:
-            return self._ui_root_snapshot_getter()
+            return getter()
         except Exception:
             return None
 
+    def _ui_root_snapshot(self):
+        return self._call_snapshot_getter(self._ui_root_snapshot_getter)
+
     def _ship_state_snapshot(self):
-        if not callable(self._ship_state_snapshot_getter):
-            return None
-        try:
-            return self._ship_state_snapshot_getter()
-        except Exception:
-            return None
+        return self._call_snapshot_getter(self._ship_state_snapshot_getter)
+
+    def _universe_snapshot(self):
+        return self._call_snapshot_getter(self._universe_snapshot_getter)
+
+    def _data_flow_snapshot(self):
+        return self._call_snapshot_getter(self._data_flow_snapshot_getter)
 
     @property
     def is_open(self) -> bool:
@@ -1228,21 +1240,17 @@ class ShipDashboard:
                 DashboardItem('nav.docking', pick('도킹 절차', 'Docking'), dock_text),
                 DashboardItem('nav.position', pick('행성 좌표', 'Planetary coordinates'), pos_text),
             ]
-            if callable(self._orbital_snapshot_getter):
-                try:
-                    orb = self._orbital_snapshot_getter()
-                except Exception:
-                    orb = None
-                if orb is not None and getattr(orb, 'active', False):
-                    from native.scaleform.hud.orbital import format_orbital_hud
-                    body_e = by_id.get('location.body')
-                    body_nm = body_e.value if (body_e and body_e.status in {'current', 'last_known'} and isinstance(body_e.value, str)) else None
-                    ml_e = by_id.get('flight.mass_locked')
-                    ml_v = (ml_e.value is True) if (ml_e and ml_e.status in {'current', 'last_known'}) else None
-                    gl_e = by_id.get('flight.glide_mode')
-                    gl_v = bool(gl_e and gl_e.status in {'current', 'last_known'} and gl_e.value is True)
-                    orb_text = format_orbital_hud(orb, body_name=body_nm, mass_locked=ml_v, glide_mode=gl_v)
-                    nav_items.append(DashboardItem('nav.orbital', pick('행성 자세', 'Planetary attitude'), orb_text))
+            orb = self._call_snapshot_getter(self._orbital_snapshot_getter)
+            if orb is not None and getattr(orb, 'active', False):
+                from native.scaleform.hud.orbital import format_orbital_hud
+                body_e = by_id.get('location.body')
+                body_nm = body_e.value if (body_e and body_e.status in {'current', 'last_known'} and isinstance(body_e.value, str)) else None
+                ml_e = by_id.get('flight.mass_locked')
+                ml_v = (ml_e.value is True) if (ml_e and ml_e.status in {'current', 'last_known'}) else None
+                gl_e = by_id.get('flight.glide_mode')
+                gl_v = bool(gl_e and gl_e.status in {'current', 'last_known'} and gl_e.value is True)
+                orb_text = format_orbital_hud(orb, body_name=body_nm, mass_locked=ml_v, glide_mode=gl_v)
+                nav_items.append(DashboardItem('nav.orbital', pick('행성 자세', 'Planetary attitude'), orb_text))
             return nav_items
         if cat_id == 'target':
             warnings = [e.label for k, e in by_id.items() if k.startswith('warning.')
@@ -1436,7 +1444,13 @@ class ShipDashboard:
                 DashboardItem('cm.cargo', pick('화물', 'Cargo'), cargo_text, detail_text=cargo_detail),
                 DashboardItem('cm.missions', pick('임무', 'Missions'), m_text, detail_text=m_detail),
             ]
+        if cat_id == 'universe_mining':
+            return build_universe_category_for_dashboard(self, DashboardItem, by_id)
         return []
+
+    @property
+    def current_category_id(self) -> str:
+        return self._CATEGORY_SPECS[self._cat_index][0]
 
     def _current_category(self) -> tuple[str, str]:
         cat_id, ko, en = self._CATEGORY_SPECS[self._cat_index]
@@ -1593,4 +1607,6 @@ class ShipDashboard:
             return t('최근 통신: {val}', 'Recent comms: {val}', val=self._build_category_items('target', by_id=by_id)[3].value_text)
         if topic == 'position':
             return t('좌표: {val}', 'Coordinates: {val}', val=self._build_category_items('navigation', by_id=by_id)[5].value_text)
+        if topic == 'universe':
+            return format_universe_quick_read(self, by_id)
         return pick('확인할 수 없는 바로 읽기 항목입니다.', 'Unknown quick-read topic.')

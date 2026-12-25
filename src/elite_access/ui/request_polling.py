@@ -6,6 +6,7 @@ import time
 
 from native.data_flow import is_native_data_flow_build_supported
 from native.ship_state.constants import KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD
+from native.universe import KNOWN_UNIVERSE_RECIPES_BY_BUILD
 
 _WIN_PATH_RE = re.compile(
     r"""(?:"[A-Za-z]:[\\/][^"\r\n]*"|'[A-Za-z]:[\\/][^'\r\n]*'|[A-Za-z]:[\\/][^'",;)}\]:\r\n]+)"""
@@ -171,6 +172,201 @@ class RequestPollingMixin:
                     pass
                 finally:
                     loop_state.last_data_flow_poll = time.monotonic()
+        uni_build_ok = isinstance(ctx_build, str) and ctx_build in KNOWN_UNIVERSE_RECIPES_BY_BUILD
+        if uni_build_ok and not input_busy and hasattr(self, '_last_universe_snapshot'):
+            uni_fn = getattr(reader, 'read_universe_snapshot', None)
+            if callable(uni_fn):
+                with self._lock:
+                    cur_ship = self._last_ship_state_snapshot
+                    cur_col = self._last_collision_snapshot
+                    cur_col_ns = self._last_collision_ns
+                    cur_st = self._last_native_status
+                    cur_uni = self._last_universe_snapshot
+                st_flags = getattr(cur_st, 'flags', 0) if cur_st is not None else 0
+                in_ship_now = bool(st_flags & (1 << 24))
+                in_hyperspace = bool(st_flags & (1 << 30))
+                in_supercruise = bool(st_flags & (1 << 4))
+                docked_or_landed = bool(st_flags & ((1 << 0) | (1 << 1)))
+                in_normal_space = in_ship_now and not in_supercruise and not docked_or_landed and not in_hyperspace
+                in_ring_prev = bool(
+                    cur_uni is not None
+                    and getattr(getattr(cur_uni, 'local', None), 'in_planetary_ring', False)
+                )
+                if not fg_ns:
+                    uni_interval = 5.0
+                elif in_normal_space and in_ring_prev:
+                    uni_interval = 0.60
+                elif in_normal_space:
+                    uni_interval = 2.0
+                else:
+                    uni_interval = 3.0
+                last_uni_poll = float(getattr(loop_state, 'last_universe_poll', 0.0))
+                if in_ship_now and not in_hyperspace and (now_ns_poll - last_uni_poll) >= uni_interval:
+                    try:
+                        now_col_ns = time.monotonic_ns()
+                        col_stale = (
+                            cur_col is None
+                            or cur_col_ns is None
+                            or (now_col_ns - cur_col_ns) > 1_000_000_000
+                        )
+                        if in_normal_space and col_stale:
+                            col_fn = getattr(reader, 'read_collision_spatial', None)
+                            if callable(col_fn):
+                                try:
+                                    col_res = col_fn(self._context)
+                                    if col_res is not None:
+                                        cur_col, cur_col_ns = col_res
+                                        with self._lock:
+                                            self._last_collision_snapshot = cur_col
+                                            self._last_collision_ns = cur_col_ns
+                                            self._collision_read_seq += 1
+                                except Exception:
+                                    pass
+                        if (
+                            cur_col is not None
+                            and cur_col_ns is not None
+                            and (now_col_ns - cur_col_ns) > 5_000_000_000
+                        ):
+                            cur_col = None
+                        try:
+                            uni_res = uni_fn(
+                                self._context,
+                                ship_snapshot=cur_ship,
+                                collision_snapshot=cur_col,
+                                status_snapshot=cur_st,
+                                include_macro=True,
+                                include_local=(in_normal_space or in_ring_prev),
+                                force_macro=(cur_uni is None),
+                                macro_interval_s=3.0,
+                            )
+                        except TypeError:
+                            uni_res = uni_fn(
+                                self._context,
+                                ship_snapshot=cur_ship,
+                                status_snapshot=cur_st,
+                                include_macro=True,
+                                include_local=(in_normal_space or in_ring_prev),
+                                force_macro=(cur_uni is None),
+                                macro_interval_s=3.0,
+                            )
+                        if uni_res is not None:
+                            u_snap, u_events, u_ns = uni_res
+                            with self._lock:
+                                if u_snap is not None:
+                                    self._last_universe_snapshot = u_snap
+                                    self._last_universe_ns = u_ns
+                                    self._universe_read_seq += 1
+                                if u_events:
+                                    self._universe_events.extend(u_events)
+                    except Exception:
+                        pass
+                    finally:
+                        if hasattr(loop_state, 'last_universe_poll'):
+                            loop_state.last_universe_poll = time.monotonic()
+        uni_req_ev = getattr(self, '_universe_req_event', None)
+        if uni_req_ev is not None and uni_req_ev.is_set():
+            uni_req_ev.clear()
+            with self._lock:
+                req_force = bool(self._universe_req_force_macro)
+                self._universe_req_force_macro = False
+                cur_ship = self._last_ship_state_snapshot
+                cur_col = self._last_collision_snapshot
+                cur_col_ns = self._last_collision_ns
+                cur_st = self._last_native_status
+            uni_fn = getattr(reader, 'read_universe_snapshot', None)
+            if uni_build_ok and callable(uni_fn):
+                try:
+                    if cur_ship is None:
+                        ship_fn = getattr(reader, 'read_ship_state_snapshot', None)
+                        if callable(ship_fn):
+                            try:
+                                ss_res = ship_fn(
+                                    self._context,
+                                    include_status=(cur_st is None),
+                                    include_collision=False,
+                                    include_docking=False,
+                                    include_radar=False,
+                                    include_telemetry=True,
+                                    include_components=False,
+                                )
+                                if ss_res is not None:
+                                    ss_snap, ss_ns = ss_res
+                                    with self._lock:
+                                        self._last_ship_state_snapshot = ss_snap
+                                        self._last_ship_state_ns = ss_ns
+                                        self._ship_state_read_seq += 1
+                                        if getattr(ss_snap, 'status', None) is not None and cur_st is None:
+                                            cur_st = ss_snap.status
+                                            self._last_native_status = cur_st
+                                            self._last_native_status_ns = ss_ns
+                                            self._native_status_read_seq += 1
+                                    cur_ship = ss_snap
+                            except Exception:
+                                pass
+                    st_flags_req = getattr(cur_st, 'flags', 0) if cur_st is not None else 0
+                    in_norm_req = bool(
+                        (st_flags_req & (1 << 24))
+                        and not (st_flags_req & ((1 << 0) | (1 << 1) | (1 << 4) | (1 << 30)))
+                    )
+                    now_col_req_ns = time.monotonic_ns()
+                    col_stale_req = (
+                        cur_col is None
+                        or cur_col_ns is None
+                        or (now_col_req_ns - cur_col_ns) > 1_000_000_000
+                    )
+                    if in_norm_req and col_stale_req:
+                        col_fn = getattr(reader, 'read_collision_spatial', None)
+                        if callable(col_fn):
+                            try:
+                                col_res = col_fn(self._context)
+                                if col_res is not None:
+                                    cur_col, cur_col_ns = col_res
+                                    with self._lock:
+                                        self._last_collision_snapshot = cur_col
+                                        self._last_collision_ns = cur_col_ns
+                                        self._collision_read_seq += 1
+                            except Exception:
+                                pass
+                    if (
+                        cur_col is not None
+                        and cur_col_ns is not None
+                        and (now_col_req_ns - cur_col_ns) > 5_000_000_000
+                    ):
+                        cur_col = None
+                    try:
+                        uni_res = uni_fn(
+                            self._context,
+                            ship_snapshot=cur_ship,
+                            collision_snapshot=cur_col,
+                            status_snapshot=cur_st,
+                            include_macro=True,
+                            include_local=True,
+                            force_macro=req_force,
+                            macro_interval_s=0.0 if req_force else 2.5,
+                        )
+                    except TypeError:
+                        uni_res = uni_fn(
+                            self._context,
+                            ship_snapshot=cur_ship,
+                            status_snapshot=cur_st,
+                            include_macro=True,
+                            include_local=True,
+                            force_macro=req_force,
+                            macro_interval_s=0.0 if req_force else 2.5,
+                        )
+                    if uni_res is not None:
+                        u_snap, u_events, u_ns = uni_res
+                        with self._lock:
+                            if u_snap is not None:
+                                self._last_universe_snapshot = u_snap
+                                self._last_universe_ns = u_ns
+                                self._universe_read_seq += 1
+                            if u_events:
+                                self._universe_events.extend(u_events)
+                except Exception:
+                    pass
+            self._universe_done_event.set()
+            return True
         if self._ship_state_req_event.is_set():
             self._ship_state_req_event.clear()
             ship_fn = getattr(reader, 'read_ship_state_snapshot', None)

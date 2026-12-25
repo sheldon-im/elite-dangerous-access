@@ -35,6 +35,7 @@ class _PollLoopState:
         'last_ship_state_poll',
         'last_data_flow_poll',
         'last_galmap_monitor_poll',
+        'last_universe_poll',
     )
 
     def __init__(self) -> None:
@@ -52,6 +53,7 @@ class _PollLoopState:
         self.last_ship_state_poll = 0.0
         self.last_data_flow_poll = 0.0
         self.last_galmap_monitor_poll = 0.0
+        self.last_universe_poll = 0.0
 
 
 class PollingMixin:

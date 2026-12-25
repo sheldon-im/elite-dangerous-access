@@ -16,6 +16,24 @@ from ..review_cursor import (
     build_default_review_router, dispatch_review_hotkey,
 )
 from ..ui import UIProvider
+from ..universe_briefing import dispatch_universe_status_hotkey
+
+
+_SIMPLE_TOPIC_HANDLERS: dict[str, str] = {
+    'compass_beacon': '_handle_compass_beacon_toggle',
+    'compass_angle': '_handle_compass_angle_hotkey',
+    'route_status': '_handle_route_status_hotkey',
+    'ship_messages': '_handle_ship_messages_hotkey',
+    'objectives': '_handle_objectives_hotkey',
+    'planetary_status': '_handle_planetary_status_hotkey',
+    'attitude_beacon': '_handle_attitude_beacon_toggle',
+    'docking_status': '_handle_docking_status_hotkey',
+    'combat_status': '_handle_combat_status_hotkey',
+    'radar_status': '_handle_radar_status_hotkey',
+    'star_status': '_handle_star_status_hotkey',
+    'hostile_status': '_handle_hostile_status_hotkey',
+    'universe_status': '_handle_universe_status_hotkey',
+}
 
 
 class HotkeysMixin:
@@ -703,6 +721,9 @@ class HotkeysMixin:
             router.reset()
         apply_review_axes_to_gate(self.dashboard_gate, ReviewAxes())
 
+    def _handle_universe_status_hotkey(self):
+        dispatch_universe_status_hotkey(self, UIProvider)
+
     def _handle_hud_hotkey(self, topic: str):
         if self._hotkey_out_of_game_blocked():
             return
@@ -714,41 +735,9 @@ class HotkeysMixin:
             gal_hk = getattr(self, '_handle_galaxy_map_hotkey', None)
             if callable(gal_hk): gal_hk(topic)
             return
-        if topic == 'compass_beacon':
-            self._handle_compass_beacon_toggle()
-            return
-        if topic == 'compass_angle':
-            self._handle_compass_angle_hotkey()
-            return
-        if topic == 'route_status':
-            self._handle_route_status_hotkey()
-            return
-        if topic == 'ship_messages':
-            self._handle_ship_messages_hotkey()
-            return
-        if topic == 'objectives':
-            self._handle_objectives_hotkey()
-            return
-        if topic == 'planetary_status':
-            self._handle_planetary_status_hotkey()
-            return
-        if topic == 'attitude_beacon':
-            self._handle_attitude_beacon_toggle()
-            return
-        if topic == 'docking_status':
-            self._handle_docking_status_hotkey()
-            return
-        if topic == 'combat_status':
-            self._handle_combat_status_hotkey()
-            return
-        if topic == 'radar_status':
-            self._handle_radar_status_hotkey()
-            return
-        if topic == 'star_status':
-            self._handle_star_status_hotkey()
-            return
-        if topic == 'hostile_status':
-            self._handle_hostile_status_hotkey()
+        handler_name = _SIMPLE_TOPIC_HANDLERS.get(topic)
+        if handler_name is not None:
+            getattr(self, handler_name)()
             return
         from native.scaleform.hud.telemetry_format import format_hud_telemetry
 

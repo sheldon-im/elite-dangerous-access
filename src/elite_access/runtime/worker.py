@@ -288,6 +288,7 @@ class ProductWorker(
         self._last_status_poll = 0.0
         self._last_native_status_seq = 0
         self._ship_state_req_fail_until = 0.0
+        self._universe_req_fail_until = 0.0
         self._last_companion_poll = 0.0
         self._last_publish_mono = 0.0
         self._last_publish_material = None

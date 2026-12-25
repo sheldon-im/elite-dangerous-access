@@ -332,6 +332,7 @@ class SessionBootstrapMixin:
         self._last_status_poll = 0.0
         self._last_native_status_seq = 0
         self._ship_state_req_fail_until = 0.0
+        self._universe_req_fail_until = 0.0
         self._last_companion_poll = 0.0
         self._last_dashboard_sync_key = None
         self._last_dashboard_gate_cfg = None
@@ -435,7 +436,9 @@ class SessionBootstrapMixin:
             ship_messages_getter=self.ship_computer_monitor.recent_messages,
             orbital_snapshot_getter=self._latest_orbital_snapshot,
             ui_root_snapshot_getter=self._latest_ui_root_snapshot,
-            ship_state_snapshot_getter=self._latest_ship_state_snapshot,
+            ship_state_snapshot_getter=getattr(self, '_latest_ship_state_snapshot', None),
+            universe_snapshot_getter=getattr(self, '_latest_universe_snapshot', None),
+            data_flow_snapshot_getter=getattr(self, '_latest_data_flow_snapshot', None),
         )
         self.cleanup_proof = ProviderStopProof(detail='provider_start_pending')
         toggle_vk, require_alt = self._resolve_toggle_binding('ship')

@@ -746,6 +746,16 @@ class RadarCompassMixin:
             return self.provider.query_data_flow(domain, max_age_s=15.0)
         return None
 
+    def _latest_universe_snapshot(self):
+        if isinstance(self.provider, UIProvider):
+            return self.provider.latest_universe_snapshot(max_age_s=15.0)
+        return None
+
+    def query_universe(self, domain: str):
+        if isinstance(self.provider, UIProvider):
+            return self.provider.query_universe(domain, max_age_s=15.0)
+        return None
+
     def _recent_destination_name(self) -> str | None:
         destination, known = current_destination(self)
         if destination is not None or known:
