@@ -363,6 +363,9 @@ void compareRegions(const std::vector<Region>& before, const std::vector<Region>
             firstChange.first == before.end() ? nullptr : &*firstChange.first,
             firstChange.second == after.end() ? nullptr : &*firstChange.second);
 }
+// Searches skip guard pages and memory shared with the graphics card. Reading the latter is about 60 times
+// slower than normal memory, and game objects do not live there.
+constexpr DWORD kSearchAvoids = PAGE_GUARD | PAGE_NOCACHE | PAGE_WRITECOMBINE;
 SIZE_T queryMemory(HANDLE process, uint64_t cursor, MEMORY_BASIC_INFORMATION& info) {
     Measure measured(metrics.query);
     return VirtualQueryEx(process, reinterpret_cast<void*>(cursor), &info, sizeof(info));
@@ -866,6 +869,12 @@ int fixture() {
     const uint64_t fixtureOwner = reinterpret_cast<uint64_t>(allocation);
     memcpy(static_cast<char*>(allocation) + 64, &fixtureOwner, sizeof(fixtureOwner));
     const uint64_t table = reinterpret_cast<uint64_t>(fixtureVtable);
+    // Searches must not read these, so an object planted here must never turn up.
+    for (const DWORD kind : {PAGE_WRITECOMBINE, PAGE_NOCACHE}) {
+        auto graphics = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE | kind);
+        require(graphics != nullptr, "fixture_alloc_failed");
+        memcpy(graphics, &table, sizeof(table));
+    }
     DWORD fixtureVtableProtection = 0;
     bool fixtureVtableProtectionChanged = false;
     memcpy(static_cast<char*>(allocation) + 256, &table, sizeof(table));
@@ -1151,7 +1160,7 @@ void scanCandidates(HANDLE process, const Options& o, uint64_t base, uint64_t im
         const uint64_t regionEnd = std::min(end, regionBase + info.RegionSize);
         const DWORD protection = info.Protect & 0xff;
         const bool readable = protection == PAGE_READONLY || protection == PAGE_READWRITE || protection == PAGE_WRITECOPY || protection == PAGE_EXECUTE_READ || protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
-        if (info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || !readable || (info.Protect & PAGE_GUARD)) { ++skipped; cursor = regionEnd; continue; }
+        if (info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || !readable || (info.Protect & kSearchAvoids)) { ++skipped; cursor = regionEnd; continue; }
         const Region scanMapping{regionBase, reinterpret_cast<uint64_t>(info.AllocationBase), info.RegionSize, info.Protect, info.Type};
         cursor = (cursor + 7) & ~7ULL;
         while (cursor + 8 <= regionEnd && !limit()) {
@@ -1433,12 +1442,13 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                     }
                     const uint64_t regionEnd = std::min(end, regionBase + info.RegionSize);
                     const DWORD protect = info.Protect & 0xff;
-                    if (info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || protect != PAGE_READWRITE || (info.Protect & PAGE_GUARD)) {
+                    if (info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || protect != PAGE_READWRITE || (info.Protect & kSearchAvoids)) {
                         cursor = regionEnd;
                         continue;
                     }
                     uint64_t pos = (cursor + 7ULL) & ~7ULL;
                     size_t chunkCount = 0;
+                    bool regionChanged = false;
                     while (pos + 8 <= regionEnd) {
                         cursor = pos;
                         if (hits.size() >= maxHits) { hitLimit = true; break; }
@@ -1452,11 +1462,7 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                             Measure measured(metrics.rpm);
                             ok = ReadProcessMemory(process, reinterpret_cast<void*>(pos), chunk.data(), length, &actual);
                         }
-                        if (!ok || actual < 8) {
-                            alive();
-                            pos += length;
-                            continue;
-                        }
+                        if (!ok) alive();
                         metrics.bytesRead += actual;
                         const size_t usable = static_cast<size_t>(actual) & ~static_cast<size_t>(7);
                         scannedBytes += usable;
@@ -1483,10 +1489,16 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                             }
                         }
                         if (hitLimit) break;
+                        if (!ok) {
+                            // The game released or protected a page meanwhile. Step over that page and look at the map again.
+                            cursor = std::min(regionEnd, ((pos + usable) & ~4095ULL) + 4096);
+                            regionChanged = true;
+                            break;
+                        }
                         pos += length;
                     }
                     if (hitLimit || timeLimit) break;
-                    cursor = regionEnd;
+                    if (!regionChanged) cursor = regionEnd;
                 }
                 checkedIdentity();
                 const uint64_t elapsedMs = GetTickCount64() - began;
