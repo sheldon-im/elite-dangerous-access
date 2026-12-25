@@ -202,6 +202,49 @@ class GalaxyMapSnapshot:
 
 
 @dataclass(frozen=True)
+class RefineryBinView:
+    """One refinery bin, hopper, or unallocated slot entry from ``RefineryModule``."""
+
+    name: str = ''
+    fill_pct: int = 0
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.name and self.fill_pct <= 0
+
+
+@dataclass(frozen=True)
+class RefineryView:
+    """Live 1-hop ``RefineryModule`` state (bins, hopper, unallocated, jam status)."""
+
+    installed: bool = False
+    capacity: int = 0
+    bins: tuple[RefineryBinView, ...] = ()
+    hopper: tuple[RefineryBinView, ...] = ()
+    unallocated: tuple[RefineryBinView, ...] = ()
+
+    @property
+    def occupied_bins(self) -> int:
+        return sum(1 for b in self.bins if not b.is_empty)
+
+    @property
+    def empty_bins(self) -> int:
+        total = self.capacity if self.capacity > 0 else len(self.bins)
+        return max(0, total - self.occupied_bins)
+
+    @property
+    def is_jammed(self) -> bool:
+        return self.installed and bool(self.unallocated) and self.empty_bins == 0
+
+
+@dataclass(frozen=True)
+class ResourceIgnoreListView:
+    """Live 1-hop ``PlayerResourceIgnoreListComponent`` ignored commodity/mineral list."""
+
+    ignored_resources: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class DataFlowEvent:
     """Deterministic native state-delta event emitted by DataFlowHub without Journal files."""
 
@@ -227,6 +270,8 @@ class DataFlowSnapshot:
     inventory_modules: InventoryModulesView = InventoryModulesView()
     missions: MissionsView = MissionsView()
     comms: CommsNotificationsView = CommsNotificationsView()
+    refinery: RefineryView | None = None
+    ignore_list: ResourceIgnoreListView | None = None
 
     def query(self, domain: str) -> Any:
         """Query a single data domain view (or ``'all'`` for the full snapshot)."""
@@ -243,6 +288,9 @@ class DataFlowSnapshot:
             'modules': self.inventory_modules,
             'missions': self.missions,
             'comms': self.comms,
+            'refinery': self.refinery,
+            'ignore_list': self.ignore_list,
+            'mining': {'refinery': self.refinery, 'ignore_list': self.ignore_list},
         }
         return mapping.get(key)
 
