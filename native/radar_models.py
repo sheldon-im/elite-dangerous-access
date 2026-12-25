@@ -379,6 +379,7 @@ class RadarBridgeCache:
     gunsight_last_locked_handle: int = 0
     last_scan_mono: float = -1e9
     failing_since: float | None = None  # since when the known radar gives no reading
+    failed_at: float = -1e9  # and the last time it gave none
     search_from: int = 0  # where the next slice of the search begins; 0 means no search is under way
     scan_cooldown_s: float = 3.0
     invisible_rescan_cooldown_s: float | None = None

@@ -643,10 +643,12 @@ def _probe_radar_candidate(
 # of a second, and the pause lets them run before the next one.
 _SEARCH_SLICE_MS = 250
 _SEARCH_PAUSE_S = 0.1
+_SEARCH_PAUSE_HIDDEN_S = 0.5  # with a hidden radar in hand there is less hurry
 
 
 # Our own choice. A radar object that is still there but gives no reading for this long is given up.
 _GIVE_UP_RADAR_S = 3.0
+_SAME_FAILURE_S = 2.0  # failures further apart than this do not add up, as with a panel open in between
 
 
 def _radar_object_is_there(session, sys_addr: int, radar_vt: int) -> bool:
@@ -672,10 +674,14 @@ def _radar_object_is_there(session, sys_addr: int, radar_vt: int) -> bool:
     return True
 
 
-def _search_due(session, state: RadarBridgeCache, now: float, cooldown_s: float) -> bool:
+def _has_contents(snap: RadarSnapshot) -> bool:
+    return (snap.raw_blip_count + snap.raw_sphere_count + snap.raw_bracket_count) > 0
+
+
+def _search_due(session, state: RadarBridgeCache, now: float, cooldown_s: float, pause_s: float = _SEARCH_PAUSE_S) -> bool:
     """Whether to search now: soon after the last slice, or after the cooldown for a new search."""
     if state.search_from and getattr(session, 'supports_vtable_scan_resume', False) is True:
-        cooldown_s = _SEARCH_PAUSE_S
+        cooldown_s = pause_s
     return (now - state.last_scan_mono) >= cooldown_s
 
 
@@ -801,8 +807,9 @@ def read_radar_snapshot(
     if snap is None:
         if should_invalidate:
             # Often only a list inside the radar moved during the read. Finding the object again takes long.
-            if state.failing_since is None:
+            if state.failing_since is None or now - state.failed_at > _SAME_FAILURE_S:
                 state.failing_since = now
+            state.failed_at = now
             if now - state.failing_since >= _GIVE_UP_RADAR_S or not _radar_object_is_there(session, sys_addr, radar_vt):
                 state.invalidate()
         return None
@@ -813,21 +820,27 @@ def read_radar_snapshot(
         if rescan_cd is None:
             rescan_cd = state.scan_cooldown_s
         rescan_cd = max(0.0, float(rescan_cd))
-        if _search_due(session, state, now, rescan_cd):
+        if _search_due(session, state, now, rescan_cd, _SEARCH_PAUSE_HIDDEN_S):
             state.last_scan_mono = now
             try:
                 better_cand, better_snap = _scan_radar_candidates(
                     session,
                     radar_vt,
                     skip_addr=sys_addr,
-                    visible_only=True,
+                    visible_only=_has_contents(snap),
                     cache=state,
                     visible_offset=visible_offset,
                 )
             finally:
                 state.last_scan_mono = time.monotonic() if now_mono is None else now
+            if better_cand is not None and better_snap is not None and not better_snap.visible and _has_contents(better_snap):
+                # Both are hidden, and the one in hand is empty. The other is more likely the radar in use.
+                state.radar_sys_addr = better_cand
+                state.last_view_idx = state.last_pair_idx = state.last_rinst_addr = None
+                return better_snap
             if better_cand is not None and better_snap is not None and better_snap.visible:
                 state.radar_sys_addr = better_cand
                 return _maybe_enrich_with_sensors(session, better_snap, build_id=bid, cache=state)
         return snap
+    state.search_from = 0
     return _maybe_enrich_with_sensors(session, snap, build_id=bid, cache=state)

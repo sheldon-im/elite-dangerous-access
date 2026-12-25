@@ -81,15 +81,38 @@ class RadarSearchTests(unittest.TestCase):
         snap, count, now = _poll(session, cache)
         self.assertEqual((snap.visible, count), (False, 2))
         for _ in range(2):
-            now += 0.2
+            now += 0.6
             self.assertFalse(read_radar_snapshot(session, game=GAME, cache=cache, now_mono=now).visible)
         self.assertEqual(session.starts, [0, STEP, 2 * STEP, 3 * STEP])
         read_radar_snapshot(session, game=GAME, cache=cache, now_mono=now + 7.0)
         self.assertEqual(len(session.starts), 4)
         read_radar_snapshot(session, game=GAME, cache=cache, now_mono=now + 8.1)
         self.assertEqual(session.starts[4:], [0])
+        self.assertNotEqual(cache.search_from, 0)
         session.show(True)
         self.assertTrue(read_radar_snapshot(session, game=GAME, cache=cache, now_mono=now + 8.2).visible)
+        self.assertEqual(cache.search_from, 0)
+
+    def test_an_empty_hidden_radar_gives_way_to_one_with_contents(self):
+        session = _SlicedSession(radar_in_slice=5)
+        session.show(False)
+        empty = 0x300000
+        session.mem[empty] = bytes(0x100)  # no views at all
+        fields, slices = session.object_fields, session.scan_vtable_slice
+        session.object_fields = lambda addr, vt, wanted: (
+            {(o, n): bytes(n) for o, n in wanted} if addr == empty else fields(addr, vt, wanted))
+
+        def both(rva, *, start, max_hits, max_ms):
+            hits, following = slices(rva, start=start, max_hits=max_hits, max_ms=max_ms)
+            return ((empty,) if start == 0 else hits), following
+
+        session.scan_vtable_slice = both
+        cache = RadarBridgeCache(invisible_rescan_cooldown_s=8.0)
+        read_radar_snapshot(session, game=GAME, cache=cache, now_mono=10.0)
+        self.assertEqual(cache.radar_sys_addr, empty)
+        for n in range(1, 6):
+            read_radar_snapshot(session, game=GAME, cache=cache, now_mono=10.0 + 0.6 * n)
+        self.assertEqual(cache.radar_sys_addr, session.sys_addr)
 
     def test_failed_slice_and_restarted_game_begin_again(self):
         session, cache = _SlicedSession(radar_in_slice=None), RadarBridgeCache()
@@ -122,8 +145,11 @@ class RadarSearchTests(unittest.TestCase):
         session.read = session.read_batch = moved
         self.assertIsNone(read_radar_snapshot(session, game=GAME, cache=cache, now_mono=11.0))
         self.assertEqual(cache.radar_sys_addr, session.sys_addr)
+        # A second failure long after the first one does not add up to "no reading for 3 seconds".
+        self.assertIsNone(read_radar_snapshot(session, game=GAME, cache=cache, now_mono=600.0))
+        self.assertEqual(cache.radar_sys_addr, session.sys_addr)
         session.read = good_read
-        self.assertTrue(read_radar_snapshot(session, game=GAME, cache=cache, now_mono=11.2).visible)
+        self.assertTrue(read_radar_snapshot(session, game=GAME, cache=cache, now_mono=600.2).visible)
         self.assertIsNone(cache.failing_since)
         self.assertEqual(len(session.starts), 1)
 
@@ -132,7 +158,7 @@ class RadarSearchTests(unittest.TestCase):
             raise PacketAnchorChanged(1, 'object_vtable_mismatch')
 
         session.object_fields = replaced
-        self.assertIsNone(read_radar_snapshot(session, game=GAME, cache=cache, now_mono=11.4))
+        self.assertIsNone(read_radar_snapshot(session, game=GAME, cache=cache, now_mono=600.4))
         self.assertIsNone(cache.radar_sys_addr)
         session.object_fields = good_fields
 

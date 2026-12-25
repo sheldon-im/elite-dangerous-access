@@ -404,7 +404,7 @@ class BatchWatchSession(NativeReadSession):
                     raise ValueError('vtable_scan_hit_invalid')
                 hits.append(addr)
             following = 0 if start is None else number(p['next_address'])
-            if following and following <= start:
+            if following and following < start:  # the same place means a slice without time to read
                 raise ValueError('vtable_scan_next_address_invalid')
             return tuple(hits), following
         except Exception as error:

@@ -1428,6 +1428,7 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                 bool hitLimit = false;
                 bool timeLimit = false;
                 bool queryStopped = false;
+                bool onePage = false;  // after a failed read, look for the bad page one page at a time
                 size_t regionCount = 0;
                 while (cursor < end) {
                     if (hits.size() >= maxHits) { hitLimit = true; break; }
@@ -1454,7 +1455,8 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                         if (hits.size() >= maxHits) { hitLimit = true; break; }
                         if (GetTickCount64() - began >= maxMs) { timeLimit = true; break; }
                         if ((chunkCount++ & 31U) == 31U) alive();
-                        const size_t length = static_cast<size_t>(std::min<uint64_t>(regionEnd - pos, kChunkSize) & ~7ULL);
+                        const uint64_t most = onePage ? 4096 - (pos & 4095ULL) : kChunkSize;
+                        const size_t length = static_cast<size_t>(std::min<uint64_t>(regionEnd - pos, most) & ~7ULL);
                         if (length < 8) break;
                         SIZE_T actual = 0;
                         BOOL ok = FALSE;
@@ -1490,11 +1492,14 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                         }
                         if (hitLimit) break;
                         if (!ok) {
-                            // The game released or protected a page meanwhile. Step over that page and look at the map again.
-                            cursor = std::min(regionEnd, ((pos + usable) & ~4095ULL) + 4096);
+                            // The game released or protected a page meanwhile. Look at the map again, go on after what
+                            // was read, and step over a page only when it can't be read by itself.
+                            cursor = usable || !onePage ? pos + usable : pos + length;
+                            onePage = !usable && !onePage;
                             regionChanged = true;
                             break;
                         }
+                        onePage = false;
                         pos += length;
                     }
                     if (hitLimit || timeLimit) break;
