@@ -1201,7 +1201,7 @@ void scanCandidates(HANDLE process, const Options& o, uint64_t base, uint64_t im
     emit("native_scan_summary", "{\"pid\":" + std::to_string(o.pid) + ",\"build_id\":" + quote(o.sha) + ",\"stop_reason\":" + quote(stop) + ",\"next_address\":" + quote(hex(cursor)) + ",\"requested_end\":" + quote(hex(end)) + ",\"bytes_attempted\":" + std::to_string(attempted) + ",\"bytes_read\":" + std::to_string(readBytes) + ",\"snapshot_read_bytes\":" + std::to_string(static_cast<uint64_t>(hits) * o.scanSnapshot * 2) + ",\"queried_regions\":" + std::to_string(queried) + ",\"skipped_regions\":" + std::to_string(skipped) + ",\"read_errors\":" + std::to_string(errors) + ",\"hits\":" + std::to_string(hits) + ",\"elapsed_ms\":" + std::to_string(GetTickCount64() - began) + ",\"alignment\":8,\"memory_type\":\"MEM_PRIVATE\",\"search_complete\":" + (cursor >= end && errors == 0 ? "true" : "false") + ",\"runtime_semantics\":null}");
 }
 int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HANDLE_FILE_INFORMATION& identity, uint64_t base, uint64_t imageSize, const std::function<void()>& alive) {
-    emit("native_server_ready", "{\"protocol\":\"read address size ownerSlot expectedOwner span; read_batch addr:size:slot:owner:span ... (packet only); object address vtableRva offset:size [offset:size ...]; module rva size (packet only); module_batch rva:size ... (packet only); scan_vtable vtableRva [maxHits] [maxMs]; begin maxCommands maxElapsedMs; begin_fast maxCommands maxElapsedMs; end packetId; end_retry packetId; discard packetId; quit\",\"max_read_size\":65536,\"max_owner_span\":67108864,\"max_object_fields\":64,\"packet_protocol\":1,\"packet_fast_mode\":true,\"packet_end_retry\":true,\"packet_discard\":true,\"module_packet_reads\":true,\"read_batch_protocol\":1,\"max_batch_reads\":64,\"max_batch_bytes\":262144,\"max_packet_commands\":12000,\"max_packet_elapsed_ms\":300000,\"packet_requires_pipe\":true,\"identity_pinned\":true,\"vtable_scan_protocol\":1,\"runtime_semantics\":null}");
+    emit("native_server_ready", "{\"protocol\":\"read address size ownerSlot expectedOwner span; read_batch addr:size:slot:owner:span ... (packet only); object address vtableRva offset:size [offset:size ...]; module rva size (packet only); module_batch rva:size ... (packet only); scan_vtable vtableRva [maxHits] [maxMs] [startAddress]; begin maxCommands maxElapsedMs; begin_fast maxCommands maxElapsedMs; end packetId; end_retry packetId; discard packetId; quit\",\"max_read_size\":65536,\"max_owner_span\":67108864,\"max_object_fields\":64,\"packet_protocol\":1,\"packet_fast_mode\":true,\"packet_end_retry\":true,\"packet_discard\":true,\"module_packet_reads\":true,\"read_batch_protocol\":1,\"max_batch_reads\":64,\"max_batch_bytes\":262144,\"max_packet_commands\":12000,\"max_packet_elapsed_ms\":300000,\"packet_requires_pipe\":true,\"identity_pinned\":true,\"vtable_scan_protocol\":1,\"vtable_scan_resume\":true,\"runtime_semantics\":null}");
     uint64_t commandId = 0;
     PacketScope packet;
     ServerInput input;
@@ -1390,6 +1390,12 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                     maxMs = parseU64Ascii(msText);
                     if (!maxMs || maxMs > 15000) throw Error("scan_vtable_max_ms_invalid");
                 }
+                uint64_t startAddress = 0;
+                std::string_view startText;
+                if (nextAsciiToken(rest, startText)) {
+                    startAddress = parseU64Ascii(startText);
+                    if (startAddress & 7ULL) throw Error("scan_vtable_start_invalid");
+                }
                 if (nextAsciiToken(rest, extra)) throw Error("unexpected_server_argument");
                 if (vtableRva >= imageSize || imageSize - vtableRva < 8)
                     throw Error("scan_vtable_rva_outside_image");
@@ -1400,7 +1406,9 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                 GetSystemInfo(&system);
                 const uint64_t maxApp = reinterpret_cast<uint64_t>(system.lpMaximumApplicationAddress);
                 const uint64_t end = maxApp == std::numeric_limits<uint64_t>::max() ? maxApp : maxApp + 1;
-                uint64_t cursor = reinterpret_cast<uint64_t>(system.lpMinimumApplicationAddress);
+                // A caller that searches in slices passes the next_address of the slice before.
+                uint64_t cursor = std::max(startAddress, reinterpret_cast<uint64_t>(system.lpMinimumApplicationAddress));
+                if (cursor >= end) throw Error("scan_vtable_start_invalid");
                 const uint64_t target = base + vtableRva;
                 const uint64_t began = GetTickCount64();
                 uint64_t scannedBytes = 0;
@@ -1432,6 +1440,7 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                     uint64_t pos = (cursor + 7ULL) & ~7ULL;
                     size_t chunkCount = 0;
                     while (pos + 8 <= regionEnd) {
+                        cursor = pos;
                         if (hits.size() >= maxHits) { hitLimit = true; break; }
                         if (GetTickCount64() - began >= maxMs) { timeLimit = true; break; }
                         if ((chunkCount++ & 31U) == 31U) alive();
@@ -1463,6 +1472,7 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                                 if (verified == target) {
                                     hits.push_back(candidate);
                                     if (hits.size() >= maxHits) {
+                                        cursor = candidate + 8;
                                         hitLimit = true;
                                         break;
                                     }
@@ -1481,6 +1491,8 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                 checkedIdentity();
                 const uint64_t elapsedMs = GetTickCount64() - began;
                 const bool complete = !hitLimit && !timeLimit && !queryStopped && cursor >= end;
+                // Zero means there is nothing left to search after this slice.
+                const uint64_t nextAddress = (hitLimit || timeLimit) && cursor < end ? cursor : 0;
                 payloadBuf.clear();
                 payloadBuf += "{\"command_id\":";
                 payloadBuf += std::to_string(commandId);
@@ -1503,7 +1515,9 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                 payloadBuf += std::to_string(elapsedMs);
                 payloadBuf += ",\"complete\":";
                 payloadBuf += (complete ? "true" : "false");
-                payloadBuf += ",\"runtime_semantics\":null}";
+                payloadBuf += ",\"next_address\":\"";
+                appendHexU64(payloadBuf, nextAddress);
+                payloadBuf += "\",\"runtime_semantics\":null}";
                 emitFast("native_vtable_scan", payloadBuf, true);
                 continue;
             }

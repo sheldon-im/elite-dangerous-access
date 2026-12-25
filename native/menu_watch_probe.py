@@ -362,15 +362,33 @@ class BatchWatchSession(NativeReadSession):
             self.connection_failed = True
             raise NativeReadError('collector_pending_object_mismatch') from error
 
+    @property
+    def supports_vtable_scan_resume(self) -> bool:
+        greeting = self._greeting()
+        return self.supports_vtable_scan and greeting.get('vtable_scan_resume') is True
+
     def scan_vtable(self, vtable_rva: int, *, max_hits: int = 8, max_ms: int = 3000) -> tuple[int, ...]:
         """Scan committed private RW memory for objects whose leading QWORD equals base + vtable_rva."""
+        return self._scan_vtable(vtable_rva, max_hits, max_ms)[0]
+
+    def scan_vtable_slice(self, vtable_rva: int, *, start: int, max_hits: int, max_ms: int) -> tuple[tuple[int, ...], int]:
+        """Search on from ``start`` (0 is the beginning).
+
+        Returns the hits and where the next slice begins, which is 0 once the end was reached.
+        """
+        if not self.supports_vtable_scan_resume or type(start) is not int or not 0 <= start < 2**64 or start & 7:
+            raise ValueError('scan_vtable_invalid')
+        return self._scan_vtable(vtable_rva, max_hits, max_ms, start)
+
+    def _scan_vtable(self, vtable_rva: int, max_hits: int, max_ms: int, start: int | None = None) -> tuple[tuple[int, ...], int]:
         if self.packet_id is not None:
             raise ValueError('scan_vtable_forbidden_in_packet')
         if (type(vtable_rva) is not int or not 0 <= vtable_rva < 2**64
                 or type(max_hits) is not int or not 1 <= max_hits <= 64
                 or type(max_ms) is not int or not 1 <= max_ms <= 15000):
             raise ValueError('scan_vtable_invalid')
-        p = self._exchange(f'scan_vtable {vtable_rva:#x} {max_hits} {max_ms}', 'native_vtable_scan')
+        line = f'scan_vtable {vtable_rva:#x} {max_hits} {max_ms}'
+        p = self._exchange(line if start is None else f'{line} {start:#x}', 'native_vtable_scan')
         try:
             hits_raw = p.get('hits')
             if (not self._identity_matches(p)
@@ -385,7 +403,10 @@ class BatchWatchSession(NativeReadSession):
                 if not 0 < addr < 2**64:
                     raise ValueError('vtable_scan_hit_invalid')
                 hits.append(addr)
-            return tuple(hits)
+            following = 0 if start is None else number(p['next_address'])
+            if following and following <= start:
+                raise ValueError('vtable_scan_next_address_invalid')
+            return tuple(hits), following
         except Exception as error:
             self.connection_failed = True
             raise NativeReadError('collector_vtable_scan_mismatch') from error

@@ -639,6 +639,28 @@ def _probe_radar_candidate(
     return snap
 
 
+# Both numbers are our own choice. One slice holds up the other live readings for at most a quarter
+# of a second, and the pause lets them run before the next one.
+_SEARCH_SLICE_MS = 250
+_SEARCH_PAUSE_S = 0.1
+
+
+def _search_due(session, state: RadarBridgeCache, now: float, cooldown_s: float) -> bool:
+    """Whether to search now: soon after the last slice, or after the cooldown for a new search."""
+    if state.search_from and getattr(session, 'supports_vtable_scan_resume', False) is True:
+        cooldown_s = _SEARCH_PAUSE_S
+    return (now - state.last_scan_mono) >= cooldown_s
+
+
+def _find_radar_hits(session, radar_vt: int, state: RadarBridgeCache | None) -> tuple[int, ...]:
+    """Search one slice further, or up to 3 seconds from the start with a collector that can't go on."""
+    if state is None or getattr(session, 'supports_vtable_scan_resume', False) is not True:
+        return session.scan_vtable(radar_vt, max_hits=4, max_ms=3000)
+    start, state.search_from = state.search_from, 0
+    hits, state.search_from = session.scan_vtable_slice(radar_vt, start=start, max_hits=4, max_ms=_SEARCH_SLICE_MS)
+    return hits
+
+
 def _scan_radar_candidates(
     session,
     radar_vt: int,
@@ -653,7 +675,7 @@ def _scan_radar_candidates(
     if getattr(session, 'packet_id', None) is not None:
         return None, None
     try:
-        hits = session.scan_vtable(radar_vt, max_hits=4, max_ms=3000)
+        hits = _find_radar_hits(session, radar_vt, cache)
     except (NativeReadError, ValueError):
         return None, None
     plausible = [h for h in hits if _is_plausible_user_ptr(h)]
@@ -673,6 +695,7 @@ def _scan_radar_candidates(
                 cache.last_view_idx = probe_cache.last_view_idx
                 cache.last_pair_idx = probe_cache.last_pair_idx
                 cache.last_rinst_addr = probe_cache.last_rinst_addr
+                cache.search_from = 0
             return cand, snap
         if not visible_only and (
             fallback_snap is None
@@ -734,7 +757,7 @@ def read_radar_snapshot(
         state.last_scan_mono = -1e9
 
     if state.radar_sys_addr is None:
-        if (now - state.last_scan_mono) < state.scan_cooldown_s:
+        if not _search_due(session, state, now, state.scan_cooldown_s):
             return None
         state.last_scan_mono = now
         try:
@@ -758,7 +781,7 @@ def read_radar_snapshot(
         if rescan_cd is None:
             rescan_cd = state.scan_cooldown_s
         rescan_cd = max(0.0, float(rescan_cd))
-        if (now - state.last_scan_mono) >= rescan_cd:
+        if _search_due(session, state, now, rescan_cd):
             state.last_scan_mono = now
             try:
                 better_cand, better_snap = _scan_radar_candidates(

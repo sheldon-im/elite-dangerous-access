@@ -378,6 +378,7 @@ class RadarBridgeCache:
     gunsight_last_walk_mono: float = -1e9
     gunsight_last_locked_handle: int = 0
     last_scan_mono: float = -1e9
+    search_from: int = 0  # where the next slice of the search begins; 0 means no search is under way
     scan_cooldown_s: float = 3.0
     invisible_rescan_cooldown_s: float | None = None
     pid: int | None = None
@@ -385,6 +386,7 @@ class RadarBridgeCache:
     build_id: str | None = None
 
     def invalidate(self) -> None:
+        self.search_from = 0
         self.radar_sys_addr = None
         self.last_view_idx = None
         self.last_pair_idx = None
