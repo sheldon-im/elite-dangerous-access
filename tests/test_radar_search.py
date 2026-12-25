@@ -1,14 +1,19 @@
 """The radar is found however far into the game's memory it lies, in short slices."""
 from __future__ import annotations
 
+from pathlib import Path
 import unittest
 
 from elite_access.native_client import NativeReadError
+from elite_access.ui.reader import _DefaultScaleformReader
+from native import collision_bridge, docking_bridge
+from native.menu_watch_probe import PacketAnchorChanged
 from native.radar_bridge import RADAR_INST_READ_SIZE, RADAR_VISIBLE_OFFSET, RadarBridgeCache, read_radar_snapshot
 from test_radar_scan_stall_regressions import _TwoViewBatchFaultSession
 
 GAME = {'pid': 91, 'creation': 't0'}
 STEP = 0x100000
+BUILD_4502 = 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae'
 
 
 class _SlicedSession(_TwoViewBatchFaultSession):
@@ -104,6 +109,65 @@ class RadarSearchTests(unittest.TestCase):
         session.game = restarted = {'pid': 92, 'creation': 't1'}
         read_radar_snapshot(session, game=restarted, cache=cache, now_mono=20.01)
         self.assertEqual(session.starts, [0, 0, 0])
+
+    def test_one_failed_read_keeps_the_radar_and_a_replaced_object_does_not(self):
+        session, cache = _SlicedSession(radar_in_slice=0), RadarBridgeCache()
+        self.assertTrue(_poll(session, cache)[0].visible)
+        good_read, good_fields = session.read, session.object_fields
+
+        def moved(*_args):
+            session.packet_id = None
+            raise PacketAnchorChanged(1, 'owner_anchor_mismatch')
+
+        session.read = session.read_batch = moved
+        self.assertIsNone(read_radar_snapshot(session, game=GAME, cache=cache, now_mono=11.0))
+        self.assertEqual(cache.radar_sys_addr, session.sys_addr)
+        session.read = good_read
+        self.assertTrue(read_radar_snapshot(session, game=GAME, cache=cache, now_mono=11.2).visible)
+        self.assertIsNone(cache.failing_since)
+        self.assertEqual(len(session.starts), 1)
+
+        def replaced(*_args):
+            session.packet_id = None
+            raise PacketAnchorChanged(1, 'object_vtable_mismatch')
+
+        session.object_fields = replaced
+        self.assertIsNone(read_radar_snapshot(session, game=GAME, cache=cache, now_mono=11.4))
+        self.assertIsNone(cache.radar_sys_addr)
+        session.object_fields = good_fields
+
+    def test_collector_restart_keeps_the_radar_but_a_new_game_does_not(self):
+        session, cache = _SlicedSession(radar_in_slice=3), RadarBridgeCache()
+        _poll(session, cache)
+        searched = len(session.starts)
+        reader = _DefaultScaleformReader(Path('.'))
+        reader._ensure_ship_hub().radar_cache = cache
+        reader.close()
+        kept = reader._ensure_ship_hub().radar_cache
+        self.assertIsNot(kept, cache)
+        self.assertTrue(read_radar_snapshot(session, game=GAME, cache=kept, now_mono=30.0).visible)
+        self.assertEqual(len(session.starts), searched)
+        reader.close()
+        kept = reader._ensure_ship_hub().radar_cache
+        session.game = restarted = {'pid': 92, 'creation': 't1'}
+        read_radar_snapshot(session, game=restarted, cache=kept, now_mono=31.0)
+        self.assertEqual(session.starts[searched:], [0])
+
+    def test_late_docking_or_collision_packet_does_not_start_a_search(self):
+        for module, name, args in (
+            (collision_bridge, '_try_resolve_cw_1hop', {'cw_vt': 0x1000}),
+            (docking_bridge, '_try_read_docking_1hop_standalone', {'comp_vt': 0x1000}),
+        ):
+            with self.subTest(name):
+                session = _SlicedSession(radar_in_slice=None)
+
+                def late(*_args):
+                    session.packet_id = None
+                    raise PacketAnchorChanged(1, 'packet_time_limit_exceeded')
+
+                session.module_batch = late
+                result = getattr(module, name)(session, build_id=BUILD_4502, **args)
+                self.assertIs(result[-1], True)
 
 
 if __name__ == '__main__':

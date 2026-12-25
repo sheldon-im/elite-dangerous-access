@@ -645,6 +645,33 @@ _SEARCH_SLICE_MS = 250
 _SEARCH_PAUSE_S = 0.1
 
 
+# Our own choice. A radar object that is still there but gives no reading for this long is given up.
+_GIVE_UP_RADAR_S = 3.0
+
+
+def _radar_object_is_there(session, sys_addr: int, radar_vt: int) -> bool:
+    """Whether the known address still holds a radar object, or that can't be told right now."""
+    if getattr(session, 'closed', False) or getattr(session, 'connection_failed', False) or getattr(session, 'packet_id', None) is not None:
+        return True
+    packet_open = False
+    try:
+        session.begin(4, 200, fast=True)
+        packet_open = True
+        session.object_fields(sys_addr, radar_vt, ((RADAR_VIEWS_OFFSET, 16),))
+        _end_packet(session)
+        packet_open = False
+    except PacketAnchorChanged as exc:
+        packet_open = False
+        reason = str(getattr(exc, 'reason', str(exc)))
+        return not any(tok in reason for tok in ('object_vtable_mismatch', 'read_failed_or_partial'))
+    except (NativeReadError, ValueError, KeyError, struct.error) as exc:
+        return not any(tok in str(exc) for tok in ('object_vtable_mismatch', 'read_failed_or_partial', 'range_not_readable'))
+    finally:
+        if packet_open:
+            _discard_packet(session)
+    return True
+
+
 def _search_due(session, state: RadarBridgeCache, now: float, cooldown_s: float) -> bool:
     """Whether to search now: soon after the last slice, or after the cooldown for a new search."""
     if state.search_from and getattr(session, 'supports_vtable_scan_resume', False) is True:
@@ -773,8 +800,13 @@ def read_radar_snapshot(
     snap, should_invalidate = _read_radar_packet_with_fallback(session, sys_addr, radar_vt, cache=state, visible_offset=visible_offset)
     if snap is None:
         if should_invalidate:
-            state.invalidate()
+            # Often only a list inside the radar moved during the read. Finding the object again takes long.
+            if state.failing_since is None:
+                state.failing_since = now
+            if now - state.failing_since >= _GIVE_UP_RADAR_S or not _radar_object_is_there(session, sys_addr, radar_vt):
+                state.invalidate()
         return None
+    state.failing_since = None
 
     if not snap.visible:
         rescan_cd = state.invisible_rescan_cooldown_s
