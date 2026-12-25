@@ -137,19 +137,22 @@ class MacroSystemReader:
             reg.invalidate()
         self._ssdc_registries.clear()
 
-    def snapshot_cache_state(
-        self,
-    ) -> tuple[tuple[str, int, int, int] | None, dict[tuple[str, int, int], dict[str, Any]]]:
-        """Capture persistent caches before an unvalidated watch packet."""
-        return (self._lts_slot_cache, dict(self._ssdc_meta_cache))
+    def snapshot_cache_state(self) -> tuple[Any, dict[tuple[str, int, int], dict[str, Any]], dict[str, dict[str, Any]]]:
+        """Capture persistent caches (including SSDC pool slot caches) before an unvalidated packet."""
+        reg_slots = {bid: dict(reg._slot_cache) for bid, reg in self._ssdc_registries.items()}
+        return (self._lts_slot_cache, dict(self._ssdc_meta_cache), reg_slots)
 
-    def restore_cache_state(
-        self,
-        state: tuple[tuple[str, int, int, int] | None, dict[tuple[str, int, int], dict[str, Any]]],
-    ) -> None:
+    def restore_cache_state(self, state: tuple[Any, ...]) -> None:
         """Restore caches on packet validation failure or abort."""
         self._lts_slot_cache = state[0]
         self._ssdc_meta_cache = dict(state[1])
+        reg_backup = state[2] if len(state) >= 3 else {}
+        for bid in list(self._ssdc_registries.keys()):
+            if bid not in reg_backup:
+                self._ssdc_registries[bid].invalidate()
+                del self._ssdc_registries[bid]
+            else:
+                self._ssdc_registries[bid]._slot_cache = dict(reg_backup[bid])
 
     def _get_ssdc_registry(self, recipe: UniverseBuildRecipe) -> CobraPoolRegistry:
         reg = self._ssdc_registries.get(recipe.build_id)

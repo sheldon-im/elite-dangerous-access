@@ -1440,6 +1440,46 @@ class TestMacroSystemReaderAndHub(unittest.TestCase):
                             f'{py_file.name} must not import from {mod}',
                         )
 
+    def test_pr1_round3_hardening_resource_table_budget_end_validation_and_ssdc_rollback(self) -> None:
+        # 1. local_reader.resource_table is reused when resource_table is omitted
+        custom_rt = ResourceStringTableReader()
+        custom_local = LocalRingAsteroidReader(resource_table=custom_rt)
+        hub_custom = UniverseHub(local_reader=custom_local)
+        self.assertIs(hub_custom.resource_table, custom_rt)
+
+        # 2. Dynamic max_commands budget: both=8192, local-only=6000, macro-only=2048
+        sess = _SyntheticUniverseSession()
+        alloc = _HeapAllocator()
+        _install_empty_ring_pool(sess)
+        _install_macro_system(sess, alloc, targets=self._sample_targets())
+        hub = UniverseHub()
+        hub.read_snapshot(sess, sess.game, include_local=True, include_macro=True, now_mono=1.0)
+        self.assertEqual(sess.last_begin_max_commands, 8192)
+        hub.read_snapshot(sess, sess.game, include_local=True, include_macro=False, now_mono=2.0)
+        self.assertEqual(sess.last_begin_max_commands, 6000)
+        hub.read_snapshot(sess, sess.game, include_local=False, include_macro=True, force_macro=True, now_mono=3.0)
+        self.assertEqual(sess.last_begin_max_commands, 2048)
+
+        # 3. Fail closed when end_retry() omits 'validated' or returns None
+        hub_fc = UniverseHub()
+        orig_end = sess.end_retry
+        sess.end_retry = lambda: (setattr(sess, 'packet_id', None) or {})  # type: ignore[assignment]
+        self.assertIsNone(hub_fc.read_snapshot(sess, sess.game, now_mono=10.0))
+        self.assertIsNone(hub_fc.latest_snapshot())
+        sess.end_retry = lambda: (setattr(sess, 'packet_id', None) or None)  # type: ignore[assignment]
+        self.assertIsNone(hub_fc.read_snapshot(sess, sess.game, now_mono=11.0))
+        self.assertIsNone(hub_fc.latest_snapshot())
+        sess.end_retry = orig_end
+
+        # 4. MacroSystemReader SSDC registry slot cache rolls back on unvalidated packet
+        hub_rb = UniverseHub()
+        self.assertEqual(hub_rb.macro_reader._ssdc_registries, {})
+        sess.validate_next_end = False
+        self.assertIsNone(hub_rb.read_snapshot(sess, sess.game, now_mono=20.0))
+        self.assertEqual(hub_rb.macro_reader._ssdc_registries, {})
+        self.assertIsNone(hub_rb.macro_reader._lts_slot_cache)
+        self.assertEqual(hub_rb.macro_reader._ssdc_meta_cache, {})
+
 
 if __name__ == '__main__':
     unittest.main()
