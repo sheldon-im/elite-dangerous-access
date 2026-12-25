@@ -65,7 +65,7 @@
     }
   },
   "build_id": "b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae",
-  "content_sha256": "a59223ddf4ae94bc22193e260d51e1995dfd3a0fbd8db5fcd199b5adaba6ee9d",
+  "content_sha256": "6b8ac12c637490c67b47f0ea328d244df3c4c778f7d580ef2b5c05e0e5b6c99f",
   "game_version": "4.5.0.2",
   "pools": {
     "data_flow": [
@@ -356,6 +356,20 @@
         "pool_rva": "0x606d0d0",
         "slab_offset": "0x30",
         "vtable_rva": "0x53e9958"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "ShipMiningComponent",
+        "pool_rva": "0x604f550",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x530dd80"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "DroneControlModuleComponent",
+        "pool_rva": "0x606e080",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53ecb50"
       }
     ],
     "ui_component": [

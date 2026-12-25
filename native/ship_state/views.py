@@ -370,6 +370,69 @@ class ShipIdentityView:
 
 
 @dataclass(frozen=True)
+class LimpetControllerView:
+    """One player-owned ``DroneControlModuleComponent`` limpet controller snapshot."""
+
+    modes: tuple[str, ...] = ()
+    active_count: int = 0
+    max_active: int = 0
+    state_code: int = 0
+
+    @property
+    def is_collector(self) -> bool:
+        return 'collector' in self.modes
+
+    @property
+    def is_prospector(self) -> bool:
+        return 'prospector' in self.modes
+
+    @property
+    def is_multi_mode(self) -> bool:
+        return len(self.modes) > 1
+
+
+@dataclass(frozen=True)
+class ShipMiningView:
+    """Live 1-hop ``ShipMiningComponent`` + ``DroneControlModuleComponent`` state."""
+
+    controllers: tuple[LimpetControllerView, ...] = ()
+    prospected_ids: tuple[tuple[int, int], ...] = ()
+    controllers_observed: bool = True
+
+    @property
+    def active_collectors(self) -> int:
+        return sum(c.active_count for c in self.controllers if c.is_collector)
+
+    @property
+    def max_collectors(self) -> int:
+        return sum(c.max_active for c in self.controllers if c.is_collector)
+
+    @property
+    def active_prospectors(self) -> int:
+        return sum(c.active_count for c in self.controllers if c.is_prospector)
+
+    @property
+    def max_prospectors(self) -> int:
+        return sum(c.max_active for c in self.controllers if c.is_prospector)
+
+    @property
+    def total_active_limpets(self) -> int:
+        return sum(c.active_count for c in self.controllers)
+
+    @property
+    def total_max_limpets(self) -> int:
+        return sum(c.max_active for c in self.controllers)
+
+    @property
+    def has_collector(self) -> bool:
+        return any(c.is_collector for c in self.controllers)
+
+    @property
+    def has_prospector(self) -> bool:
+        return any(c.is_prospector for c in self.controllers)
+
+
+@dataclass(frozen=True)
 class ShipStateSnapshot:
     """Unified read-only snapshot of all direct-memory ship & flight telemetry."""
 
@@ -390,6 +453,7 @@ class ShipStateSnapshot:
     identity: ShipIdentityView | None = None
     nav_target: ShipNavTargetView | None = None
     ship_computer: ShipComputerView | None = None
+    mining: ShipMiningView | None = None
     active_components: tuple[str, ...] = ()
 
     @property
@@ -498,6 +562,20 @@ class ShipStateSnapshot:
                 if self.ship_computer is not None
                 else 0
             ),
+            'prospected_asteroid_count': (
+                len(self.mining.prospected_ids)
+                if self.mining is not None
+                else 0
+            ),
+            'limpet_controller_count': (
+                len(self.mining.controllers)
+                if self.mining is not None
+                else 0
+            ),
+            'active_collectors': self.mining.active_collectors if self.mining is not None else 0,
+            'max_collectors': self.mining.max_collectors if self.mining is not None else 0,
+            'active_prospectors': self.mining.active_prospectors if self.mining is not None else 0,
+            'max_prospectors': self.mining.max_prospectors if self.mining is not None else 0,
             'active_components': list(self.active_components),
         }
 
