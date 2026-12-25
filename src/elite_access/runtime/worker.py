@@ -43,6 +43,7 @@ from .game_attach import GameAttachMixin
 from .galaxy_map_mixin import GalaxyMapRuntimeMixin
 from .hotkeys import HotkeysMixin
 from .lifecycle import LifecycleMixin
+from .mining_sonar_sync import MiningSonarSyncMixin
 from .monitors_flight import FlightMonitorsMixin
 from .monitors_tactical import TacticalMonitorsMixin
 from .poll_loop import PollLoopMixin
@@ -60,6 +61,7 @@ class ProductWorker(
     DashboardSyncMixin,
     DashboardTacticalSyncMixin,
     EnhancedBeaconSyncMixin,
+    MiningSonarSyncMixin,
     AssistsMixin,
     RadarCompassMixin,
     HotkeysMixin,
@@ -153,7 +155,13 @@ class ProductWorker(
         self.horizon_beacon = None
         self.docking_beacon = None
         self.proximity_beacon = None
+        self.mining_sonar = None
         self._horizon_beacon_enabled = init_settings.horizon_beacon_enabled
+        self._mining_sonar_enabled = init_settings.mining_sonar_enabled
+        self._mining_sonar_in_ring = False
+        self._mining_sonar_error_announced = False
+        self._last_mining_sonar_uni_gen = -1
+        self._last_mining_sonar_excluded: frozenset[tuple[int, int]] = frozenset()
         self._proximity_audio_enabled = init_settings.proximity_audio_enabled
         self._seamless_post_jump_beacon = init_settings.seamless_post_jump_beacon
         self._horizon_error_announced = False
@@ -183,6 +191,7 @@ class ProductWorker(
         self._enhanced_lock = threading.RLock()
         self._latest_enhanced_solution = None
         self._latest_raw_compass_snap = None
+        self._latest_raw_compass_snap_mono = 0.0
         self._latest_scoop_reference = None
         self._scoop_filter_beacon = self._scoop_filter_alerts = None
         self._latest_collision_snap = None

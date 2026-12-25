@@ -53,6 +53,9 @@ class DashboardSyncMixin:
         combat_audio_err_pending = bool(
             combat_audio_err and not bool(getattr(self, '_combat_audio_error_announced', False))
         )
+        ms_chk = getattr(self, 'mining_sonar', None)
+        ms_err = (ms_chk.status().get('backend_error') if ms_chk is not None else None)
+        mining_err_pending = bool(ms_err and not bool(getattr(self, '_mining_sonar_error_announced', False)))
         align_enabled = bool(self.compass_align is not None and self.compass_align.status().get('enabled'))
         compass_streaming = bool(
             self._escape_align_active
@@ -121,7 +124,7 @@ class DashboardSyncMixin:
                 and self._pending_fsd_jump_arrival is None
                 and not beacon_err_pending and not horizon_err_pending
                 and not docking_err_pending and not proximity_err_pending
-                and not combat_audio_err_pending
+                and not combat_audio_err_pending and not mining_err_pending
                 and not hud_topic_upgrade_needed
                 and not shutdown_teardown_pending
                 and sync_key == self._last_dashboard_sync_key):
@@ -303,6 +306,9 @@ class DashboardSyncMixin:
             td_gal = getattr(self, '_teardown_galaxy_map_state', None)
             if callable(td_gal):
                 td_gal(close_snap=False)
+            reset_ms = getattr(self, '_reset_mining_sonar_state', None)
+            if callable(reset_ms):
+                reset_ms(disable=True)
             self._shutdown_teardown_done = True
         if isinstance(self.provider, UIProvider):
             self.provider.set_gui_focus(gui_focus, paused_for_dashboard=dash_open)
@@ -600,6 +606,7 @@ class DashboardSyncMixin:
             and not docked_now
             and not supercruise_now
             and cargo_scoop_now
+            and not (callable(getattr(self, '_is_mining_sonar_ring_suppressing_scoop', None)) and self._is_mining_sonar_ring_suppressing_scoop(in_game=in_game, vehicle_ctx=effective_vehicle, docked=docked_now, supercruise=supercruise_now))
             and gui_focus in (None, 0)
             and not dash_open
             and is_fg
@@ -726,6 +733,7 @@ class DashboardSyncMixin:
                         self.spatial_beacon.set_enabled(False)
                 if isinstance(self.provider, UIProvider) and not want_escape_align:
                     self.provider.set_compass_streaming(False, callback=None)
+                    self._latest_raw_compass_snap, self._latest_raw_compass_snap_mono = None, 0.0
             self.record('system', 'interdiction_beacon', {'active': False})
 
         if want_scoop_assist and not self._scoop_auto_beacon_active:
@@ -753,6 +761,7 @@ class DashboardSyncMixin:
                     self.compass_align.set_enabled(False)
                 if isinstance(self.provider, UIProvider) and not want_escape_align and not self._interdiction_auto_beacon_active:
                     self.provider.set_compass_streaming(False, callback=None)
+                    self._latest_raw_compass_snap, self._latest_raw_compass_snap_mono = None, 0.0
             self.record('system', 'cargo_scoop_assist', {'active': False})
 
 

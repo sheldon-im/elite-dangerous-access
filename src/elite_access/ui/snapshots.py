@@ -303,7 +303,7 @@ class SnapshotsMixin:
         """Enable lightweight periodic pure-RPM CollisionWarning + 3D transform polling."""
         with self._lock:
             self._collision_monitor_enabled = bool(enabled)
-            self._collision_monitor_interval_s = max(0.12, float(interval_s))
+            self._collision_monitor_interval_s = max(0.05, float(interval_s))
             if callback is not None or not enabled:
                 self._collision_monitor_callback = callback if enabled else None
             self._wake.set()
@@ -550,9 +550,12 @@ class SnapshotsMixin:
 
     def latest_universe_snapshot(self, *, max_age_s: float = 15.0):
         """Return latest read-only UniverseSnapshot from UniverseHub (or None if stale)."""
-        with self._lock:
-            snap = self._last_universe_snapshot
-            ts = self._last_universe_ns
+        lock = getattr(self, '_lock', None)
+        if lock is None:
+            return None
+        with lock:
+            snap = getattr(self, '_last_universe_snapshot', None)
+            ts = getattr(self, '_last_universe_ns', None)
         if snap is None or ts is None:
             return None
         if 0 <= time.monotonic_ns() - ts <= int(max_age_s * 1_000_000_000):

@@ -265,15 +265,16 @@ class LauncherFrame(wx.Frame):
         self.chk_horizon = wx.CheckBox(self.settings_box, label='')
         self.chk_proximity = wx.CheckBox(self.settings_box, label='')
         self.chk_post_jump = wx.CheckBox(self.settings_box, label='')
+        self.chk_mining_sonar = wx.CheckBox(self.settings_box, label='')
         self.chk_auto_attach = wx.CheckBox(self.settings_box, label='')
         self.chk_eddn = wx.CheckBox(self.settings_box, label='')
         self.chk_auto_check_updates = wx.CheckBox(self.settings_box, label='')
-        set_sizer.Add(self.chk_horizon, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
-        set_sizer.Add(self.chk_proximity, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
-        set_sizer.Add(self.chk_post_jump, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
-        set_sizer.Add(self.chk_auto_attach, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
-        set_sizer.Add(self.chk_eddn, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
-        set_sizer.Add(self.chk_auto_check_updates, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+        self._setting_checkboxes = (
+            self.chk_horizon, self.chk_proximity, self.chk_post_jump, self.chk_mining_sonar,
+            self.chk_auto_attach, self.chk_eddn, self.chk_auto_check_updates,
+        )
+        for chk in self._setting_checkboxes:
+            set_sizer.Add(chk, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         root.Add(set_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         # 4. Tools & keyboard preset
@@ -327,12 +328,8 @@ class LauncherFrame(wx.Frame):
         self.btn_exit.Bind(wx.EVT_BUTTON, self._on_exit_button)
         self.choice_verbosity.Bind(wx.EVT_CHOICE, self._on_verbosity_changed)
         self.choice_language.Bind(wx.EVT_CHOICE, self._on_language_changed)
-        self.chk_horizon.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
-        self.chk_proximity.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
-        self.chk_post_jump.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
-        self.chk_auto_attach.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
-        self.chk_eddn.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
-        self.chk_auto_check_updates.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
+        for chk in self._setting_checkboxes:
+            chk.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
         self.btn_preset_apply.Bind(wx.EVT_BUTTON, self._on_preset_apply)
         self.btn_preset_restore.Bind(wx.EVT_BUTTON, self._on_preset_restore)
         self.btn_speech_test.Bind(wx.EVT_BUTTON, self._on_speech_test)
@@ -406,6 +403,7 @@ class LauncherFrame(wx.Frame):
         self.chk_horizon.SetLabel(i18n.pick('수평 유도음 자동 사용(&H)', 'Auto-enable &Horizon Audio Beacon'))
         self.chk_proximity.SetLabel(i18n.pick('근접 오디오 알림 사용(&O)', 'Enable Pr&oximity Audio Alerts'))
         self.chk_post_jump.SetLabel(i18n.pick('도약 후 항성 자동 회피(&A)', 'Post-Jump Star &Avoidance'))
+        self.chk_mining_sonar.SetLabel(i18n.pick('채굴 소행성 소나 사용(&N)', 'Enable Mining Asteroid Sonar (&N)'))
         self.chk_auto_attach.SetLabel(
             i18n.pick('실행 시 실행 중인 게임에 자동 연결(&C)', 'Auto-&Connect to Running Game on Startup'),
         )
@@ -495,18 +493,17 @@ class LauncherFrame(wx.Frame):
         lang_idx = VALID_LANGUAGES.index(snap.settings.language) if snap.settings.language in VALID_LANGUAGES else 0
         if self.choice_language.GetSelection() != lang_idx:
             self.choice_language.SetSelection(lang_idx)
-        if self.chk_horizon.GetValue() != snap.settings.horizon_beacon_enabled:
-            self.chk_horizon.SetValue(snap.settings.horizon_beacon_enabled)
-        if self.chk_proximity.GetValue() != snap.settings.proximity_audio_enabled:
-            self.chk_proximity.SetValue(snap.settings.proximity_audio_enabled)
-        if self.chk_post_jump.GetValue() != snap.settings.post_jump_avoidance_enabled:
-            self.chk_post_jump.SetValue(snap.settings.post_jump_avoidance_enabled)
-        if self.chk_auto_attach.GetValue() != snap.settings.auto_attach:
-            self.chk_auto_attach.SetValue(snap.settings.auto_attach)
-        if self.chk_eddn.GetValue() != snap.settings.eddn_enabled:
-            self.chk_eddn.SetValue(snap.settings.eddn_enabled)
-        if self.chk_auto_check_updates.GetValue() != snap.settings.auto_check_updates:
-            self.chk_auto_check_updates.SetValue(snap.settings.auto_check_updates)
+        for chk, val in (
+            (self.chk_horizon, snap.settings.horizon_beacon_enabled),
+            (self.chk_proximity, snap.settings.proximity_audio_enabled),
+            (self.chk_post_jump, snap.settings.post_jump_avoidance_enabled),
+            (self.chk_mining_sonar, snap.settings.mining_sonar_enabled),
+            (self.chk_auto_attach, snap.settings.auto_attach),
+            (self.chk_eddn, snap.settings.eddn_enabled),
+            (self.chk_auto_check_updates, snap.settings.auto_check_updates),
+        ):
+            if chk.GetValue() != val:
+                chk.SetValue(val)
 
     def _on_toggle(self, _evt: wx.CommandEvent) -> None:
         snap = self.controller.snapshot()
@@ -547,6 +544,7 @@ class LauncherFrame(wx.Frame):
             horizon_beacon_enabled=bool(self.chk_horizon.GetValue()),
             proximity_audio_enabled=bool(self.chk_proximity.GetValue()),
             post_jump_avoidance_enabled=bool(self.chk_post_jump.GetValue()),
+            mining_sonar_enabled=bool(self.chk_mining_sonar.GetValue()),
             auto_attach=bool(self.chk_auto_attach.GetValue()),
             eddn_enabled=bool(self.chk_eddn.GetValue()),
             auto_check_updates=bool(self.chk_auto_check_updates.GetValue()),

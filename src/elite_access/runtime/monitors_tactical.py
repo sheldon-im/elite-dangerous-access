@@ -85,6 +85,9 @@ class TacticalMonitorsMixin:
 
         evasion_audio_live = False
         if latest_snap is not None:
+            feed_ms = getattr(self, '_feed_mining_sonar_pose', None)
+            if callable(feed_ms):
+                feed_ms(latest_snap)
             sol = (
                 self._evaluate_enhanced_beacon(enqueue_speech=(not suppress_speech))
                 if callable(getattr(self, '_evaluate_enhanced_beacon', None))

@@ -324,7 +324,7 @@ class LauncherController:
         language: str | None = None,
         proximity_audio_enabled: bool | None = None,
         seamless_post_jump_beacon: bool | None = None,
-        eddn_enabled: bool | None = None, auto_check_updates: bool | None = None,
+        eddn_enabled: bool | None = None, auto_check_updates: bool | None = None, mining_sonar_enabled: bool | None = None,
     ) -> LauncherSettings:
         with self._lock:
             updated = merge_launcher_settings(
@@ -336,7 +336,7 @@ class LauncherController:
                 language=language,
                 proximity_audio_enabled=proximity_audio_enabled,
                 seamless_post_jump_beacon=seamless_post_jump_beacon,
-                eddn_enabled=eddn_enabled, auto_check_updates=auto_check_updates,
+                eddn_enabled=eddn_enabled, auto_check_updates=auto_check_updates, mining_sonar_enabled=mining_sonar_enabled,
             )
             self._settings = save_launcher_settings(self.project, updated)
             self._settings_revision += 1

@@ -33,6 +33,7 @@ _SIMPLE_TOPIC_HANDLERS: dict[str, str] = {
     'star_status': '_handle_star_status_hotkey',
     'hostile_status': '_handle_hostile_status_hotkey',
     'universe_status': '_handle_universe_status_hotkey',
+    'mining_sonar': '_handle_mining_sonar_hotkey',
 }
 
 
@@ -52,6 +53,9 @@ class HotkeysMixin:
 
     def _handle_compass_angle_hotkey(self):
         if self._hotkey_out_of_game_blocked():
+            return
+        try_ms_angle = getattr(self, '_try_mining_sonar_angle_readout', None)
+        if callable(try_ms_angle) and try_ms_angle():
             return
         snap = None
         if isinstance(self.provider, UIProvider):
@@ -212,6 +216,9 @@ class HotkeysMixin:
                 want_stream,
                 callback=(self._on_compass_sample if want_stream else None),
             )
+            if not want_stream:
+                self._latest_raw_compass_snap = None
+                self._latest_raw_compass_snap_mono = 0.0
 
         if enabled:
             self._sync_dashboard_context()

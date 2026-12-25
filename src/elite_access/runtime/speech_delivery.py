@@ -575,6 +575,9 @@ class SpeechDeliveryMixin:
             except Exception:
                 pass
             self.horizon_beacon = None
+        close_ms = getattr(self, '_close_mining_sonar', None)
+        if callable(close_ms):
+            close_ms()
         reset_enh = getattr(self, '_reset_enhanced_beacon_state', None)
         if callable(reset_enh):
             reset_enh(close_soundscape=True)

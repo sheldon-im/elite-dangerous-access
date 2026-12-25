@@ -73,6 +73,7 @@ class LauncherWindowTests(unittest.TestCase):
             frame.chk_horizon,
             frame.chk_proximity,
             frame.chk_post_jump,
+            frame.chk_mining_sonar,
             frame.chk_auto_attach,
             frame.chk_eddn,
             frame.chk_auto_check_updates,
@@ -126,11 +127,13 @@ class LauncherWindowTests(unittest.TestCase):
 
                 # Toggle checkboxes
                 self.assertTrue(frame.chk_proximity.GetValue())
+                self.assertFalse(frame.chk_mining_sonar.GetValue())
                 self.assertFalse(frame.chk_eddn.GetValue())
                 self.assertTrue(frame.chk_auto_check_updates.GetValue())
                 frame.chk_horizon.SetValue(False)
                 frame.chk_proximity.SetValue(False)
                 frame.chk_post_jump.SetValue(False)
+                frame.chk_mining_sonar.SetValue(True)
                 frame.chk_auto_attach.SetValue(True)
                 frame.chk_eddn.SetValue(True)
                 frame.chk_auto_check_updates.SetValue(False)
@@ -139,6 +142,7 @@ class LauncherWindowTests(unittest.TestCase):
                 self.assertFalse(saved.horizon_beacon_enabled)
                 self.assertFalse(saved.proximity_audio_enabled)
                 self.assertFalse(saved.post_jump_avoidance_enabled)
+                self.assertTrue(saved.mining_sonar_enabled)
                 self.assertTrue(saved.auto_attach)
                 self.assertTrue(saved.eddn_enabled)
                 self.assertFalse(saved.auto_check_updates)
