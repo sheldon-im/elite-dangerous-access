@@ -178,12 +178,13 @@ class RadarScanStallRegressionTests(unittest.TestCase):
                 self.assertEqual(sess.scan_calls, 0)
                 self.assertEqual(sess.batch_calls, 1)
 
-        with self.subTest(exc='both_attempts_invalidate'):
+        with self.subTest(exc='both_attempts_fail_keeps_the_radar_for_a_while'):
             sess = _TwoViewBatchFaultSession(batch_exc=PacketAnchorChanged(1, 'read_failed_or_partial'), game=game)
             orig_read = sess.read
 
             def _fail_seq(addr, size, *args):
                 if addr == sess.rinst0:
+                    sess.packet_id = None  # as the real session does
                     raise PacketAnchorChanged(2, 'read_failed_or_partial')
                 return orig_read(addr, size, *args)
 
@@ -196,8 +197,10 @@ class RadarScanStallRegressionTests(unittest.TestCase):
                 module_base=sess.module_base,
                 radar_vtable_rva=RADAR_VT,
             )
-            snap = read_radar_snapshot(sess, game=game, cache=cache, now_mono=10.0)
-            self.assertIsNone(snap)
+            for now in (10.0, 11.5, 12.9):
+                self.assertIsNone(read_radar_snapshot(sess, game=game, cache=cache, now_mono=now))
+                self.assertEqual(cache.radar_sys_addr, sess.sys_addr)
+            self.assertIsNone(read_radar_snapshot(sess, game=game, cache=cache, now_mono=13.1))
             self.assertIsNone(cache.radar_sys_addr)
 
     def test_post_scan_cooldown_prevents_back_to_back_3s_stalls_across_bridges(self):

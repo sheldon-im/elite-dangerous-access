@@ -29,6 +29,7 @@ class _DefaultScaleformReader:
         self._cache = None
         self._root_hub = None
         self._ship_hub = None
+        self._kept_radar = None  # where the radar was, for when only the collector restarts
         self._data_hub = None
         self._universe_hub = None
         self._collector_sha: str | None = None
@@ -284,14 +285,14 @@ class _DefaultScaleformReader:
     def _ensure_ship_hub(self):
         if self._ship_hub is None:
             self._ship_hub = _loader._ship_state_hub_mod().ShipStateHub()
+            if self._kept_radar is not None:
+                self._ship_hub.radar_cache, self._kept_radar = self._kept_radar, None
         return self._ship_hub
 
     def _ensure_data_hub(self):
         if self._data_hub is None:
             ship_hub = self._ensure_ship_hub()
-            self._data_hub = _loader._data_flow_hub_mod().DataFlowHub(
-                status_bridge=ship_hub.status_bridge,
-            )
+            self._data_hub = _loader._data_flow_hub_mod().DataFlowHub(status_bridge=ship_hub.status_bridge)
         return self._data_hub
 
     def read_data_flow_snapshot(
@@ -760,6 +761,8 @@ class _DefaultScaleformReader:
             self._root_hub.invalidate()
             self._root_hub = None
         if self._ship_hub is not None:
+            radar = getattr(self._ship_hub, 'radar_cache', None)
+            self._kept_radar = radar.carried_over() if hasattr(radar, 'carried_over') else None
             self._ship_hub.invalidate()
             self._ship_hub = None
         if self._data_hub is not None:
@@ -770,11 +773,7 @@ class _DefaultScaleformReader:
             self._universe_hub = None
         if session is None:
             self._close_pending = False
-            return ProviderStopProof(
-                no_attach_verified=True,
-                recovery_required=False,
-                detail='ui_provider_collector_not_opened',
-            )
+            return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='ui_provider_collector_not_opened')
         try:
             session.__exit__(None, None, None)
         except Exception as error:
@@ -792,8 +791,4 @@ class _DefaultScaleformReader:
             return ProviderStopProof(pending_jobs=1, detail='ui_provider_close_incomplete')
         self._session = None
         self._close_pending = False
-        return ProviderStopProof(
-            no_attach_verified=True,
-            recovery_required=False,
-            detail='read_only_collector_closed_no_game_exit_requested',
-        )
+        return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='read_only_collector_closed_no_game_exit_requested')

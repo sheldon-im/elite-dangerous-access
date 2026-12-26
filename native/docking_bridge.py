@@ -431,11 +431,11 @@ def _try_read_docking_1hop_standalone(
     except PacketAnchorChanged:
         if cache is not None:
             cache.invalidate_1hop()
-        return None, slab_state[0]
+        return None, True  # the packet was late or something moved, so try again next time and don't search
     except (NativeReadError, ValueError, KeyError, struct.error):
         if cache is not None:
             cache.invalidate_1hop()
-        return None, False
+        return None, slab_state[0]
     finally:
         if packet_opened and getattr(session, 'packet_id', None) is not None and not getattr(session, 'connection_failed', False):
             discard = getattr(session, 'discard', None)

@@ -561,14 +561,37 @@ def run_packet_tests(collector, digest):
         lp = limited["payload"]
         assert lp["hit_count"] == 1 and len(lp["hits"]) == 1 and lp["complete"] is False
         assert int(lp["hits"][0], 16) in expected_hits
+        # A search in slices goes on where the last one stopped and still finds every object once.
+        assert server.greeting["vtable_scan_resume"] is True and int(p["next_address"], 16) == 0
+        sliced, start = [], 0
+        for _ in range(3):
+            part = server.send(f"scan_vtable {ready['vtable_rva']} 1 3000 {hex(start)}")["payload"]
+            sliced += [int(h, 16) for h in part["hits"]]
+            start = int(part["next_address"], 16)
+            if not start:
+                break
+        assert sliced == expected_hits and start == 0, (sliced, start)
+        start, slices = 0, 0
+        timed = []
+        while slices == 0 or start:
+            part = server.send(f"scan_vtable {ready['vtable_rva']} 8 1 {hex(start)}")["payload"]
+            timed += [int(h, 16) for h in part["hits"]]
+            following = int(part["next_address"], 16)
+            assert not following or following > start, (start, following)
+            start, slices = following, slices + 1
+            assert slices < 5000
+        assert timed == expected_hits, timed
+        passed("server_scan_vtable_resumes", slices=slices)
         for bad_line, reason in (
             ("scan_vtable", "scan_vtable_requires_rva"),
+            (f"scan_vtable {ready['vtable_rva']} 8 3000 0x7", "scan_vtable_start_invalid"),
+            (f"scan_vtable {ready['vtable_rva']} 8 3000 0xfffffffffffffff8", "scan_vtable_start_invalid"),
             ("scan_vtable 0xffffffff", "scan_vtable_rva_outside_image"),
             (f"scan_vtable {ready['vtable_rva']} 0 3000", "scan_vtable_max_hits_invalid"),
             (f"scan_vtable {ready['vtable_rva']} 65 3000", "scan_vtable_max_hits_invalid"),
             (f"scan_vtable {ready['vtable_rva']} 8 0", "scan_vtable_max_ms_invalid"),
             (f"scan_vtable {ready['vtable_rva']} 8 15001", "scan_vtable_max_ms_invalid"),
-            (f"scan_vtable {ready['vtable_rva']} 8 3000 extra", "unexpected_server_argument"),
+            (f"scan_vtable {ready['vtable_rva']} 8 3000 0x0 extra", "unexpected_server_argument"),
         ):
             err = server.send(bad_line)
             assert err["kind"] == "native_error" and err["payload"]["reason"] == reason and err["payload"]["terminal"] is False, (bad_line, err)

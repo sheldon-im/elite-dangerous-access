@@ -378,13 +378,29 @@ class RadarBridgeCache:
     gunsight_last_walk_mono: float = -1e9
     gunsight_last_locked_handle: int = 0
     last_scan_mono: float = -1e9
+    failing_since: float | None = None  # since when the known radar gives no reading
+    failed_at: float = -1e9  # and the last time it gave none
+    search_from: int = 0  # where the next slice of the search begins; 0 means no search is under way
     scan_cooldown_s: float = 3.0
     invisible_rescan_cooldown_s: float | None = None
     pid: int | None = None
     creation: str | None = None
     build_id: str | None = None
 
+    def carried_over(self) -> RadarBridgeCache:
+        """What stays true when only the collector restarts, which is where the radar is and how far the search got.
+
+        The next read checks that it is the same game process, and the object's type.
+        """
+        return RadarBridgeCache(
+            module_base=self.module_base, radar_vtable_rva=self.radar_vtable_rva, radar_sys_addr=self.radar_sys_addr,
+            last_scan_mono=self.last_scan_mono, search_from=self.search_from, scan_cooldown_s=self.scan_cooldown_s,
+            invisible_rescan_cooldown_s=self.invisible_rescan_cooldown_s,
+            pid=self.pid, creation=self.creation, build_id=self.build_id)
+
     def invalidate(self) -> None:
+        self.failing_since = None
+        self.search_from = 0
         self.radar_sys_addr = None
         self.last_view_idx = None
         self.last_pair_idx = None

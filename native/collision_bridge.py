@@ -548,9 +548,9 @@ def _try_resolve_cw_1hop(
         packet_open = False
         return None, None, True
     except PacketAnchorChanged:
-        return None, None, slab_resolved
+        return None, None, True  # the packet was late or something moved, so try again next time and don't search
     except (NativeReadError, ValueError, KeyError, struct.error):
-        return None, None, False
+        return None, None, slab_resolved
     finally:
         if packet_open:
             _discard_packet(session)

@@ -363,6 +363,9 @@ void compareRegions(const std::vector<Region>& before, const std::vector<Region>
             firstChange.first == before.end() ? nullptr : &*firstChange.first,
             firstChange.second == after.end() ? nullptr : &*firstChange.second);
 }
+// Searches skip guard pages and memory shared with the graphics card. Reading the latter is about 60 times
+// slower than normal memory, and game objects do not live there.
+constexpr DWORD kSearchAvoids = PAGE_GUARD | PAGE_NOCACHE | PAGE_WRITECOMBINE;
 SIZE_T queryMemory(HANDLE process, uint64_t cursor, MEMORY_BASIC_INFORMATION& info) {
     Measure measured(metrics.query);
     return VirtualQueryEx(process, reinterpret_cast<void*>(cursor), &info, sizeof(info));
@@ -866,6 +869,12 @@ int fixture() {
     const uint64_t fixtureOwner = reinterpret_cast<uint64_t>(allocation);
     memcpy(static_cast<char*>(allocation) + 64, &fixtureOwner, sizeof(fixtureOwner));
     const uint64_t table = reinterpret_cast<uint64_t>(fixtureVtable);
+    // Searches must not read these, so an object planted here must never turn up.
+    for (const DWORD kind : {PAGE_WRITECOMBINE, PAGE_NOCACHE}) {
+        auto graphics = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE | kind);
+        require(graphics != nullptr, "fixture_alloc_failed");
+        memcpy(graphics, &table, sizeof(table));
+    }
     DWORD fixtureVtableProtection = 0;
     bool fixtureVtableProtectionChanged = false;
     memcpy(static_cast<char*>(allocation) + 256, &table, sizeof(table));
@@ -1151,7 +1160,7 @@ void scanCandidates(HANDLE process, const Options& o, uint64_t base, uint64_t im
         const uint64_t regionEnd = std::min(end, regionBase + info.RegionSize);
         const DWORD protection = info.Protect & 0xff;
         const bool readable = protection == PAGE_READONLY || protection == PAGE_READWRITE || protection == PAGE_WRITECOPY || protection == PAGE_EXECUTE_READ || protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
-        if (info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || !readable || (info.Protect & PAGE_GUARD)) { ++skipped; cursor = regionEnd; continue; }
+        if (info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || !readable || (info.Protect & kSearchAvoids)) { ++skipped; cursor = regionEnd; continue; }
         const Region scanMapping{regionBase, reinterpret_cast<uint64_t>(info.AllocationBase), info.RegionSize, info.Protect, info.Type};
         cursor = (cursor + 7) & ~7ULL;
         while (cursor + 8 <= regionEnd && !limit()) {
@@ -1201,7 +1210,7 @@ void scanCandidates(HANDLE process, const Options& o, uint64_t base, uint64_t im
     emit("native_scan_summary", "{\"pid\":" + std::to_string(o.pid) + ",\"build_id\":" + quote(o.sha) + ",\"stop_reason\":" + quote(stop) + ",\"next_address\":" + quote(hex(cursor)) + ",\"requested_end\":" + quote(hex(end)) + ",\"bytes_attempted\":" + std::to_string(attempted) + ",\"bytes_read\":" + std::to_string(readBytes) + ",\"snapshot_read_bytes\":" + std::to_string(static_cast<uint64_t>(hits) * o.scanSnapshot * 2) + ",\"queried_regions\":" + std::to_string(queried) + ",\"skipped_regions\":" + std::to_string(skipped) + ",\"read_errors\":" + std::to_string(errors) + ",\"hits\":" + std::to_string(hits) + ",\"elapsed_ms\":" + std::to_string(GetTickCount64() - began) + ",\"alignment\":8,\"memory_type\":\"MEM_PRIVATE\",\"search_complete\":" + (cursor >= end && errors == 0 ? "true" : "false") + ",\"runtime_semantics\":null}");
 }
 int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HANDLE_FILE_INFORMATION& identity, uint64_t base, uint64_t imageSize, const std::function<void()>& alive) {
-    emit("native_server_ready", "{\"protocol\":\"read address size ownerSlot expectedOwner span; read_batch addr:size:slot:owner:span ... (packet only); object address vtableRva offset:size [offset:size ...]; module rva size (packet only); module_batch rva:size ... (packet only); scan_vtable vtableRva [maxHits] [maxMs]; begin maxCommands maxElapsedMs; begin_fast maxCommands maxElapsedMs; end packetId; end_retry packetId; discard packetId; quit\",\"max_read_size\":65536,\"max_owner_span\":67108864,\"max_object_fields\":64,\"packet_protocol\":1,\"packet_fast_mode\":true,\"packet_end_retry\":true,\"packet_discard\":true,\"module_packet_reads\":true,\"read_batch_protocol\":1,\"max_batch_reads\":64,\"max_batch_bytes\":262144,\"max_packet_commands\":12000,\"max_packet_elapsed_ms\":300000,\"packet_requires_pipe\":true,\"identity_pinned\":true,\"vtable_scan_protocol\":1,\"runtime_semantics\":null}");
+    emit("native_server_ready", "{\"protocol\":\"read address size ownerSlot expectedOwner span; read_batch addr:size:slot:owner:span ... (packet only); object address vtableRva offset:size [offset:size ...]; module rva size (packet only); module_batch rva:size ... (packet only); scan_vtable vtableRva [maxHits] [maxMs] [startAddress]; begin maxCommands maxElapsedMs; begin_fast maxCommands maxElapsedMs; end packetId; end_retry packetId; discard packetId; quit\",\"max_read_size\":65536,\"max_owner_span\":67108864,\"max_object_fields\":64,\"packet_protocol\":1,\"packet_fast_mode\":true,\"packet_end_retry\":true,\"packet_discard\":true,\"module_packet_reads\":true,\"read_batch_protocol\":1,\"max_batch_reads\":64,\"max_batch_bytes\":262144,\"max_packet_commands\":12000,\"max_packet_elapsed_ms\":300000,\"packet_requires_pipe\":true,\"identity_pinned\":true,\"vtable_scan_protocol\":1,\"vtable_scan_resume\":true,\"runtime_semantics\":null}");
     uint64_t commandId = 0;
     PacketScope packet;
     ServerInput input;
@@ -1390,6 +1399,12 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                     maxMs = parseU64Ascii(msText);
                     if (!maxMs || maxMs > 15000) throw Error("scan_vtable_max_ms_invalid");
                 }
+                uint64_t startAddress = 0;
+                std::string_view startText;
+                if (nextAsciiToken(rest, startText)) {
+                    startAddress = parseU64Ascii(startText);
+                    if (startAddress & 7ULL) throw Error("scan_vtable_start_invalid");
+                }
                 if (nextAsciiToken(rest, extra)) throw Error("unexpected_server_argument");
                 if (vtableRva >= imageSize || imageSize - vtableRva < 8)
                     throw Error("scan_vtable_rva_outside_image");
@@ -1400,7 +1415,9 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                 GetSystemInfo(&system);
                 const uint64_t maxApp = reinterpret_cast<uint64_t>(system.lpMaximumApplicationAddress);
                 const uint64_t end = maxApp == std::numeric_limits<uint64_t>::max() ? maxApp : maxApp + 1;
-                uint64_t cursor = reinterpret_cast<uint64_t>(system.lpMinimumApplicationAddress);
+                // A caller that searches in slices passes the next_address of the slice before.
+                uint64_t cursor = std::max(startAddress, reinterpret_cast<uint64_t>(system.lpMinimumApplicationAddress));
+                if (cursor >= end) throw Error("scan_vtable_start_invalid");
                 const uint64_t target = base + vtableRva;
                 const uint64_t began = GetTickCount64();
                 uint64_t scannedBytes = 0;
@@ -1411,6 +1428,7 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                 bool hitLimit = false;
                 bool timeLimit = false;
                 bool queryStopped = false;
+                bool onePage = false;  // after a failed read, look for the bad page one page at a time
                 size_t regionCount = 0;
                 while (cursor < end) {
                     if (hits.size() >= maxHits) { hitLimit = true; break; }
@@ -1425,17 +1443,20 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                     }
                     const uint64_t regionEnd = std::min(end, regionBase + info.RegionSize);
                     const DWORD protect = info.Protect & 0xff;
-                    if (info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || protect != PAGE_READWRITE || (info.Protect & PAGE_GUARD)) {
+                    if (info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || protect != PAGE_READWRITE || (info.Protect & kSearchAvoids)) {
                         cursor = regionEnd;
                         continue;
                     }
                     uint64_t pos = (cursor + 7ULL) & ~7ULL;
                     size_t chunkCount = 0;
+                    bool regionChanged = false;
                     while (pos + 8 <= regionEnd) {
+                        cursor = pos;
                         if (hits.size() >= maxHits) { hitLimit = true; break; }
                         if (GetTickCount64() - began >= maxMs) { timeLimit = true; break; }
                         if ((chunkCount++ & 31U) == 31U) alive();
-                        const size_t length = static_cast<size_t>(std::min<uint64_t>(regionEnd - pos, kChunkSize) & ~7ULL);
+                        const uint64_t most = onePage ? 4096 - (pos & 4095ULL) : kChunkSize;
+                        const size_t length = static_cast<size_t>(std::min<uint64_t>(regionEnd - pos, most) & ~7ULL);
                         if (length < 8) break;
                         SIZE_T actual = 0;
                         BOOL ok = FALSE;
@@ -1443,11 +1464,7 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                             Measure measured(metrics.rpm);
                             ok = ReadProcessMemory(process, reinterpret_cast<void*>(pos), chunk.data(), length, &actual);
                         }
-                        if (!ok || actual < 8) {
-                            alive();
-                            pos += length;
-                            continue;
-                        }
+                        if (!ok) alive();
                         metrics.bytesRead += actual;
                         const size_t usable = static_cast<size_t>(actual) & ~static_cast<size_t>(7);
                         scannedBytes += usable;
@@ -1463,6 +1480,7 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                                 if (verified == target) {
                                     hits.push_back(candidate);
                                     if (hits.size() >= maxHits) {
+                                        cursor = candidate + 8;
                                         hitLimit = true;
                                         break;
                                     }
@@ -1473,14 +1491,25 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                             }
                         }
                         if (hitLimit) break;
+                        if (!ok) {
+                            // The game released or protected a page meanwhile. Look at the map again, go on after what
+                            // was read, and step over a page only when it can't be read by itself.
+                            cursor = usable || !onePage ? pos + usable : pos + length;
+                            onePage = !usable && !onePage;
+                            regionChanged = true;
+                            break;
+                        }
+                        onePage = false;
                         pos += length;
                     }
                     if (hitLimit || timeLimit) break;
-                    cursor = regionEnd;
+                    if (!regionChanged) cursor = regionEnd;
                 }
                 checkedIdentity();
                 const uint64_t elapsedMs = GetTickCount64() - began;
                 const bool complete = !hitLimit && !timeLimit && !queryStopped && cursor >= end;
+                // Zero means there is nothing left to search after this slice.
+                const uint64_t nextAddress = (hitLimit || timeLimit) && cursor < end ? cursor : 0;
                 payloadBuf.clear();
                 payloadBuf += "{\"command_id\":";
                 payloadBuf += std::to_string(commandId);
@@ -1503,7 +1532,9 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                 payloadBuf += std::to_string(elapsedMs);
                 payloadBuf += ",\"complete\":";
                 payloadBuf += (complete ? "true" : "false");
-                payloadBuf += ",\"runtime_semantics\":null}";
+                payloadBuf += ",\"next_address\":\"";
+                appendHexU64(payloadBuf, nextAddress);
+                payloadBuf += "\",\"runtime_semantics\":null}";
                 emitFast("native_vtable_scan", payloadBuf, true);
                 continue;
             }
