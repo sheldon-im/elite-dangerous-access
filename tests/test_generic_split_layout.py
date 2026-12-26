@@ -418,6 +418,92 @@ class GenericSplitScreenLayoutTests(unittest.TestCase):
         self.assertEqual(hit['focused_index'], 0)
         self.assertEqual(hit['texts'], ('Seat Open',))
 
+    def test_focus_manager_fire_group_selector_delegates_to_fire_group_row_ko_and_en(self):
+        # Regression: FocusManager._currentFocus on FireGroupSelector (with either no boolean
+        # focus slot or _inFocus=True) must delegate to FireGroupRow's check_fire_group_row_focus,
+        # never reading bare '1'/'2' or weapon name alone without group and state.
+        for sel_values in ({'_currentState': 1}, {'_inFocus': True, '_currentState': 1}):
+            b = _TreeBuilder()
+            root = b.container(None, 'root1', 'CockpitInternalPanelApp', values={'isOpen': True, 'isClosing': False})
+            panel = b.container(root, 'fireGroupManagementPanel', 'components.fireGroups::FireGroupManagementPanel')
+            row = b.container(panel, None, 'components.fireGroups::FireGroupRow')
+            b.label(row, 'Burst Laser', 'moduleName')
+            cell0 = b.container(row, None, 'components.fireGroups::FireGroupSelector', values=sel_values)
+            b.container(cell0, 'focusIndicator', None, visible=True)
+            b.label(cell0, '1')
+            cell1 = b.container(row, None, 'components.fireGroups::FireGroupSelector', values={'_currentState': 0})
+            b.container(cell1, 'focusIndicator', None, visible=False)
+
+            fm_it = 0x7777
+            fm_inst = 0x8000
+            ancs = (
+                (b.nodes[root], 'CockpitInternalPanelApp'),
+                (b.nodes[panel], 'components.fireGroups::FireGroupManagementPanel'),
+                (b.nodes[row], 'components.fireGroups::FireGroupRow'),
+            )
+            fm_entry = {
+                'fm_cls': 0x7000, 'fm_cls_slot': 0x7008, 'inst_offset': 0x10,
+                'fm_inst': fm_inst, 'fm_inst_slot': 0x7010, 'fm_it': fm_it,
+                'cf_offset': 0x58, 'root_display': root,
+            }
+            for lang, exp_group, exp_state in (('ko', '그룹 A', '1차 발사'), ('en', 'group A', 'primary fire')):
+                with self.subTest(sel_values=sel_values, lang=lang), use_language(lang):
+                    io = Mock()
+                    io.session = Mock(supports_read_batch=True, build_id=BUILD_ID)
+                    io.read_many = Mock(side_effect=[
+                        [
+                            struct.pack('<Q', fm_inst),
+                            struct.pack('<Q', fm_it),
+                            struct.pack('<Q', b.objs[cell0]['as3']),
+                        ],
+                        RuntimeError('synthetic_no_raw_batch'),
+                    ])
+                    graph = b.build(io=io)
+                    with patch('native.scaleform.focus_manager._resolve_focus_manager_for_root', return_value=fm_entry), \
+                         patch('native.scaleform.focus_manager._resolve_ancestors_fast', return_value=(ancs, 'fireGroupManagementPanel', 'Fire Groups', None, 0)):
+                        hit = _read_focus_via_focus_manager(
+                            graph,
+                            chain={'root': hex(root), 'holder': hex(0x9000)},
+                            root=b.objs[root],
+                            root_class='CockpitInternalPanelApp',
+                            cache=UISessionCache(),
+                        )
+                    self.assertIsNotNone(hit)
+                    self.assertEqual(hit['control_name'], 'fire_group_col_0')
+                    self.assertEqual(hit['control_class'], 'components.fireGroups::FireGroupSelector')
+                    self.assertEqual(hit['texts'], ('Burst Laser', exp_group, exp_state))
+
+    def test_focus_manager_slotless_fallback_never_hijacks_registered_roots(self):
+        b = _TreeBuilder()
+        root = b.container(None, 'root1', 'CockpitInternalPanelApp', values={'isOpen': True, 'isClosing': False})
+        item = b.container(root, None, 'components::CustomSelector', values={'_enabled': True})
+        b.label(item, 'Raw Cell')
+        fm_it = 0x7777
+        fm_inst = 0x8000
+        io = Mock()
+        io.session = Mock(supports_read_batch=True, build_id=BUILD_ID)
+        io.read_many = Mock(return_value=[
+            struct.pack('<Q', fm_inst),
+            struct.pack('<Q', fm_it),
+            struct.pack('<Q', b.objs[item]['as3']),
+        ])
+        graph = b.build(io=io)
+        fm_entry = {
+            'fm_cls': 0x7000, 'fm_cls_slot': 0x7008, 'inst_offset': 0x10,
+            'fm_inst': fm_inst, 'fm_inst_slot': 0x7010, 'fm_it': fm_it,
+            'cf_offset': 0x58, 'root_display': root,
+        }
+        with patch('native.scaleform.focus_manager._resolve_focus_manager_for_root', return_value=fm_entry), \
+             patch('native.scaleform.focus_manager._resolve_ancestors_fast', return_value=(((b.nodes[root], 'CockpitInternalPanelApp'),), None, None, None, None)):
+            hit = _read_focus_via_focus_manager(
+                graph,
+                chain={'root': hex(root), 'holder': hex(0x9000)},
+                root=b.objs[root],
+                root_class='CockpitInternalPanelApp',
+                cache=UISessionCache(),
+            )
+        self.assertIsNone(hit)
+
 
 if __name__ == '__main__':
     unittest.main()

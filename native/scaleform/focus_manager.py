@@ -15,7 +15,7 @@ from native.scaleform.focus_popups import (
     _check_hud_popup_focus,
 )
 from native.scaleform.focus_walk import _walk_focus_tree
-from native.scaleform.labels import _is_interactive_control_class, _short_class_name
+from native.scaleform.labels import ROOT_PRIORITY, _is_interactive_control_class, _short_class_name
 from native.scaleform.memory import (
     _cached_class_name,
     _display_node_with_name,
@@ -583,6 +583,21 @@ def _read_focus_via_focus_manager(
             section_name=section_name, section_label=section_label,
             popup_label=popup_label, focused_index=focused_index,
         ))
+    fg_row = next(
+        ((idx, a_node) for idx in range(len(ancestors) - 1, -1, -1)
+         for a_node, a_cls in (ancestors[idx],)
+         if _short_class_name(a_cls) == 'FireGroupRow'),
+        None,
+    )
+    if fg_row is not None:
+        fg_idx, fg_node = fg_row
+        return _attach_gate(check_fire_group_row_focus(
+            graph, fg_node, cache=cache, ancestors=ancestors[:fg_idx],
+            section_name=section_name, section_label=section_label,
+            popup_label=popup_label, focused_index=focused_index,
+        ))
+    if short_cls == 'FireGroupSelector':
+        return None
 
     is_list_container = short_cls in (
         'VerticleScrollingList', 'ScrollingList', 'HorizontalScrollingList',
@@ -631,10 +646,16 @@ def _read_focus_via_focus_manager(
         )
         if walk_hit is not None:
             return _attach_gate(walk_hit)
-    # Fail-closed fallback: FocusManager._currentFocus is Scaleform's authoritative focus target.
-    # If an interactive control lacks all standard boolean focus slots (f_self is None, not False),
-    # extract directly once child traversal yields nothing.
+    # Fail-closed fallback for unregistered generic_ui roots only: FocusManager._currentFocus is
+    # Scaleform's authoritative focus target. Registered screens rely on verified _walk_focus_tree
+    # / parent-delegated handlers when FocusManager lands on a slotless child (f_self is None).
+    has_parent_focus_handler = any(
+        _short_class_name(a_cls) in _LINEAR_FOCUS_HANDLER_FIELDS
+        for _a, a_cls in ancestors
+    )
     if (f_self is None
+            and (not root_class or root_class not in ROOT_PRIORITY)
+            and not has_parent_focus_handler
             and not _is_outer_layout_wrapper(foc_cls)
             and _is_interactive_control_class(short_cls)):
         hit = _extract_focused_node_hit(
