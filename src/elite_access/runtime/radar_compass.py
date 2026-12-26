@@ -460,6 +460,7 @@ class RadarCompassMixin:
         enqueue_speech: bool = True,
     ) -> None:
         self._latest_raw_compass_snap = effective
+        self._latest_raw_compass_snap_mono = time.monotonic() if effective is not None else 0.0
         self._latest_scoop_reference = (effective, time.monotonic())
         flags = getattr(self, '_cached_flight_flags', None)
         if not isinstance(flags, dict):
@@ -477,6 +478,7 @@ class RadarCompassMixin:
             docked=bool(flags.get('docked', False)),
             landed=bool(flags.get('landed', False)),
             interdicted=bool(flags.get('interdicted', False)),
+            docking_computer=bool(getattr(self, '_docking_computer_active', False)),
             cargo_scoop=bool(flags.get('cargo_scoop', False)),
             hardpoints=bool(flags.get('hardpoints', False)),
             hud_analysis_mode=bool(flags.get('hud_analysis_mode', False)),
@@ -489,8 +491,13 @@ class RadarCompassMixin:
             radar_has_armed=has_armed,
             radar_target_is_ship=target_is_ship,
             in_range=bool(flags.get('combat_in_range', False)),
+            mining_sonar_enabled=bool(getattr(self, '_mining_sonar_enabled', False)),
+            in_planetary_ring=bool(getattr(self, '_mining_sonar_in_ring', False)),
         )
         self._last_beacon_mode_decision = decision
+        mining_sonar = getattr(self, 'mining_sonar', None)
+        if mining_sonar is not None:
+            mining_sonar.update_context(arbiter_allows=decision.allow_mining_sonar)
 
         combat_audio = getattr(self, 'combat_audio', None)
         combat_audio_ready = bool(combat_audio is not None and combat_audio.enabled)
@@ -569,7 +576,7 @@ class RadarCompassMixin:
                     reset_cd(drain_speech=True)
 
         if sb is not None:
-            sb.update_compass(effective)
+            sb.update_compass(None if decision.is_mining else effective)
 
         ca = getattr(self, 'compass_align', None)
         if ca is not None:
@@ -642,6 +649,9 @@ class RadarCompassMixin:
     def _on_collision_sample(self, snapshot) -> None:
         self._latest_collision_snap = snapshot
         self._latest_collision_snap_mono = time.monotonic() if snapshot is not None else 0.0
+        feed_pose = getattr(self, '_feed_mining_sonar_pose', None)
+        if callable(feed_pose):
+            feed_pose(snapshot, from_callback=True)
         self._collision_samples.put(snapshot)
 
     def _on_radar_sample(self, snapshot) -> None:
@@ -696,6 +706,13 @@ class RadarCompassMixin:
                             self._push_effective_compass_to_assists(resolved, from_callback=True)
                         except TypeError:
                             self._push_effective_compass_to_assists(resolved)
+        elif (
+            bool(getattr(self, '_mining_sonar_enabled', False))
+            and bool(getattr(self, '_mining_sonar_in_ring', False))
+        ):
+            re_eval = getattr(self, '_refresh_mining_arbiter_from_callback', None)
+            if callable(re_eval):
+                re_eval()
 
     def _fresh_heat_pct(self, *, max_age_s: float = 10.0) -> float | None:
         ship_snap = self._latest_ship_state_snapshot()

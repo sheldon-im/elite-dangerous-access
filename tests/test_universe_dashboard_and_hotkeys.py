@@ -832,6 +832,44 @@ class UniverseDashboardAndHotkeyTests(unittest.TestCase):
         dash_nav._cat_index = len(dash_nav._CATEGORY_SPECS) - 1
         self.assertTrue(DashboardHelpersMixin._command_targets_universe_tab(dash_nav, 'toggle', True))
 
+    def test_refinery_detail_includes_hopper_and_humanize_resource_fails_closed_on_raw_tokens(self) -> None:
+        from elite_access.universe_briefing import humanize_resource_name
+
+        self.assertEqual(humanize_resource_name('$UNKNOWN_ORE_TOKEN;'), '')
+        self.assertEqual(humanize_resource_name('platinum'), 'Platinum')
+        self.assertEqual(humanize_resource_name('lowtemperaturediamond'), 'Low Temperature Diamonds')
+
+        now = datetime(2026, 12, 15, 5, 0, tzinfo=timezone.utc)
+        engine = AccessibilityEngine(now=lambda: now)
+        hopper_only_df = DataFlowSnapshot(
+            refinery=RefineryView(
+                installed=True,
+                capacity=6,
+                bins=(RefineryBinView(name='', fill_pct=0),),
+                hopper=(RefineryBinView(name='platinum', fill_pct=35),),
+                unallocated=(),
+            ),
+        )
+        dash = ShipDashboard(engine, data_flow_snapshot_getter=lambda: hopper_only_df)
+        for lang, expected_hopper, empty_fallback in (
+            ('ko', '호퍼 Platinum 35%', '모든 정제 칸 비어 있음'),
+            ('en', 'Hopper Platinum 35%', 'All refinery bins empty'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                item = {it.id: it for it in dash._build_category_items('universe_mining')}['um.refinery']
+                self.assertIn(expected_hopper, item.detail_text or '')
+                self.assertNotIn(empty_fallback, item.detail_text or '')
+
+        # Ignore list with only un-humanizable raw tokens fails closed cleanly (no empty commas)
+        raw_ign_df = DataFlowSnapshot(
+            ignore_list=ResourceIgnoreListView(ignored_resources=('$Unknown_One;', '$Unknown_Two;')),
+        )
+        dash_ign = ShipDashboard(engine, data_flow_snapshot_getter=lambda: raw_ign_df)
+        for lang, expected_unavail in (('ko', '확인 불가'), ('en', 'Unavailable')):
+            with self.subTest(lang=lang, check='raw_ignore'), use_language(lang):
+                ign_item = {it.id: it for it in dash_ign._build_category_items('universe_mining')}['um.ignore_list']
+                self.assertEqual(ign_item.value_text, expected_unavail)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -345,16 +345,18 @@ def format_settings_saved_log(settings: LauncherSettings) -> str:
     horizon_txt = i18n.pick('켜짐', 'on') if settings.horizon_beacon_enabled else i18n.pick('꺼짐', 'off')
     proximity_txt = i18n.pick('켜짐', 'on') if settings.proximity_audio_enabled else i18n.pick('꺼짐', 'off')
     avoid_txt = i18n.pick('켜짐', 'on') if settings.post_jump_avoidance_enabled else i18n.pick('꺼짐', 'off')
+    mining_txt = i18n.pick('켜짐', 'on') if settings.mining_sonar_enabled else i18n.pick('꺼짐', 'off')
     eddn_txt = i18n.pick('켜짐', 'on') if settings.eddn_enabled else i18n.pick('꺼짐', 'off')
     update_txt = i18n.pick('켜짐', 'on') if settings.auto_check_updates else i18n.pick('꺼짐', 'off')
     return i18n.t(
-        '설정을 저장했습니다 (안내량={verbosity}, 언어={language}, 수평 유도음={horizon}, 근접 오디오 알림={proximity}, 항성 자동 회피={post_jump}, EDDN 기여={eddn}, 자동 업데이트 확인={auto_update}).',
-        'Settings saved (verbosity={verbosity}, language={language}, horizon beacon={horizon}, proximity audio={proximity}, post-jump avoidance={post_jump}, EDDN={eddn}, auto-update check={auto_update}).',
+        '설정을 저장했습니다 (안내량={verbosity}, 언어={language}, 수평 유도음={horizon}, 근접 오디오 알림={proximity}, 항성 자동 회피={post_jump}, 채굴 소나={mining_sonar}, EDDN 기여={eddn}, 자동 업데이트 확인={auto_update}).',
+        'Settings saved (verbosity={verbosity}, language={language}, horizon beacon={horizon}, proximity audio={proximity}, post-jump avoidance={post_jump}, mining sonar={mining_sonar}, EDDN={eddn}, auto-update check={auto_update}).',
         verbosity=settings.verbosity,
         language=language_label(settings.language),
         horizon=horizon_txt,
         proximity=proximity_txt,
         post_jump=avoid_txt,
+        mining_sonar=mining_txt,
         eddn=eddn_txt,
         auto_update=update_txt,
     )

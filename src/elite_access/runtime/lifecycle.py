@@ -347,6 +347,10 @@ class LifecycleMixin:
         self._pending_settings_ops.put(('horizon_beacon', bool(enabled)))
         self._wake_provider()
 
+    def set_mining_sonar_enabled(self, enabled: bool) -> None:
+        self._pending_settings_ops.put(('mining_sonar', bool(enabled)))
+        self._wake_provider()
+
     def set_post_jump_avoidance_enabled(self, enabled: bool) -> None:
         self._pending_settings_ops.put(('post_jump_avoidance', bool(enabled)))
         self._wake_provider()
@@ -382,6 +386,9 @@ class LifecycleMixin:
                 self._horizon_beacon_enabled = bool(value.horizon_beacon_enabled)
                 if self.horizon_beacon is not None:
                     self.horizon_beacon.set_enabled(self._horizon_beacon_enabled)
+                self._mining_sonar_enabled = bool(value.mining_sonar_enabled)
+                if getattr(self, 'mining_sonar', None) is not None:
+                    self.mining_sonar.set_enabled(self._mining_sonar_enabled)
                 self._proximity_audio_enabled = bool(value.proximity_audio_enabled)
                 if self.proximity_beacon is not None:
                     self.proximity_beacon.set_enabled(self._proximity_audio_enabled)
@@ -414,6 +421,11 @@ class LifecycleMixin:
                 self._horizon_beacon_enabled = bool(value)
                 if self.horizon_beacon is not None:
                     self.horizon_beacon.set_enabled(self._horizon_beacon_enabled)
+                changed = True
+            elif kind == 'mining_sonar':
+                self._mining_sonar_enabled = bool(value)
+                if getattr(self, 'mining_sonar', None) is not None:
+                    self.mining_sonar.set_enabled(self._mining_sonar_enabled)
                 changed = True
             elif kind == 'post_jump_avoidance':
                 self._post_jump_avoidance_enabled = bool(value)

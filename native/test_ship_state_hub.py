@@ -1511,6 +1511,23 @@ class TestShipStateHub(unittest.TestCase):
                 self.assertEqual(snap_k_swap.ship_entity_addr, new_ship_entity)
                 self.assertFalse(snap_k_swap.mining.controllers_observed)
                 self.assertEqual(snap_k_swap.mining.controllers, ())
+
+                # If ship entity changes AND mining read returns None (SMC=0 + DCM error), MUST clear prev.mining to None
+                sess.put_heap(fm_slab, fm_buf)
+                sess.put_heap(smc_slab, smc_buf)
+                sess.put_module(dcm_sp.pool_rva + dcm_sp.slab_offset, struct.pack('<Q', dcm_slab))
+                swap_none_hub = ShipStateHub()
+                snap_sn1 = swap_none_hub.read_snapshot(sess, sess.game, include_status=False, include_telemetry=True)
+                assert snap_sn1 is not None and snap_sn1.mining is not None
+                self.assertEqual(len(snap_sn1.mining.controllers), 2)
+                sess.put_heap(fm_slab, fm_swap)
+                sess.put_module(smc_sp.pool_rva + smc_sp.slab_offset, struct.pack('<Q', 0))
+                sess.put_module(dcm_sp.pool_rva + dcm_sp.slab_offset, struct.pack('<Q', 0x21000099000))
+                snap_sn2 = swap_none_hub.read_snapshot(sess, sess.game, include_status=False, include_telemetry=True)
+                assert snap_sn2 is not None
+                self.assertEqual(snap_sn2.ship_entity_addr, new_ship_entity)
+                self.assertIsNone(snap_sn2.mining)
+
                 # Restore original ship entity buffers for out-of-ship test below
                 sess.put_heap(fm_slab, fm_buf)
                 sess.put_heap(smc_slab, smc_buf)

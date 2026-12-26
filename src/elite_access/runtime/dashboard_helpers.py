@@ -495,6 +495,8 @@ class DashboardHelpersMixin:
         )
         last_mode_dec = getattr(self, '_last_beacon_mode_decision', None)
         beacon_combat = bool(last_mode_dec is not None and getattr(last_mode_dec, 'is_combat', False))
+        rad_fn = getattr(self, '_radar_combat_flags', None)
+        rad_combat_flags = rad_fn() if callable(rad_fn) else (False, False, False, False)
         return (
             rev,
             dash_open,
@@ -502,6 +504,8 @@ class DashboardHelpersMixin:
             self._near_body_for_escape,
             bool(compass_streaming),
             beacon_combat,
+            rad_combat_flags,
+            bool(getattr(self, '_docking_computer_active', False)),
             bool(post_jump_active),
             self._prev_fsd_jump_flag,
             bool(getattr(self, '_star_blocks_forward_path', False)),
@@ -509,6 +513,8 @@ class DashboardHelpersMixin:
             prox_or_impact,
             star_obscured_armed,
             self._horizon_beacon_enabled,
+            bool(getattr(self, '_mining_sonar_enabled', False)),
+            bool(getattr(self, '_mining_sonar_in_ring', False)),
             self._orbital_monitor_active,
             self._orbital_hud_live,
             bool(getattr(self, '_docking_granted_active', False)),

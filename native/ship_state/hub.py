@@ -495,7 +495,10 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
                             pkt_updates[k] = v
                     eff_st = st_live if st_live is not None else (self._latest.status if self._latest is not None else None)
                     out_of_main_ship = eff_st is not None and not bool(eff_st.flags & (1 << 24))
-                    if out_of_main_ship and tele.get('mining') is None:
+                    same_ship_entity = (
+                        saved_player_ent == 0 or saved_player_ent == self._player_ship_entity
+                    )
+                    if (out_of_main_ship or not same_ship_entity) and tele.get('mining') is None:
                         pkt_updates['mining'] = None
                     elif (
                         'mining' in pkt_updates
@@ -503,9 +506,6 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
                         and not getattr(pkt_updates['mining'], 'controllers_observed', True)
                     ):
                         prev_mining = self._latest.mining if self._latest is not None else None
-                        same_ship_entity = (
-                            saved_player_ent == 0 or saved_player_ent == self._player_ship_entity
-                        )
                         if (
                             not out_of_main_ship
                             and same_ship_entity

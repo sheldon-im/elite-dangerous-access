@@ -117,6 +117,13 @@ def humanize_resource_name(raw: str | None) -> str:
     low = key.lower()
     if low in _OFFICIAL_COMMODITY_NAMES:
         return _OFFICIAL_COMMODITY_NAMES[low]
+    if '$' in key or ';' in key:
+        key = clean_frontier_text(key)
+        if not key:
+            return ''
+        low = key.lower()
+        if low in _OFFICIAL_COMMODITY_NAMES:
+            return _OFFICIAL_COMMODITY_NAMES[low]
     if key.islower():
         return key.replace('_', ' ').title()
     return key

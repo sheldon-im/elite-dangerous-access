@@ -358,6 +358,29 @@ class DashboardTacticalSyncMixin:
 
         # Combat & survival Scaleform HUD monitor (HUDRing, TargetSights, Interdiction, FuelScoop, Notifications, HyperspaceInfo)
         hardpoints_now = _is_true('controls.hardpoints')
+
+        # Pure-RPM 3D Mining Asteroid Sonar (evaluated BEFORE cs/radar intervals so combat
+        # preemption immediately updates _last_beacon_mode_decision and cadence in one pass).
+        sync_ms = getattr(self, '_sync_mining_sonar_context', None)
+        mining_sonar_fast_pose = bool(sync_ms(
+            in_game_now=in_game_now,
+            vehicle_ctx=vehicle_ctx,
+            docked_now=docked_now,
+            landed_now=landed_now,
+            supercruise_now=supercruise_now,
+            fsd_jump_now=_is_true('flight.fsd_jump'),
+            glide_now=_is_true('flight.glide_mode'),
+            interdicted_now=interdicted_now,
+            docking_comp_now=bool(getattr(self, '_docking_computer_active', False)),
+            cargo_scoop_now=cargo_scoop_now,
+            hardpoints_now=hardpoints_now,
+            analysis_mode_now=_is_true('controls.hud_analysis_mode'),
+            in_danger_now=_is_true('warning.danger'),
+            gui_focus=gui_focus,
+            dash_open=dash_open,
+            beacons_fg=beacons_fg,
+        )) if callable(sync_ms) else False
+
         want_cs_monitor = (
             in_game_now
             and isinstance(self.provider, UIProvider)
@@ -369,8 +392,8 @@ class DashboardTacticalSyncMixin:
         desired_cs_read_combat = not supercruise_now
         desired_cs_interval = (
             0.45
-            if (interdicted_now or hardpoints_now or scooping_now or fsd_charging_now)
-            else 1.1
+            if (interdicted_now or scooping_now or fsd_charging_now or (hardpoints_now and not mining_sonar_fast_pose))
+            else (1.8 if mining_sonar_fast_pose else 1.1)
         )
         cs_mon_active = bool(getattr(self, '_cs_monitor_active', False))
         cur_cs_iv = getattr(self, '_cs_monitor_interval_s', 1.1)
@@ -411,13 +434,19 @@ class DashboardTacticalSyncMixin:
             and gui_focus in (None, 0)
             and not dash_open
         )
+        desired_col_interval = 0.05 if mining_sonar_fast_pose else 0.28
         col_mon_active = bool(getattr(self, '_collision_monitor_active', False))
-        if isinstance(self.provider, UIProvider) and want_collision_monitor != col_mon_active:
+        cur_col_iv = getattr(self, '_collision_monitor_interval_s', 0.28)
+        if isinstance(self.provider, UIProvider) and (
+            want_collision_monitor != col_mon_active
+            or (want_collision_monitor and desired_col_interval != cur_col_iv)
+        ):
             self._collision_monitor_active = want_collision_monitor
+            self._collision_monitor_interval_s = desired_col_interval
             self.provider.set_collision_monitoring(
                 want_collision_monitor,
                 callback=(self._on_collision_sample if want_collision_monitor else None),
-                interval_s=getattr(self, '_collision_monitor_interval_s', 0.28),
+                interval_s=desired_col_interval,
             )
             if not want_collision_monitor:
                 prox_b = getattr(self, 'proximity_beacon', None)
@@ -449,8 +478,13 @@ class DashboardTacticalSyncMixin:
             or (star_adv_ctx is not None and star_adv_ctx.is_obscured_armed())
         )
         last_mode_dec = getattr(self, '_last_beacon_mode_decision', None)
+        mining_peaceful = bool(
+            mining_sonar_fast_pose
+            and not (last_mode_dec is not None and getattr(last_mode_dec, 'is_combat', False))
+        )
         in_combat_tracking = bool(
             not supercruise_now
+            and not mining_peaceful
             and (
                 hardpoints_now
                 or (last_mode_dec is not None and getattr(last_mode_dec, 'is_combat', False))
@@ -468,6 +502,8 @@ class DashboardTacticalSyncMixin:
         )
         if beacon_tracking_active and in_combat_tracking:
             desired_radar_interval = 0.05
+        elif mining_peaceful:
+            desired_radar_interval = 0.35
         elif want_fast_radar_target:
             desired_radar_interval = 0.12
         elif star_hot_or_obscured or hardpoints_now:

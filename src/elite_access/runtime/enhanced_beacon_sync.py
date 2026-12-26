@@ -153,6 +153,7 @@ class EnhancedBeaconSyncMixin:
                 countdown.reset()
             self._latest_enhanced_solution = None
             self._latest_raw_compass_snap = self._latest_scoop_reference = None
+            self._latest_raw_compass_snap_mono = 0.0
             self._scoop_filter_beacon = self._scoop_filter_alerts = None
             self._latest_collision_snap = None
             self._latest_collision_snap_mono = 0.0
@@ -583,9 +584,12 @@ class EnhancedBeaconSyncMixin:
                 if preserve_escape_vec
                 else (solution.guided_snapshot if solution.guided_snapshot is not None else raw_cmp)
             )
+            mining_mode_now = bool(dec is not None and getattr(dec, 'is_mining', False))
             if sb is not None:
                 sb.set_duck_scale(1.0 if preserve_escape_vec else solution.beacon_duck_scale)
-                if not (combat_mode_now and compass_snap is None):
+                if mining_mode_now:
+                    sb.update_compass(None)
+                elif not (combat_mode_now and compass_snap is None):
                     sb.update_compass(
                         effective_cmp,
                         suppress_lock_chime=(False if preserve_escape_vec else solution.detour_active),
