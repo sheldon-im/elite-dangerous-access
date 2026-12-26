@@ -851,6 +851,20 @@ class ShipDashboard:
                 if e and e.status in {'current', 'last_known'} and e.value:
                     loc_parts.append(f'{e.label} {e.value}')
             loc_text = ', '.join(loc_parts) if loc_parts else pick('확인 불가', 'Unavailable')
+            sys_meta_data: dict[str, Any] = {}
+            for state_k, payload_k in (
+                ('location.star_class', 'StarClass'),
+                ('location.system_security', 'SystemSecurity'),
+                ('location.system_allegiance', 'SystemAllegiance'),
+                ('location.system_economy', 'SystemEconomy'),
+                ('location.system_population', 'Population'),
+            ):
+                ent = by_id.get(state_k)
+                if ent and ent.status in {'current', 'last_known'} and ent.value is not None:
+                    sys_meta_data[payload_k] = ent.value
+            from .system_overview import format_system_overview
+            sys_overview = format_system_overview(sys_meta_data)
+            loc_detail = f'{loc_text}. {sys_overview}' if sys_overview else None
             def _flag_true(state_key: str) -> bool:
                 return self._entry_flag_true(by_id.get(state_key))
 
@@ -957,7 +971,7 @@ class ShipDashboard:
                 DashboardItem('sum.vehicle', pick('탑승 상태', 'Vehicle'), self._status_text(by_id.get('context.vehicle'))),
                 DashboardItem('sum.panel', pick('현재 패널', 'Active panel'), panel_text),
                 DashboardItem('sum.ship', pick('함선', 'Ship'), ship_text),
-                DashboardItem('sum.location', pick('현재 위치', 'Location'), loc_text),
+                DashboardItem('sum.location', pick('현재 위치', 'Location'), loc_text, detail_text=loc_detail),
                 DashboardItem('sum.flight', pick('비행 상태', 'Flight status'), flight_text),
                 DashboardItem('sum.warnings', pick('경고', 'Warnings'), warn_text),
             ]
