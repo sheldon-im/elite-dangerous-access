@@ -292,9 +292,7 @@ class _DefaultScaleformReader:
     def _ensure_data_hub(self):
         if self._data_hub is None:
             ship_hub = self._ensure_ship_hub()
-            self._data_hub = _loader._data_flow_hub_mod().DataFlowHub(
-                status_bridge=ship_hub.status_bridge,
-            )
+            self._data_hub = _loader._data_flow_hub_mod().DataFlowHub(status_bridge=ship_hub.status_bridge)
         return self._data_hub
 
     def read_data_flow_snapshot(
@@ -775,11 +773,7 @@ class _DefaultScaleformReader:
             self._universe_hub = None
         if session is None:
             self._close_pending = False
-            return ProviderStopProof(
-                no_attach_verified=True,
-                recovery_required=False,
-                detail='ui_provider_collector_not_opened',
-            )
+            return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='ui_provider_collector_not_opened')
         try:
             session.__exit__(None, None, None)
         except Exception as error:
@@ -797,8 +791,4 @@ class _DefaultScaleformReader:
             return ProviderStopProof(pending_jobs=1, detail='ui_provider_close_incomplete')
         self._session = None
         self._close_pending = False
-        return ProviderStopProof(
-            no_attach_verified=True,
-            recovery_required=False,
-            detail='read_only_collector_closed_no_game_exit_requested',
-        )
+        return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='read_only_collector_closed_no_game_exit_requested')
