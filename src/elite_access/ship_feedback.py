@@ -17,6 +17,7 @@ from .i18n import format_credits, format_tons, pick, plural_en, t
 from .post_jump_avoidance_helpers import format_post_jump_arrival_lead
 from .protocol import Observation, SpeechMessage
 from .state_catalog import state_entry_value
+from .system_overview import format_system_overview, resolve_arrival_star_class
 
 
 _CAMEL_BOUNDARY_RE = re.compile(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
@@ -195,6 +196,7 @@ class ShipOperationFeedback:
         self._heat_damage_count = 0
         self._last_uss_drop: tuple[str | None, str | None] | None = None
         self._last_destination_drop: str | None = None
+        self._pending_jump_star: tuple[str, str] | None = None
         self._after_star_emergency_exit = False
         self._slot_modules: dict[str, dict[str, Any]] = {}
         self._prev_module_issues: set[str] = set()
@@ -487,6 +489,7 @@ class ShipOperationFeedback:
             self._post_interdiction_escape_armed = False
             self._after_star_emergency_exit = False
             self._last_destination_drop = None
+            self._pending_jump_star = None
             self._heat_damage_count = 0
             self._prev_module_issues.clear()
             self._slot_modules.clear()
@@ -512,6 +515,7 @@ class ShipOperationFeedback:
             self._post_interdiction_escape_armed = False
             self._after_star_emergency_exit = False
             self._last_destination_drop = None
+            self._pending_jump_star = None
             self._docking_phase = None
             self._docking_computer_active = False
             self._heat_damage_count = 0
@@ -1029,11 +1033,17 @@ class ShipOperationFeedback:
                 else pick('미션 목적지가 변경됐습니다', 'Mission destination updated')
             )
             messages.append(self.engine.make_message(text, FOCUS, 'ship:mission_redirected', scope='journal_event'))
-        elif event == 'StartJump' and verbosity != 'quiet':
+        elif event == 'StartJump':
             jtype = data.get('JumpType')
             if jtype == 'Hyperspace':
                 sys_name = data.get('StarSystem')
                 star = data.get('StarClass')
+                self._pending_jump_star = (
+                    (sys_name.strip(), star.strip())
+                    if isinstance(sys_name, str) and sys_name.strip() and isinstance(star, str) and star.strip()
+                    else None
+                )
+            if verbosity != 'quiet' and jtype == 'Hyperspace':
                 lead = (
                     t('{sys} 성간 도약 시작', 'Jumping to {sys}', sys=sys_name.strip())
                     if isinstance(sys_name, str) and sys_name.strip()
@@ -1045,7 +1055,7 @@ class ShipOperationFeedback:
                     scoop = pick('연료 보충 가능', 'scoopable') if scoopable else pick('연료 보충 불가', 'not scoopable')
                     parts.append(t('{star}형 항성, {scoop}', 'Class {star} star, {scoop}', star=star.strip(), scoop=scoop))
                 messages.append(self.engine.make_message(', '.join(parts), FOCUS, 'ship:start_jump', scope='journal_event'))
-            elif jtype == 'Supercruise':
+            elif verbosity != 'quiet' and jtype == 'Supercruise':
                 messages.append(self.engine.make_message(
                     pick('슈퍼크루즈 전환 시작', 'Entering Supercruise'),
                     INFO, 'ship:start_jump', scope='journal_event',
@@ -1234,6 +1244,10 @@ class ShipOperationFeedback:
                             ))
                         break
             messages.append(self.engine.make_message(', '.join(parts), FOCUS, 'ship:fsd_arrival_safety', scope='journal_event'))
+            pending_star, self._pending_jump_star = self._pending_jump_star, None
+            overview = format_system_overview(data, star_class=resolve_arrival_star_class(data, pending_star))
+            if overview:
+                messages.append(self.engine.make_message(overview, INFO, 'ship:fsd_system_overview', scope='journal_event'))
         elif event == 'NavRoute':
             nav = self.engine.companion_snapshot('NavRoute')
             route = data.get('Route') if isinstance(data.get('Route'), list) else (
