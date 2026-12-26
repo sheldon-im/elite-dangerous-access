@@ -202,6 +202,7 @@ class ShipOperationFeedback:
         self._prev_module_issues: set[str] = set()
         self._prev_interdicted = False
         self._post_interdiction_escape_armed = False
+        self._suppress_next_fsd_charge_off = self._suppress_next_fsd_cooldown_on = False
         self._fuel_capacity: float | None = None
         self._fuel_full_announced: bool = False
         self._last_approached_settlement: str | None = None
@@ -360,6 +361,7 @@ class ShipOperationFeedback:
         self._prev_module_issues.clear()
         self._prev_interdicted = False
         self._post_interdiction_escape_armed = False
+        self._suppress_next_fsd_charge_off = self._suppress_next_fsd_cooldown_on = False
         self._fuel_capacity = None
         self._fuel_full_announced = False
         self._clear_settlement_arm()
@@ -426,6 +428,7 @@ class ShipOperationFeedback:
                 continue
             if state_id == 'flight.fsd_cooldown' and e.value is False and self._post_interdiction_escape_armed:
                 self._post_interdiction_escape_armed = False
+                self._suppress_next_fsd_cooldown_on = False
                 messages.append(self.engine.make_message(
                     pick(
                         'FSD 냉각 완료, 지금 Ctrl+J 키로 도주할 수 있습니다',
@@ -434,6 +437,12 @@ class ShipOperationFeedback:
                     WARNING, 'ship:interdiction_fsd_ready', scope='status',
                 ))
                 continue
+            if state_id == 'flight.fsd_charging':
+                if e.value is True: self._suppress_next_fsd_charge_off = False
+                elif self._suppress_next_fsd_charge_off: self._suppress_next_fsd_charge_off = False; continue
+            elif state_id == 'flight.fsd_cooldown':
+                if e.value is True and self._suppress_next_fsd_cooldown_on: self._suppress_next_fsd_cooldown_on = False; continue
+                if e.value is False: self._suppress_next_fsd_cooldown_on = False
             if state_id in self._VERBOSE_TOGGLE_IDS and verbosity != 'verbose':
                 continue
             # In quiet mode, only speak high-priority shield/silent-running warnings.
@@ -487,6 +496,7 @@ class ShipOperationFeedback:
         messages = self.exploration.on_journal(event, data, verbosity=verbosity)
         if event == 'LoadGame':
             self._post_interdiction_escape_armed = False
+            self._suppress_next_fsd_charge_off = self._suppress_next_fsd_cooldown_on = False
             self._after_star_emergency_exit = False
             self._last_destination_drop = None
             self._pending_jump_star = None
@@ -513,6 +523,7 @@ class ShipOperationFeedback:
                     messages.append(self.engine.make_message(text, INFO, 'ship:load_game', scope='journal_event'))
         elif event in ('Died', 'Resurrect'):
             self._post_interdiction_escape_armed = False
+            self._suppress_next_fsd_charge_off = self._suppress_next_fsd_cooldown_on = False
             self._after_star_emergency_exit = False
             self._last_destination_drop = None
             self._pending_jump_star = None
@@ -1012,6 +1023,7 @@ class ShipOperationFeedback:
             ))
         elif event == 'Interdicted':
             self._post_interdiction_escape_armed = True
+            self._suppress_next_fsd_charge_off = self._suppress_next_fsd_cooldown_on = False
             if data.get('Submitted') is True:
                 text = pick(
                     '인터딕션 항복, 슈퍼크루즈 이탈. 짧은 FSD 냉각 동안 부스트하며 냉각 완료 즉시 도주하세요',
@@ -1099,6 +1111,7 @@ class ShipOperationFeedback:
                     WARNING, 'ship:star_escape_supercruise:hot', scope='journal_event',
                 ))
         elif event == 'SupercruiseExit':
+            self._suppress_next_fsd_charge_off = self._suppress_next_fsd_cooldown_on = False
             body = data.get('Body')
             body_name = body.strip() if isinstance(body, str) and body.strip() else None
             btype = data.get('BodyType')
@@ -1243,11 +1256,16 @@ class ShipOperationFeedback:
                                 'Arrived at final destination system. To fly to a station here, target it in the Navigation panel',
                             ))
                         break
-            messages.append(self.engine.make_message(', '.join(parts), FOCUS, 'ship:fsd_arrival_safety', scope='journal_event'))
+            self._suppress_next_fsd_charge_off = self._suppress_next_fsd_cooldown_on = True
+            safety_msg = self.engine.make_message(', '.join(parts), FOCUS, 'ship:fsd_arrival_safety', scope='journal_event')
             pending_star, self._pending_jump_star = self._pending_jump_star, None
             overview = format_system_overview(data, star_class=resolve_arrival_star_class(data, pending_star))
-            if overview:
-                messages.append(self.engine.make_message(overview, INFO, 'ship:fsd_system_overview', scope='journal_event'))
+            if self.post_jump_avoidance_enabled:
+                if overview: messages.append(self.engine.make_message(overview, FOCUS + 1, 'ship:fsd_system_overview', scope='journal_event'))
+                messages.append(safety_msg)
+            else:
+                messages.append(safety_msg)
+                if overview: messages.append(self.engine.make_message(overview, INFO, 'ship:fsd_system_overview', scope='journal_event'))
         elif event == 'NavRoute':
             nav = self.engine.companion_snapshot('NavRoute')
             route = data.get('Route') if isinstance(data.get('Route'), list) else (

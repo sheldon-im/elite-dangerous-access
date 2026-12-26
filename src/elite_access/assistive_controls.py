@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import replace
 from typing import Any
 
 from .accessibility import (
@@ -187,6 +188,12 @@ class AssistiveController:
             messages.extend(self._ship_feedback.on_observation(observation, verbosity=self.verbosity))
         if self.verbosity == 'quiet':
             return [message for message in messages if message.priority >= FOCUS]
+        if (self._ship_feedback is not None and self._ship_feedback.post_jump_avoidance_enabled
+                and any(m.key in ('ship:fsd_arrival_safety', 'ship:fsd_system_overview') for m in messages)):
+            messages = [
+                replace(m, priority=FOCUS + 2) if m.key == 'journal:FSDJump' else m
+                for m in messages
+            ]
         source = observation.source if isinstance(observation, Observation) else observation.get('source') if isinstance(observation, Mapping) else None
         if self.verbosity == 'verbose' and source == 'status' and self.engine.last_rejection is None:
             entries = [item for item in self.list_states() if item.id in self._DISCRETE]
