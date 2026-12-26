@@ -85,7 +85,7 @@ class MessagesMixin:
         return getattr(snap, 'description', None)
 
     def current_reader_lines(self) -> str | tuple[str, ...] | None:
-        """What Left Alt and the arrows read here: the open Details text or the Fire Groups summary."""
+        """What Left Alt and the arrows read here: the open Details text, the Fire Groups summary or a mission."""
         details = self.current_details_text()
         if details:
             return details

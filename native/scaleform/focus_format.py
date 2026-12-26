@@ -91,7 +91,7 @@ _SCALEFORM_INLINE_HTML_RE = re.compile(
     re.IGNORECASE,
 )
 _SCALEFORM_ICON_GLYPH_TOKEN_RE = re.compile(
-    r'\[(?:StoreNew|(?:x360|xb1|ps4|x52|hts4)[A-Za-z0-9_+-]+)\]'
+    r'\[(?:StoreNew|quoteLeft|quoteRight|(?:x360|xb1|ps4|x52|hts4)[A-Za-z0-9_+-]+)\]'
 )
 def _sanitize_scaleform_text(raw: Any, *, drop_symbols: bool = True) -> str | None:
     """Strip Scaleform HTML markup and unresolved Frontier localization expressions."""
@@ -150,6 +150,14 @@ _REBUY_LOSS_WARNINGS = frozenset({
     '경고: 기존 함선 영구 손실 위험',
     'Warning: permanent loss of current ship',
 })
+
+
+def _mission_count_texts(texts: tuple[str, ...]) -> tuple[str, ...]:
+    """'All', '3', '/55' is 3 of 55. Without a filter both numbers are the same and one is enough."""
+    if len(texts) < 3 or not texts[1].isdigit() or not texts[2].startswith('/') or not texts[2][1:].isdigit():
+        return texts
+    count, total = texts[1], texts[2][1:]
+    return (texts[0], count if count == total else _t('{1}개 중 {0}', '{} of {}', count, total), *texts[3:])
 
 
 def format_ui_focus(obs: UIFocusSnapshot, *,
@@ -348,7 +356,8 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
                 and not has_prefix
             ):
                 parts.append(_t('그룹 {}/{}', 'Group {} of {}', g_idx + 1, g_cnt))
-        parts.extend(shown_texts)
+        parts.extend(_mission_count_texts(shown_texts) if _short_class_name(obs.control_class) == 'MissionCategoryButton'
+                     else shown_texts)
     else:
         fb_lbl = _control_fallback_label(
             obs.control_name, root_class=obs.root_class, section_name=obs.section_name,

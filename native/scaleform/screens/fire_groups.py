@@ -11,19 +11,17 @@ import struct
 import time
 from typing import Any
 
-from elite_access.native_client import NativeReadError
 from native.help_menu_probe import VECTOR_OBJECT_VTABLE, VECTOR_STORAGE_VTABLE
 from native.menu_discovery import DiscoveryPacket
-from native.menu_watch_probe import PacketAnchorChanged
 from native.scaleform._i18n import _pick, _plural_en, _t, _is_korean
 from native.scaleform.dom import _collect_named_texts
 from native.scaleform.focus_format import _order_and_clean_texts
 from native.scaleform.labels import _short_class_name
 from native.scaleform.memory import (
-    _AS3_USER_LIMIT, _cached_class_name, _read_field_fast, _read_plain_ref_ptr,
+    _AS3_USER_LIMIT, _read_field_fast, _read_plain_ref_ptr,
 )
-from native.scaleform.models import UIReadAborted, UISessionCache
-from native.scaleform.screens._batch import _batch_from_display
+from native.scaleform.models import UISessionCache
+from native.scaleform.screens._batch import _LIVE_ERRORS, _batch_from_display, _children, _class_of, _find_class
 from native.scaleform.screens.cockpit_panels import _read_fire_group_column_labels
 
 SELECTOR_CLASS = 'components.fireGroups::FireGroupSelector'
@@ -31,7 +29,6 @@ _EMPTY, _PRIMARY, _SECONDARY = 0, 1, 2
 _VALUE_KIND_OBJECT = 0x0C
 _MAX_ROWS = 64
 _SCAN_SECONDS = 1.0
-_LIVE_ERRORS = (NativeReadError, UIReadAborted, PacketAnchorChanged)
 _ORDINALS_EN = ('First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth', 'Ninth', 'Tenth',
                 'Eleventh', 'Twelfth')
 
@@ -109,45 +106,6 @@ def summary_lines(rows: tuple[FireGroupRow, ...], columns: list[str]) -> tuple[s
     unused = [r for r in rows if not any(r.states[i] for i, _l in groups)]
     lines.append(_t('배정 안 됨: {}', 'Not assigned: {}', _names_together(unused, rows)))
     return tuple(lines)
-
-
-def _children(graph: Any, node: dict) -> list[dict]:
-    try:
-        return list(graph.menu.children(node))
-    except _LIVE_ERRORS:
-        raise
-    except Exception:
-        return []
-
-
-def _class_of(graph: Any, obj: dict | None, cache: UISessionCache | None) -> str:
-    """The short class name, or '' for a plain container."""
-    if obj is None:
-        return ''
-    try:
-        return _short_class_name(_cached_class_name(graph, obj, cache)) or ''
-    except _LIVE_ERRORS:
-        raise
-    except Exception:
-        return ''
-
-
-def _find_class(
-    graph: Any, node: dict, wanted: str, cache: UISessionCache | None, *, skip: tuple[str, ...] = (), depth: int = 6,
-) -> list[tuple[dict, dict]]:
-    """Parts of one class below ``node``, in drawing order, without looking inside a match.
-
-    Most containers on this tab have no name in the game, so their class is what identifies them.
-    """
-    kids = [c for c in _children(graph, node) if c.get('kind') == 'container']
-    found: list[tuple[dict, dict]] = []
-    for kid, obj in zip(kids, _batch_from_display(graph, kids) if kids else ()):
-        cls = _class_of(graph, obj, cache)
-        if cls == wanted:
-            found.append((kid, obj))
-        elif depth > 1 and cls not in skip:
-            found.extend(_find_class(graph, kid, wanted, cache, skip=skip, depth=depth - 1))
-    return found
 
 
 def _row_parts(graph: Any, node: dict, cache: UISessionCache | None) -> tuple[list[dict], list[tuple[dict, dict]]]:

@@ -133,6 +133,8 @@ class UISessionCache:
         self.hud_roots_fast: dict[str, dict[str, Any]] = {}
         # Last reading of all Fire Groups rows: key, time, rows and summary lines (screens/fire_groups.py).
         self.fire_groups: tuple | None = None
+        # Last reading of the open mission: details address, time, lines and whether they settled (screens/mission_board.py).
+        self.mission_page: tuple | None = None
         self._root_to_holder: dict[int, int] = {}
         self._trait_holders: dict[int, set[int]] = {}
         self._pending_trait_roots: dict[int, set[int]] = {}
@@ -284,7 +286,7 @@ class UISessionCache:
         self._pending_invalidated_holders.clear()
         self._pending_unscoped_invalidation = False
         self.hud_roots_fast.clear()
-        self.fire_groups = None
+        self.fire_groups = self.mission_page = None
         self.invalidate_traits()
         for col in (self.resource_classes, self.resource_roots, self.resource_holders, self._root_to_holder):
             col.clear()

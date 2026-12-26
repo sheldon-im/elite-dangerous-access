@@ -18,22 +18,20 @@ from native.scaleform.focus_walk import _walk_focus_tree
 from native.scaleform.models import UIFocusSnapshot
 from native.scaleform.screens import fire_groups
 from native.scaleform.screens.fire_groups import FireGroupRow, _number_rows, _renderer_order, summary_lines
+from scaleform_tree import Tree
 
 BEAM = [('Pulse Laser', '1G'), ('Pulse Laser', '1G')]
 UTILITY = [('Data Link Scanner', '0I'), ('D-Scanner', '0I')]
 
 
-class _Graph:
+class _Graph(Tree):
     """The tab as the game builds it, where most containers have no name of their own.
 
     ``swapped`` puts the row parts in memory from last to first.
     """
 
     def __init__(self, columns, cells, focus, *, swapped=False, order=True):
-        self.objects, self.kids, self.texts, self.count = {}, {}, {}, 0
-        self.menu = SimpleNamespace(children=lambda n: self.kids.get(n['address'], []),
-                                    text=lambda n: self.texts[n['address']])
-        self.nodes = {}
+        super().__init__()
         sections, at = [], 0
         for names in (BEAM, UTILITY):
             rows = []
@@ -61,46 +59,6 @@ class _Graph:
                          'components.fireGroups::FireGroupVDataPane')
         heads = [self.part(None, [self.text('label', c)], 'components.fireGroups::FireGroupColumn') for c in columns]
         self.panel = self.part('fireGroupManagementPanel', [*heads, pane], 'components.panels::FireGroupManagementPanel')
-
-    def _node(self, name, kind, visible=True):
-        self.count += 1
-        node = {'address': self.count * 0x10, 'owner_slot': self.count * 0x10 + 8, 'name': name, 'kind': kind,
-                'own_visible': visible}
-        self.nodes[node['address']] = node
-        return node
-
-    def text(self, name, value):
-        node = self._node(name, 'text')
-        self.texts[node['address']] = value
-        return node
-
-    def part(self, name, kids=(), cls=None, visible=True, **values):
-        node = self._node(name, 'container', visible)
-        self.kids[node['address']] = list(kids)
-        if cls:
-            self.objects[node['address']] = {
-                'as3': node['address'] + 0x100000, 'traits': len(cls), 'owner_slot': node['owner_slot'],
-                'display': node['address'], 'class': cls, 'values': values}
-        return node
-
-    def from_display(self, address, _slot):
-        if address not in self.objects:
-            raise ValueError('no_script')
-        return self.objects[address]
-
-    def class_name(self, obj):
-        return obj['class']
-
-    def value(self, obj, name, _kind):
-        if name not in obj['values']:
-            raise ValueError('missing')
-        return obj['values'][name]
-
-    def binding(self, *_args):
-        return 0
-
-    def reference(self, *_args):
-        raise ValueError('missing_ref')
 
 
 def _hit(cells, focus, columns=('A', '+'), **kwargs):
