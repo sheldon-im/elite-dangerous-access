@@ -12,7 +12,6 @@ from native.scaleform.focus_extract import _extract_focused_node_hit
 from native.scaleform.focus_format import _resolve_section_or_popup
 from native.scaleform.focus_popups import (
     _LINEAR_FOCUS_HANDLER_FIELDS,
-    _check_fire_group_row_focus,
     _check_hud_popup_focus,
 )
 from native.scaleform.focus_walk import _walk_focus_tree
@@ -34,6 +33,7 @@ from native.scaleform.root_managers import (
 )
 _resolve_focus_manager_for_root = _ORIG_RESOLVE_FM
 from native.scaleform.screens._batch import _batch_menu_strings
+from native.scaleform.screens.fire_groups import check_fire_group_row_focus
 from native.scaleform.screens.text_input import _is_text_input_control
 
 
@@ -578,7 +578,7 @@ def _read_focus_via_focus_manager(
                     return _attach_gate(fb_hit)
             return None
     if short_cls == 'FireGroupRow':
-        return _attach_gate(_check_fire_group_row_focus(
+        return _attach_gate(check_fire_group_row_focus(
             graph, foc_node, cache=cache, ancestors=ancestors,
             section_name=section_name, section_label=section_label,
             popup_label=popup_label, focused_index=focused_index,

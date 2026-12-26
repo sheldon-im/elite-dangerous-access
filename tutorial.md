@@ -95,7 +95,37 @@ Opening an entry in the Navigation list reads its facts and description in full.
 1. `Left Alt + Down Arrow`: Next line. A line is one fact, such as "Has Rings: Yes", or one sentence.
 2. `Left Alt + Up Arrow`: Previous line.
 
-At the last or first line, the same line is read again. Focus stays on the pop-up's button, so `Space` still activates it. These two keys do this only while the pop-up is open.
+At the last or first line, the same line is read again. Focus stays on the pop-up's button, so `Space` still activates it. These two keys also read the open mission on the Mission Board, the goods in the Commodities Market and the summary on the Fire Groups tab, all described next. Everywhere else the game receives them.
+
+### Reading a Mission
+In the list of the Mission Board, each mission says its name, destination, and reward. Press `Space` to open one.
+
+On the mission's page, `Left Alt + Down Arrow` and `Left Alt + Up Arrow` read the whole mission one line at a time. You hear the tasks, the threat level, the time left, the place, the cargo, and the reward. This works from every button on the page, including **Accept Mission**. Missions without a reward, such as "Conflict Training Area", have no details panel to move to, so these keys are the only way to read them.
+
+### Buying and Selling Goods
+The Commodities Market has a **Buy** tab with the goods this station sells, and a **Sell** tab with the goods it takes. The mod says the category when it changes, and then the item.
+
+- On the **Buy** tab you hear "Scrap, buy for 111 credits, supply 9,572, profit 160". Supply is how many units the station has. Profit is what you would make on one unit at the galactic average price. The **Profit** button lets you compare with one station instead, and "no price to compare" then means that this station does not trade the item.
+- On the **Sell** tab you hear "Coffee, sell for 1,743 credits, demand 205, profit 320, mission needs 2". Demand is how many units the station wants. "No real demand, sold here" means that the station sells the item itself and pays little for it. Goods on this tab are not for sale here. "Mission goods sell with care" means that you carry goods a mission needs, so do not sell them.
+
+`Left Alt + Down Arrow` and `Left Alt + Up Arrow` read the details of the item one line at a time. Stations that sell it come first, such as "Produced By Matet, 12.58 light years, Coelho Station, costs 1,297 credits". Stations that buy it follow. This is how you find out where to buy goods for a mission.
+
+Press `Space` on an item to open the window for buying or selling it.
+
+1. The focus starts on the amount. `Right Arrow` and `Left Arrow` change it, and you hear the amount and the total, such as "1 of 2, 1,744 credits". When you sell, it also says what you make compared with the price you paid, such as "862 credits Profit".
+2. `Down Arrow` moves to **Buy** or **Sell**, and `Space` confirms.
+3. The right side of the window lists stations. "Stations that buy it" says what each one pays, and "Stations that sell it" says what each one charges. `Space` on a station shows it on the galaxy map. You don't need this side to buy or sell.
+
+### Setting Up Fire Groups
+A fire group decides what your two triggers do. `Space` is primary fire and `B` is secondary fire. You can have up to eight groups, and `N` and `Shift+N` switch between them while you fly.
+
+Open the Internal Panel with `4` and press `E` until you hear "Fire Groups". The tab is a grid. Each row is one weapon or scanner, and each column is one group.
+
+1. `Up Arrow` and `Down Arrow` move between weapons and scanners. `Left Arrow` and `Right Arrow` move between groups.
+2. Each cell says the name, the size and rating, the group, and the trigger, such as "First Pulse Laser, 1G, group A, primary fire". "Empty" means the weapon does nothing in that group. "First" and "Second" are added when you have several of the same weapon, in the order of the list.
+3. `Space` changes the cell from empty to primary fire, then to secondary fire, then back to empty. You hear only the new value.
+4. The last column says "new group". Putting something in it creates that group.
+5. `Left Alt + Down Arrow` and `Left Alt + Up Arrow` read a summary one line at a time. It says what is on each trigger in each group, and then what is not assigned to any group.
 
 ### Global Controls
 - `Ctrl + Alt + F9`: Accessibility help.
@@ -202,7 +232,9 @@ Inside any starter station, open **Starport Services** -> **Mission Board** and 
 
 ### Stage 2: Source & Return / Commodity Missions
 - Example: missions asking you to buy and deliver a commodity such as `Basic Medicines`.
-- Open **Commodities Market**, buy the required tons, check your hold in `4` Internal Panel -> **Inventory** -> **Cargo**, fly back, and turn in the mission.
+- Find a station that sells the goods, as described under "Buying and Selling Goods" in Section 4. There, open **Commodities Market**, buy the required tons, check your hold in `4` Internal Panel -> **Inventory** -> **Cargo**, and fly back.
+- Do not sell the goods in the market there. Open the **Mission Board** and press `Down Arrow` past "No completed missions" to **Mission Depot**. The board says "Mission Depot, 1" first when it opens and there is something to hand in. Press `Space`, choose the mission, and press `Space` again.
+- You hear "Deliver Items, Items Delivering 0 / 2". Move to **Confirm**, raise the amount with `Right Arrow`, and press `Space`. The reward comes up right away. Press `Space` on it to complete the mission.
 
 ### Stage 3: Salvage & Cargo Scoop Missions (e.g., `Encrypted Data Storage`)
 This is the best way to practice normal-space maneuvering and 3D cargo-scoop audio:

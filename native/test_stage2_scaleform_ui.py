@@ -1350,10 +1350,10 @@ class Part3Stage2RootsAndExtractorsTests(unittest.TestCase):
                 0x14: '240 Cr', 0x15: '60 Cr / t', 0x17: 'Buy',
             },
         )
-        hit = _walk_focus_tree(g, nodes[0x01], root_class='TradeCargoMenu2App')
-        self.assertEqual(hit['texts'], ('Biowaste', 'Buy', '4 / 8', '240 Cr'))
-        self.assertIn('60 Cr / t', hit['description'])
-        self.assertIn('Cargo 4 / 8', hit['description'])
+        with use_language('en'):
+            hit = _walk_focus_tree(g, nodes[0x01], root_class='TradeCargoMenu2App')
+        self.assertEqual(hit['texts'], ('Buy', '4 of 8', '240 credits'))
+        self.assertEqual(hit['popup_label'], 'Biowaste, 60 credits / t')
 
     def test_ship_shop_browser_siblings_and_confirmation_popup_transaction_details(self):
         nodes = {
@@ -3764,8 +3764,9 @@ class Part3Stage2RootsAndExtractorsTests(unittest.TestCase):
             {0x01: [bnodes[0x02], bnodes[0x10]], 0x10: [bnodes[0x11], bnodes[0x14], bnodes[0x15]], 0x11: [bnodes[0x12]]},
             {0x02: 'Fish', 0x12: '1/26', 0x14: '461 Cr', 0x15: '461 Cr per unit'},
         )
-        bhit = _walk_focus_tree(bg, bnodes[0x01], root_class='TradeCargoMenu2App')
-        self.assertEqual(bhit['texts'], ('Fish', '1 / 26', '461 Cr'))
+        with use_language('en'):
+            bhit = _walk_focus_tree(bg, bnodes[0x01], root_class='TradeCargoMenu2App')
+        self.assertEqual(bhit['texts'], ('Amount', '1 of 26', '461 credits'))
 
         s0 = UIFocusSnapshot(
             screen_kind='station_service', root_class='TradeCargoMenu2App', screen_label='상품 시장',

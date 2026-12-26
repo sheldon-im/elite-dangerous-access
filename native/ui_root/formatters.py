@@ -164,7 +164,14 @@ def format_outfitting_item(item: OutfittingItemView, *, lang: str | None = None)
     return ', '.join(parts)
 
 
-def format_mission_board_summary(view: MissionBoardRootView, *, lang: str | None = None) -> str:
+def format_mission_depot(view: MissionBoardRootView) -> str:
+    """The button of the Mission Depot as the game shows it, or nothing while the depot is empty."""
+    return f'Mission Depot, {view.depot_available}' if view.depot_available > 0 else ''
+
+
+def format_mission_board_summary(
+    view: MissionBoardRootView, *, lang: str | None = None, with_depot: bool = True,
+) -> str:
     """Format a concise Mission Board summary from direct-memory DataStore."""
     is_ko = (lang or current_language()) == 'ko'
     parts: list[str] = []
@@ -175,7 +182,7 @@ def format_mission_board_summary(view: MissionBoardRootView, *, lang: str | None
         parts.append(f'진행 임무 {missions_progress}' if is_ko else f'Active missions {missions_progress}')
     if view.complete_available > 0:
         parts.append(f'완료 가능 {view.complete_available}건' if is_ko else f'{view.complete_available} ready to complete')
-    if view.depot_available > 0:
+    if with_depot and view.depot_available > 0:
         parts.append(f'화물 창고 {view.depot_available}건' if is_ko else f'Depot {view.depot_available}')
     if cargo_capacity:
         parts.append(f'화물칸 {cargo_capacity}' if is_ko else f'Cargo {cargo_capacity}')
@@ -565,6 +572,7 @@ def enrich_focus_text_from_ui_root(
     prev_root = getattr(prev_obs, 'root_class', None) if prev_obs is not None else None
     entered_screen = bool(root_cls and root_cls != prev_root)
     base_cf = base_text.casefold()
+    lead = ''
     extras: list[str] = []
 
     def _add_unique(chunk: str) -> None:
@@ -607,7 +615,9 @@ def enrich_focus_text_from_ui_root(
         cur_is_wait = is_mission_board_wait_snapshot(focus_snapshot)
         if entered_screen:
             if not cur_is_wait:
-                _add_unique(format_mission_board_summary(mb, lang=lang))
+                # Goods to hand in are easy to miss in the middle of the line, so the depot comes first.
+                lead = format_mission_depot(mb)
+                _add_unique(format_mission_board_summary(mb, lang=lang, with_depot=False))
         elif (prev_obs is not None
               and getattr(prev_obs, 'root_class', None) == 'MissionBoardApp'
               and 'missioncategorybutton' in ctl_cls):
@@ -621,7 +631,9 @@ def enrich_focus_text_from_ui_root(
                     and prev_texts[0].casefold() == cur_texts[0].casefold()
                     and '0' in prev_texts[1:] and '/0' in prev_texts[1:])
             ):
-                _add_unique(format_mission_board_summary(mb, lang=lang))
+                # Goods to hand in are easy to miss in the middle of the line, so the depot comes first.
+                lead = format_mission_depot(mb)
+                _add_unique(format_mission_board_summary(mb, lang=lang, with_depot=False))
     elif root_cls == 'StationMenu2App' and ui_root.station_menu is not None:
         if entered_screen:
             _add_unique(format_station_menu_summary(ui_root.station_menu, lang=lang))
@@ -655,6 +667,8 @@ def enrich_focus_text_from_ui_root(
         if ui_root.codex.article_title and entered_screen:
             _add_unique(ui_root.codex.article_title)
 
+    if lead:
+        base_text = f'{lead}. {base_text}'
     if not extras:
         return base_text
     return f"{base_text}. {', '.join(extras)}"

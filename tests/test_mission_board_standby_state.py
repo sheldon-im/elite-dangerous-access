@@ -208,6 +208,15 @@ class MissionBoardStandbyStateTests(unittest.TestCase):
                 )
                 self.assertIn(expected, on_recover)
 
+    def test_goods_to_hand_in_are_said_first(self) -> None:
+        ui_root, loaded = _fake_ui_root(), _snap(('All', '56', '/56'), is_wait_state=False)
+        for depot, expected in ((1, 'Mission Depot, 1. All, 56. Active missions 2/20'), (0, 'All, 56. Active missions 2/20')):
+            ui_root.mission_board.depot_available = depot
+            with self.subTest(depot=depot), use_language('en'):
+                said = enrich_focus_text_from_ui_root(loaded, ui_root, 'All, 56', prev_obs=None, lang='en')
+                self.assertTrue(said.startswith(expected), said)
+                self.assertEqual(said.count('Depot'), depot)
+
     def test_wait_overlay_prefers_reverse_zorder_wait_container_and_skips_non_containers(self) -> None:
         content = _node(0x10, 'content')
         bg_chrome = _node(0x11, 'headerChrome')

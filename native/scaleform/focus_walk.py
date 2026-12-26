@@ -10,7 +10,6 @@ from native.scaleform.focus_extract import _extract_focused_node_hit
 from native.scaleform.focus_format import _resolve_section_or_popup_with_keys
 from native.scaleform.focus_popups import (
     _LINEAR_FOCUS_HANDLER_FIELDS,
-    _check_fire_group_row_focus,
     _check_hud_popup_focus,
     _read_module_management_popup_title,
 )
@@ -23,6 +22,7 @@ from native.scaleform.memory import (
     _read_reference_fast,
 )
 from native.scaleform.models import UIReadAborted, UISessionCache
+from native.scaleform.screens.fire_groups import check_fire_group_row_focus
 from native.scaleform.screens.widgets import (
     _is_list_item_class,
     _is_non_interactive_chrome,
@@ -191,7 +191,7 @@ def _walk_focus_tree(
     # Special case: FireGroupRow uses a visible 'focusIndicator' child inside FireGroupSelector.
     short_cls_walk = _short_class_name(cls)
     if short_cls_walk == 'FireGroupRow':
-        fg_hit = _check_fire_group_row_focus(
+        fg_hit = check_fire_group_row_focus(
             graph, node, cache=cache, ancestors=ancestors,
             section_name=section_name, section_label=section_label,
             popup_label=popup_label, focused_index=focused_index,

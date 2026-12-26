@@ -17,8 +17,10 @@ from native.scaleform.dom import (
     _read_ref_or_child_text,
     _safe_from_display,
 )
+from native.scaleform.labels import _short_class_name
 from native.scaleform.memory import (
     _AS3_DISPLAY_INSTANCE_VTABLES,
+    _cached_class_name,
     _display_node_with_name,
     _from_displays_batch,
     _read_as3_string_nodes_batch,
@@ -435,3 +437,46 @@ def _batch_from_display(graph: DiscoveryPacket, items) -> list[dict | None]:
                     out.append(None)
         return out
     return _from_displays_batch(graph, items_list)
+
+
+_LIVE_ERRORS = (NativeReadError, UIReadAborted, PacketAnchorChanged)
+
+
+def _children(graph: Any, node: dict) -> list[dict]:
+    try:
+        return list(graph.menu.children(node))
+    except _LIVE_ERRORS:
+        raise
+    except Exception:
+        return []
+
+
+def _class_of(graph: Any, obj: dict | None, cache: UISessionCache | None) -> str:
+    """The short class name, or '' for a plain container."""
+    if obj is None:
+        return ''
+    try:
+        return _short_class_name(_cached_class_name(graph, obj, cache)) or ''
+    except _LIVE_ERRORS:
+        raise
+    except Exception:
+        return ''
+
+
+def _find_class(
+    graph: Any, node: dict, wanted: str, cache: UISessionCache | None, *, skip: tuple[str, ...] = (), depth: int = 6,
+) -> list[tuple[dict, dict]]:
+    """Visible parts of one class below ``node``, in drawing order, without looking inside a match.
+
+    Many containers have no name in the game, so their class is what identifies them.
+    """
+    kids = [c for c in _children(graph, node)
+            if c.get('kind') == 'container' and c.get('own_visible') is not False]
+    found: list[tuple[dict, dict]] = []
+    for kid, obj in zip(kids, _batch_from_display(graph, kids) if kids else ()):
+        cls = _class_of(graph, obj, cache)
+        if cls == wanted:
+            found.append((kid, obj))
+        elif depth > 1 and cls not in skip:
+            found.extend(_find_class(graph, kid, wanted, cache, skip=skip, depth=depth - 1))
+    return found

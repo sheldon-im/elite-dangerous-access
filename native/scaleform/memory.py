@@ -589,9 +589,13 @@ def _read_dynamic_object_strings(
     field_name: str,
     wanted_keys: tuple[str, ...],
     cache: UISessionCache | None,
-    *, scalars: bool = False, obj_ref: tuple[int, int] | None = None,
+    *, scalars: bool = False, objects: bool = False, raw_text: bool = False, obj_ref: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
-    """Read named string (or, with ``scalars``, bool and int) properties from an AS3 Object slot such as Button._data."""
+    """Read named string (or, with ``scalars``, bool and int) properties from an AS3 Object slot such as Button._data.
+
+    ``objects`` returns the address and slot of nested Objects, to be passed on as ``obj_ref``. ``raw_text``
+    leaves the game's text tokens as they are.
+    """
     if item is None or not wanted_keys:
         return {}
     wanted = set(wanted_keys)
@@ -603,9 +607,9 @@ def _read_dynamic_object_strings(
             out: dict[str, Any] = {}
             for k in wanted_keys:
                 v = raw_obj.get(k)
-                if scalars and isinstance(v, (bool, int)):
+                if scalars and isinstance(v, (bool, int)) or objects and isinstance(v, dict):
                     out[k] = v
-                elif not scalars and isinstance(v, str):
+                elif not scalars and not objects and isinstance(v, str):
                     tok = _clean_text_token(v)
                     if tok:
                         out[k] = tok
@@ -679,7 +683,7 @@ def _read_dynamic_object_strings(
             v_off = entry * 32
             v_flags = struct.unpack_from('<I', val_rows, v_off)[0]
             v_kind = v_flags & 0x1f
-            if v_kind not in ((1, 2, 3) if scalars else (0x0a, 5)) or (v_flags & 0x200):
+            if v_kind not in ((1, 2, 3) if scalars else (0x0c,) if objects else (0x0a, 5)) or (v_flags & 0x200):
                 continue
             k_node = struct.unpack_from('<Q', key_rows, entry * 16 + 8)[0]
             v_node = struct.unpack_from('<Q', val_rows, v_off + 16)[0]
@@ -708,10 +712,12 @@ def _read_dynamic_object_strings(
                     break
         if not matched:
             return {}
+        if objects:
+            return {k: (v_node, v_slot) for k, v_node, v_slot in matched}
         v_strs = _read_as3_string_nodes_batch(io, [(vn, vs) for _k, vn, vs in matched], max_bytes=256)
         out: dict[str, str] = {}
         for (k_str, _vn, _vs), v_str in zip(matched, v_strs):
-            tok = _clean_text_token(v_str) if v_str else None
+            tok = (v_str if raw_text else _clean_text_token(v_str)) if v_str else None
             if tok:
                 out[k_str] = tok
         return out

@@ -43,6 +43,9 @@ class UIProvider(
     IDLE_POLL_SECONDS = 0.22
     SETTLE_POLL_SECONDS = 0.004
     SUBMENU_TRANSITION_CONFIRM_S = 0.12
+    # How long a row with a new number and the previous row's name is checked again before it is spoken.
+    # Our own choice: in ten sessions of play the right name was there at the next read, 0.04 to 0.06 s later.
+    LIST_ROW_CONFIRM_S = 0.08
     SUBMENU_TRANSITION_POLL_SECONDS = 0.02
     # Max consecutive deferrals of a transient cockpit empty-section fallback per input/GuiFocus
     # epoch (~12 x 25 ms plus reads). A live tab switch showed no focused row until ~250 ms
@@ -104,6 +107,7 @@ class UIProvider(
         self._settle_retries = 0
         self._empty_defer_key: tuple | None = None
         self._empty_defer_count = 0
+        self._last_row_snapshot = None  # the last focus that was accepted, spoken or not
         self._transition_candidate_sig = None
         self._transition_candidate_since_ns: int | None = None
         self._transition_confirm_pending: bool = False

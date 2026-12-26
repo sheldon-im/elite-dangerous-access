@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
+from .cargo_names import CargoNames
 from .docking_reasons import docking_denied_reason
 from .i18n import format_credits, pick, position_text, t
 from .protocol import Observation, ProtocolError, SemanticState, SpeechLease, SpeechMessage, parse_timestamp
@@ -190,6 +191,7 @@ class AccessibilityEngine:
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._contracts = {c.producer_id: c for c in trusted_native_sources}
         self._official_clock_offset = official_clock_offset
+        self.cargo_names = CargoNames()
         self.reset_session(expected_build_id, expected_session_id)
 
     def set_official_clock_offset(self, provider: Callable[[], float] | None) -> None:
@@ -685,6 +687,7 @@ class AccessibilityEngine:
         digest = origin.canonical_payload_sha256 if origin is not None else _canonical_digest(data)
         if digest in self._journal_seen_set:
             return []
+        self.cargo_names.learn(data)
         changed = self._catalog._accept_journal(obs, origin=origin)
         if event in {'LoadGame', 'Died', 'Resurrect', 'Embark', 'Disembark', 'Location', 'FSDJump'} or (
                 event == 'StartJump' and data.get('JumpType') == 'Hyperspace'):
