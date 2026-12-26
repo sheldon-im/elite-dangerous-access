@@ -12,6 +12,7 @@ from ..environment import bindings_unchanged, read_bindings
 from ..i18n import pick, t
 from ..spatial_beacon import SpatialCompassBeacon
 from ..star_avoidance import format_star_evasion_callout
+from ..stick_input import SteeringSticks
 from ..ui import UIProvider
 from ..windows import InputGuard, foreground_pid
 
@@ -82,6 +83,20 @@ class AssistsMixin:
         if obs is None:
             return False, 0
         return obs.gate.human_input_state()
+
+    def _steering_probe(self) -> tuple[bool, int]:
+        """Like ``_human_input_probe``, and it also notices the stick or controller that turns the ship."""
+        held, last_ns = self._human_input_probe()
+        bindings, sticks = getattr(self, '_steering_sticks', (None, None))
+        if sticks is None or bindings is not self.bindings:
+            executable = (getattr(self, 'install', None) or {}).get('executable')
+            sticks = SteeringSticks.from_bindings(
+                self.bindings, Path(executable).parent if isinstance(executable, str) else None,
+                clock_ns=self.input_observer.gate.clock_ns if self.input_observer is not None else time.perf_counter_ns,
+            )
+            self._steering_sticks = (self.bindings, sticks)
+        stick_held, stick_ns = sticks.state()
+        return held or stick_held, max(last_ns, stick_ns)
 
     def _flight_input_probe(self) -> tuple[bool, int]:
         obs = self.input_observer
@@ -351,7 +366,7 @@ class AssistsMixin:
             )
             self.compass_align = CompassAlignAssist(
                 key_sender=self._send_align_key,
-                human_input_probe=self._human_input_probe,
+                human_input_probe=self._steering_probe,
                 on_escape_aligned=self._on_escape_aligned,
                 bindings=self.bindings,
                 clock_ns=align_clock,
