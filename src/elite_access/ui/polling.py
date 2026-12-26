@@ -135,7 +135,8 @@ class PollingMixin:
                     if paused:
                         self._wait_paused(0.2)
                         continue
-                    if self._poll_fss(reader, loop_state, monitor_cfg['gui_focus'], fg_ns):
+                    poll_fss = getattr(self, '_poll_fss', None)
+                    if callable(poll_fss) and poll_fss(reader, loop_state, monitor_cfg['gui_focus'], fg_ns):
                         continue
                     if self._poll_cockpit_monitors(reader, loop_state, monitor_cfg, fg_ns):
                         continue

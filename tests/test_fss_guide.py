@@ -568,7 +568,8 @@ class WiringTests(unittest.TestCase):
             for tuned in ('Gas giants', 'Rocky ice worlds'):
                 worker._on_fss_sample(snap(view(), {}), fss_bridge.FssText(tuned))
             worker._poll_fss_speech()
-            self.assertIn(('Rocky ice worlds, none left', FOCUS, 'fss:tuned'), worker.said)
+            from elite_access.i18n import pick
+            self.assertIn((pick('Rocky ice worlds, 남은 신호 없음', 'Rocky ice worlds, none left'), FOCUS, 'fss:tuned'), worker.said)
             self.assertNotIn('Gas giants', [row[0] for row in worker.said])
             beacon = worker._fss_guide.beacon
             worker._sync_fss(gui_focus=0, in_game=True, dash_open=False, foreground=True)
