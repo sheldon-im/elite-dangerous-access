@@ -19,8 +19,9 @@ Everything below works in the Live ship game (**Elite Dangerous: Horizons** and 
 2. **Flying, Hyperspace & Supercruise:**
    - Line up with your destination using a 3D directional audio beacon and spoken clock/angle guidance.
    - Hear automatic Supercruise deceleration prompts (the 7-second rule), `SAFE DISENGAGE READY` alerts, route and fuel checks, and automatic post-jump star safety (cuts throttle to 0% on arrival and activates the 3D directional beacon so you can steer safely clear).
-3. **Trading, Missions & Cargo Salvage:**
+3. **Trading, Missions, Exploration & Cargo Salvage:**
    - Fly data courier, commodity delivery, and cargo salvage missions from start to finish, earn credits, and buy and outfit new ships.
+   - Find the bodies and signals of a system with the Full Spectrum Scanner (FSS), using spoken directions, beacon ticks, and tuning tones (game build 4.5.0.2).
    - Track floating cargo canisters in 360° with 3D audio cues and distance callouts while scooping.
 4. **Docking & Planetary Surface Ports:**
    - Hear 7.5 km docking-range alerts and use an **Advanced Docking Computer** smoothly, or follow manual landing-pad alignment cues (`Left Alt + L`) once docking is granted—both inside stations and on exterior pads (outposts and surface ports).
@@ -43,7 +44,7 @@ Some parts of **Elite Dangerous** are still in progress or planned for future up
 
 1. **Odyssey On-Foot Gameplay:** Currently being built separately and not yet included in this release. If your account owns Odyssey, select **Elite Dangerous: Horizons** (Live) in the **Elite Launcher** tab of the accessibility launcher before pressing Play.
 2. **In-Game Training / Pilot Assessment:** Elite Dangerous's built-in tutorial does not report normal flight or mission events reliably. Start directly in **Solo Play** in the starter systems (`Matet`, `Sharur`, `Dromi`) using the [Player Tutorial](tutorial.md).
-3. **Deep Exploration (FSS / DSS), SRV Driving & Asteroid Mining:** Planned on the roadmap and not yet playable.
+3. **Surface Mapping (DSS), SRV Driving & Asteroid Mining:** Planned on the roadmap and not yet playable.
 4. **Exterior Manual Mail-Slot Entry & Rough Open-Terrain Landings:** Manual docking guidance (`Left Alt + L`) covers landing-pad alignment once docking is granted (including exterior pads and inside stations), not flying through a station's exterior mail slot (keep a Docking Computer for entering enclosed stations); planetary landings are currently tuned for surface starports rather than rough open terrain.
 5. **In-Game GalNet News & Powerplay 2.0:** Planned for future updates (launcher GalNet news articles are already readable in the launcher's **GalNet & News** tab).
 6. **Platform & Screen Reader:** Built for **Windows 10/11 (64-bit)** with **NVDA** on **Elite Dangerous Live**. Legacy 3.8, Linux/Proton, and other screen readers are not officially supported yet.

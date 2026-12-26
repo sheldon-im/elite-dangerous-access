@@ -68,6 +68,7 @@ The runtime combines strictly read-only process telemetry with official game fil
    - `radar_bridge.py` & `sensor_bridge.py`: Reads `RadarRenderSystem` ship-local 3D blips and `SensorSystem` true-meter normal-space contacts and transforms.
    - `collision_bridge.py`: Reads `CollisionWarning` forward-sweep obstruction/proximity states, hit distance/normals, and ship world 4x4 transform.
    - `docking_bridge.py`: Reads `DockingHudCtrl` -> `ShipDockingComponent` for manual landing pad alignment (`pad_x/y/z`, yaw error, docking phase).
+   - `fss_bridge.py`: Reads `FSSCtrl`, the scanner camera, every unfound signal of the system, and the `FssHUDApp` texts for the Full Spectrum Scanner.
    - `datastore_bridge.py` & `status_bridge.py`: Reads native C++ `DataStore` and `StatusManager` pools.
 4. **Official File Telemetry (`src/elite_access/state_catalog.py`, `official_data.py`, `ship_feedback.py`, `accessibility.py`):**
    - Tails `Journal.*.log` and watches `Status.json`, `Cargo.json`, `NavRoute.json`, and `ModulesInfo.json` with UTC clock-skew calibration (`OfficialClockSync`) and progressive 0-byte retries.
@@ -75,6 +76,7 @@ The runtime combines strictly read-only process telemetry with official game fil
 5. **Runtime Coordinator, Monitors, Spatial Audio & UI (`src/elite_access/`):**
    - `src/elite_access/runtime/`: Modular `ProductWorker` orchestrating polling, hotkeys (`DashboardKeyGate` with OS flight-axis key-repeat suppression), speech delivery, and non-destructive attach/detach.
    - Flight & Tactical Monitors: `flight_monitor.py`, `planetary_monitor.py`, `attitude_monitor.py`, `docking_monitor.py`, `ship_computer_monitor.py`, `post_jump_avoidance.py`, `obstacle_avoidance.py`, `combat_arbiter.py`, `combat_tactical_monitor.py`, `combat_survival_monitor.py`.
+   - Exploration: `fss_guide.py` (what to say and where the beacon points), `fss_types.py` (signal type from the tuning bar), `fss_tone.py`, `runtime/fss_sync.py` (on and off with the screen, one announcement per find), and `exploration_speech.py` (journal scans, independent of the game build).
    - Audio & Speech: `speech_service.py` (`prismatoid` -> NVDA) and shared `synthizer` HRTF context (`enhanced_beacon/`, `spatial_beacon.py`, `horizon_beacon.py`, `combat_audio.py`, `combat_sfx.py`).
    - User Controls & Community Sharing: `dashboard.py` (`/` modal dashboard + 23 ship controls: 22 binding-backed + post-jump star safety toggle), `keyboard_preset.py` (`EliteAccessKeyboard` v2), `launcher_window.py` & `launcher_tabs.py` (`wxPython` GUI with integrated Elite Launcher tabs), `eddn_contributor.py` / `eddn_schemas.py` (strictly opt-in Live 4.x EDDN uploader), `i18n.py` (EN/KO).
 

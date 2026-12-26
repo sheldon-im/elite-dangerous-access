@@ -11,7 +11,7 @@ import uuid
 from ..product_provider import ProductContext, ProviderStopProof
 from . import collector_loader as _loader
 from .collector_loader import _accepts_kwarg
-
+from .fss_polling import read_fss_from_reader as _read_fss_from_reader
 
 _UNSET = object()
 
@@ -39,13 +39,9 @@ class _DefaultScaleformReader:
 
     def _ensure_session(self, context: ProductContext):
         if self._session is not None:
-            if (
-                self._session.packet_id is not None
-                and not self._session.connection_failed
-                and not self._session.closed
-                and not self._close_pending
-                and getattr(self._session, 'supports_packet_discard', False)
-            ):
+            if (self._session.packet_id is not None and not self._session.connection_failed
+                    and not self._session.closed and not self._close_pending
+                    and getattr(self._session, 'supports_packet_discard', False)):
                 try:
                     self._session.discard()
                 except Exception:
@@ -285,8 +281,7 @@ class _DefaultScaleformReader:
         return None
 
     def read_fss(self, context: ProductContext, *, with_text: bool = True):
-        from .fss_polling import read_fss_from_reader
-        return read_fss_from_reader(self, context, with_text=with_text)
+        return _read_fss_from_reader(self, context, with_text=with_text)
 
     def _ensure_ship_hub(self):
         if self._ship_hub is None:
