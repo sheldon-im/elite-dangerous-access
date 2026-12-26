@@ -8,7 +8,7 @@ import uuid
 from dataclasses import asdict
 from pathlib import Path
 
-from native.data_flow import is_native_data_flow_build_supported
+from native.data_flow import native_data_flow_kinds
 from .. import runtime_common as common
 from ..accessibility import AccessibilityEngine
 from ..assistive_controls import AssistiveController
@@ -18,7 +18,7 @@ from ..desktop import Desktop, DesktopCancelled, is_live_horizons_product
 from ..eddn_contributor import EddnContributor
 from ..environment import discover_install, journal_directory, read_bindings
 from ..i18n import pick, t
-from ..official_data import CompanionJsonReader, JournalTailer, OfficialClockSync, StatusReader
+from ..official_data import OfficialClockSync
 from ..official_ingress import OFFICIAL_RECEIPT_CONTRACT
 from ..post_jump_avoidance import PostJumpAvoidanceAssist
 from ..product_provider import ProductContext, ProviderStopProof
@@ -30,12 +30,7 @@ from ..windows_input_observer import WindowsInputObserver
 from .constants import PRODUCT_ACTIVE
 from .game_attach import _verify_session_executable
 from .lifecycle import _prune_old_sessions
-from .native_data_readers import (
-    HybridEventFlowReader,
-    NativeCompanionFlowReader,
-    NativeStatusFlowReader,
-    seed_clock_sync_from_official_dir,
-)
+from .official_readers import select_official_readers
 
 
 def startup_notice() -> str:
@@ -272,9 +267,8 @@ class SessionBootstrapMixin:
             self.provider.set_verbosity(self._initial_verbosity)
 
         build_id = self.install.get('build_id') if isinstance(self.install, dict) else None
-        use_native_data_hub = (
-            isinstance(self.provider, UIProvider)
-            and is_native_data_flow_build_supported(build_id)
+        native_kinds = (
+            native_data_flow_kinds(build_id) if isinstance(self.provider, UIProvider) else frozenset()
         )
         jdir = journal_directory()
         self._status_json_path = jdir / 'Status.json'
@@ -289,45 +283,16 @@ class SessionBootstrapMixin:
         )
         self.state['eddn'] = self.eddn_contributor.status()
         self._clock_sync = OfficialClockSync()
-        journal_reader = JournalTailer(jdir)
-        if callable(getattr(journal_reader, 'set_clock_sync', None)):
-            journal_reader.set_clock_sync(self._clock_sync)
-        if use_native_data_hub:
-            # One-shot startup clock-offset calibration from Status.json / newest Journal mtime
-            # so OfficialClockSync is calibrated before the first native RAM sample is emitted.
-            seed_clock_sync_from_official_dir(self._clock_sync, jdir)
-            # Verified build: native RAM Status + Cargo/NavRoute/ModulesInfo (zero disk JSON reads),
-            # paired with HybridEventFlowReader (real-time JournalTailer + always-on RAM Loadout/Missions/Location).
-            exe_path = self.install['executable']
-            hybrid_event_reader = HybridEventFlowReader(
-                journal_reader,
-                self.provider.drain_data_flow_events,
-                executable_path=exe_path,
-                clock_sync=self._clock_sync,
-            )
-            native_status_reader = NativeStatusFlowReader(
-                self.provider.latest_native_status_dict,
-                executable_path=exe_path,
-                clock_sync=self._clock_sync,
-                enrichment_provider=self._native_status_enrichment,
-            )
-            self.readers = [('journal', hybrid_event_reader), ('status', native_status_reader)]
-            self.companion_readers = [
-                ('Cargo', NativeCompanionFlowReader(self._latest_data_flow_snapshot, kind='Cargo')),
-                ('NavRoute', NativeCompanionFlowReader(self._latest_data_flow_snapshot, kind='NavRoute')),
-                ('ModulesInfo', NativeCompanionFlowReader(self._latest_data_flow_snapshot, kind='ModulesInfo')),
-            ]
-        else:
-            status_reader = StatusReader(jdir / 'Status.json')
-            if callable(getattr(status_reader, 'set_clock_sync', None)):
-                status_reader.set_clock_sync(self._clock_sync)
-            self.readers = [('journal', journal_reader),
-                            ('status', status_reader)]
-            self.companion_readers = [
-                ('Cargo', CompanionJsonReader(jdir / 'Cargo.json', expected_event='Cargo')),
-                ('NavRoute', CompanionJsonReader(jdir / 'NavRoute.json', expected_event='NavRoute')),
-                ('ModulesInfo', CompanionJsonReader(jdir / 'ModulesInfo.json', expected_event='ModuleInfo')),
-            ]
+        # Per kind: game memory when this build has its tables, otherwise the official files.
+        self.readers, self.companion_readers = select_official_readers(
+            native_kinds,
+            journal_dir=jdir,
+            clock_sync=self._clock_sync,
+            provider=self.provider,
+            executable_path=self.install['executable'],
+            latest_data_flow_snapshot=self._latest_data_flow_snapshot,
+            status_enrichment=self._native_status_enrichment,
+        )
         self._last_journal_poll = 0.0
         self._last_status_poll = 0.0
         self._last_native_status_seq = 0
@@ -484,7 +449,8 @@ class SessionBootstrapMixin:
             boot_gal = getattr(self, '_bootstrap_galaxy_anchor_from_latest_journal', None)
             if callable(boot_gal):
                 boot_gal(jdir)
-            if not use_native_data_hub:
+            # The RAM Loadout snapshot supplies ship name and fuel capacity when it is native.
+            if 'loadout' not in native_kinds:
                 self._bootstrap_ship_from_latest_journal(jdir)
         self.state['post_jump_avoidance'] = self.post_jump_avoidance.status()
         self.provider.start(self.context, owned_handle=self.owned_handle, stop=self.stop)

@@ -32,6 +32,8 @@ class _DefaultScaleformReader:
         self._data_hub = None
         self._universe_hub = None
         self._collector_sha: str | None = None
+        self._ds_context_cache: dict[tuple[str | None, str], tuple[tuple[str, ...], float | None]] = {}
+        self._ds_context_root_class: str | None = None
 
     def _ensure_session(self, context: ProductContext):
         if self._session is not None:
@@ -686,9 +688,74 @@ class _DefaultScaleformReader:
             raise last_err
         return None
 
+    def resolve_ds_context_label(
+        self, context: ProductContext, ds_context: str, *, root_class: str | None = None,
+    ) -> tuple[str, ...]:
+        """Lazily resolve a Scaleform control's DataStore `context` path with bounded caching."""
+        if not isinstance(ds_context, str) or not ds_context.startswith('/'):
+            return ()
+        if root_class != self._ds_context_root_class:
+            self._ds_context_cache.clear()
+            self._ds_context_root_class = root_class
+        cache_key = (root_class, ds_context)
+        now_m = time.monotonic()
+        cached = self._ds_context_cache.get(cache_key)
+        if cached is not None and (cached[1] is None or now_m < cached[1]):
+            return cached[0]
+        session = None
+        try:
+            session, _cache = self._ensure_session(context)
+            hub = self._ensure_root_hub()
+            game = {'pid': context.pid, 'creation': context.creation, 'path': context.executable, 'build_id': context.build_id}
+            begin_fn = getattr(session, 'begin', None)
+            if callable(begin_fn):
+                try:
+                    begin_fn(2000, 600, fast=bool(getattr(session, 'supports_fast_packet', False)))
+                except TypeError:
+                    begin_fn(2000, 600)
+            res = hub.datastore.read_subtrees(session, game, [(ds_context, 1, 24)])
+            node = res[1].get(ds_context) if (res is not None and isinstance(res[1], dict)) else None
+            texts: list[str] = []
+            if isinstance(node, dict):
+                pref = ('label', 'title', 'name', 'tooltip', 'tooltipDescription', 'description')
+                skip = ('id', 'context', 'sortfield')
+                drop_sfx = ('icon', 'asset', 'image', 'colour', 'color')
+                groups = ([node.get(k) for k in pref], [v for k, v in node.items() if str(k).lower() not in skip and not str(k).lower().endswith(drop_sfx)])
+                for group in groups:
+                    for raw in group:
+                        if not isinstance(raw, str) or not raw.strip() or raw.strip().startswith('img://'):
+                            continue
+                        txt = hub.translate(session, game, raw)
+                        if txt and not txt.startswith('$') and txt not in texts:
+                            texts.append(txt)
+                        if len(texts) >= 2:
+                            break
+                    if texts:
+                        break
+            end_fn = getattr(session, 'end_retry', None) or getattr(session, 'end', None)
+            end_res = end_fn() if callable(end_fn) else None
+            if res is None or (isinstance(end_res, dict) and end_res.get('validated', True) is not True):
+                return ()
+            resolved = tuple(texts)
+        except Exception:
+            return ()
+        finally:
+            if session is not None and getattr(session, 'packet_id', None) is not None:
+                try:
+                    session.discard()
+                except Exception:
+                    pass
+        if len(self._ds_context_cache) >= 64:
+            self._ds_context_cache.pop(next(iter(self._ds_context_cache)), None)
+        # Positive hits persist until root change/close(); empty validated misses retry after 500ms for hydration.
+        self._ds_context_cache[cache_key] = (resolved, None if resolved else (time.monotonic() + 0.5))
+        return resolved
+
     def close(self) -> ProviderStopProof:
         session = self._session
         self._cache = None
+        self._ds_context_cache.clear()
+        self._ds_context_root_class = None
         if self._root_hub is not None:
             self._root_hub.invalidate()
             self._root_hub = None

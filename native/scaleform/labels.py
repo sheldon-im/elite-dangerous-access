@@ -342,6 +342,7 @@ CONTROL_FALLBACK_LABELS: Mapping[str, str] = MappingProxyType({
     'jumpingCancelButton': 'Cancel jump',
     **_AUDIO_CONTROL_FALLBACK_LABELS,
     'holomeButton': 'Holo-Me',
+    '_back': 'Back',
 })
 
 
@@ -401,7 +402,61 @@ ICON_CLASS_LABELS: Mapping[str, str] = MappingProxyType({
     'RP_OnFoot': 'On Foot',
     'RP_Suit': 'Suit',
     'RP_Loadout': 'Loadout',
+    # Station / Advanced Maintenance icons
+    'ShipRepairIcon': 'Ship Repair',
+    'RepairInternalsIcon': 'Repair Internals',
+    'RepairExternalsIcon': 'Repair Externals',
+    'RestockVehiclesIcon': 'Restock Vehicles',
+    'RestockFightersIcon': 'Restock Fighters',
+    'RestockLimpetsIcon': 'Restock Limpets',
+    'RefuelIcon': 'Refuel',
+    # Navigation / back aliases
+    'Exit': 'Back',
+    'ExitIcon': 'Back',
+    'BackIcon': 'Back',
+    'Back': 'Back',
 })
+
+_ICON_SIZE_SUFFIX_RE = re.compile(r'_\d+px$', re.IGNORECASE)
+_GENERIC_IGNORED_ICON_NAMES = frozenset({
+    'ButtonIcon', 'ClassRatingIcon', 'CategoryIconEmpty', 'ManufacturerIcon',
+})
+
+
+def _normalize_icon_label(icon_raw: str | None) -> str | None:
+    if not isinstance(icon_raw, str) or not icon_raw.strip():
+        return None
+    short = icon_raw.strip().rsplit('.', 1)[-1].rsplit('::', 1)[-1]
+    short = _ICON_SIZE_SUFFIX_RE.sub('', short)
+    if not short:
+        return None
+    if short in ICON_CLASS_LABELS:
+        return ICON_CLASS_LABELS[short]
+    if short.endswith('Icon') and short not in _GENERIC_IGNORED_ICON_NAMES:
+        stem = short[:-4]
+        if stem in ICON_CLASS_LABELS:
+            return ICON_CLASS_LABELS[stem]
+        if stem:
+            return re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', stem)
+    return None
+
+
+_INTERACTIVE_CLASS_HINTS = (
+    'Button', 'Tab', 'Toggle', 'Checkbox', 'CheckBox', 'Radio',
+    'Stepper', 'Slider', 'ComboBox', 'Input', 'Dropdown',
+    'MenuItem', 'Renderer', 'ShipItem', 'ListItem', 'Category',
+)
+_INTERACTIVE_CLASS_ENDINGS = ('Item', 'Slot', 'Selector')
+
+
+def _is_interactive_control_class(short_cls: str | None) -> bool:
+    """Return True when an AS3 control class represents an interactive widget."""
+    if not short_cls:
+        return False
+    return (
+        any(hint in short_cls for hint in _INTERACTIVE_CLASS_HINTS)
+        or short_cls.endswith(_INTERACTIVE_CLASS_ENDINGS)
+    )
 
 _CONTAINER_CLASS_HINTS = (
     'Content', 'App', 'Panel', 'Box', 'Container', 'List', 'Menu', 'Navigator',
@@ -428,3 +483,26 @@ _STEPPER_CLASSES = frozenset({
     'DoubleLabelNumericStepper',
 })
 
+
+
+# Spoken role for a focused control that has no readable text (never-silent fallback).
+# Matched against the short AS3 class name in order; first hit wins.
+_CONTROL_ROLE_RULES: tuple[tuple[tuple[str, ...], tuple[str, str]], ...] = (
+    (('Slider',), ('슬라이더', 'Slider')),
+    (('Stepper',), ('값 조절기', 'Stepper')),
+    (('ComboBox', 'DropDown', 'Dropdown'), ('콤보상자', 'Combo box')),
+    (('CheckBox', 'Checkbox', 'Toggle'), ('체크박스', 'Checkbox')),
+    (('Tab',), ('탭', 'Tab')),
+    (('Button', 'Btn'), ('버튼', 'Button')),
+    (('Item', 'Row', 'Renderer'), ('목록 항목', 'List item')),
+)
+
+
+def _control_role_label(control_class: str | None) -> str:
+    """Return a short bilingual role word for an unlabelled control ('Button', 'List item', ...)."""
+    # Drop 'Table' first so TableRow reads as a list item, not as a 'Tab'.
+    name = _short_class_name(control_class).replace('Table', '')
+    for keys, (ko, en) in _CONTROL_ROLE_RULES:
+        if any(k in name for k in keys):
+            return _pick(ko, en)
+    return _pick('이름 없는 항목', 'Unlabelled control')

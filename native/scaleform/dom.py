@@ -13,7 +13,7 @@ from native.scaleform.focus_format import (
     _sanitize_scaleform_text,
     _text_priority,
 )
-from native.scaleform.labels import ICON_CLASS_LABELS, _short_class_name
+from native.scaleform.labels import ICON_CLASS_LABELS, _normalize_icon_label, _short_class_name
 from native.scaleform import memory as _mem
 from native.scaleform.models import UIReadAborted, UISessionCache
 
@@ -23,23 +23,14 @@ def _label_from_slot_metadata(
     obj: dict,
     cache: UISessionCache | None,
 ) -> str | None:
-    """Resolve an icon-only button label from AS3 `_icon` / `_groupName` string slots."""
-    icon_raw = _mem._read_string_field_fast(graph, obj, '_icon', cache)
-    if icon_raw:
-        short = icon_raw.rsplit('.', 1)[-1].rsplit('::', 1)[-1]
-        if short in ICON_CLASS_LABELS:
-            return ICON_CLASS_LABELS[short]
-        if short.endswith('Icon') and short not in (
-            'ButtonIcon', 'ClassRatingIcon', 'CategoryIconEmpty', 'ManufacturerIcon',
-        ):
-            stem = short[:-4]
-            if stem:
-                return re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', stem)
+    """Resolve an icon-only button label from AS3 `_icon`, `_iconFrame`, or `_groupName` slots."""
+    for fld in ('_icon', '_iconFrame'):
+        lbl = _normalize_icon_label(_mem._read_string_field_fast(graph, obj, fld, cache))
+        if lbl:
+            return lbl
     group_raw = _mem._read_string_field_fast(graph, obj, '_groupName', cache)
     if group_raw:
-        cleaned = group_raw.strip().strip('$').rstrip(';')
-        cleaned = re.sub(r'^Outfitting\d*_', '', cleaned)
-        cleaned = cleaned.replace('_', ' ').strip()
+        cleaned = re.sub(r'^Outfitting\d*_', '', group_raw.strip().strip('$').rstrip(';')).replace('_', ' ').strip()
         if cleaned:
             return cleaned
     return None
@@ -296,6 +287,15 @@ def _collect_structured_texts(
     return tuple(deduped), description
 
 
+_NAMED_TEXT_SKIP_NAMES = frozenset({
+    'backgroundIconAsset', 'timeField', 'remoteShipBG', 'inTransitBG',
+    'inTransitHomeScreenBG', 'background', 'backgroundskim', 'backgroundLine',
+    'backgroundFrame', 'gradient', 'hitBox', 'vScrollbar', 'hScrollbar',
+    'bundleButtonBackground', 'bundleBackground', 'shipImage',
+    'shipBlueprint', 'manufacturerIcon',
+})
+
+
 def _collect_named_texts(graph: DiscoveryPacket, node: dict, *, max_nodes: int = 48) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     queue = [node]
@@ -303,13 +303,11 @@ def _collect_named_texts(graph: DiscoveryPacket, node: dict, *, max_nodes: int =
     while queue and len(seen) < max_nodes:
         cur = queue.pop(0)
         addr = cur['address']
-        if addr in seen:
+        if addr in seen or cur.get('own_visible') is False:
+            continue
+        if addr != node['address'] and cur.get('name') in _NAMED_TEXT_SKIP_NAMES:
             continue
         seen.add(addr)
-        if cur.get('own_visible') is False:
-            continue
-        if cur.get('name') in ('backgroundIconAsset', 'timeField'):
-            continue
         kind = cur.get('kind')
         if kind == 'text':
             try:
@@ -327,9 +325,13 @@ def _collect_named_texts(graph: DiscoveryPacket, node: dict, *, max_nodes: int =
                 raise
             except Exception:
                 children = ()
-            for ch in children[:32]:
-                if ch['address'] not in seen:
+            added = 0
+            for ch in children[:96]:
+                if ch['address'] not in seen and ch.get('name') not in _NAMED_TEXT_SKIP_NAMES:
                     queue.append(ch)
+                    added += 1
+                    if added >= 32:
+                        break
     return out
 
 

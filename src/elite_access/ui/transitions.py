@@ -95,6 +95,23 @@ class TransitionsMixin:
         return True
 
     @staticmethod
+    def _is_wait_state_only_refresh(prev_obs, snapshot) -> bool:
+        """True when only ``is_wait_state`` toggled on the exact same focused snapshot."""
+        if prev_obs is None or snapshot is None:
+            return False
+        if bool(getattr(prev_obs, 'is_wait_state', False)) == bool(getattr(snapshot, 'is_wait_state', False)):
+            return False
+        for attr in (
+            'screen_kind', 'root_class', 'screen_label', 'section_name', 'section_label',
+            'popup_label', 'control_name', 'control_class', 'texts', 'description',
+            'focused_index', 'slot_id', 'enabled', 'toggled', 'expanded',
+            'is_text_input', 'input_value', 'is_editing', 'companion_texts', 'focus_locked',
+        ):
+            if getattr(prev_obs, attr, None) != getattr(snapshot, attr, None):
+                return False
+        return True
+
+    @staticmethod
     def _is_nav_distance_only_refresh(prev_obs, snapshot) -> bool:
         """True when only live distance tokens changed on the same cockpit Navigation row."""
         if prev_obs is None or snapshot is None:
@@ -174,6 +191,55 @@ class TransitionsMixin:
             if isinstance(t, str) and t.strip()
         ]
         return len(texts) >= 3 and '0' in texts[1:] and '/0' in texts[1:]
+
+    @staticmethod
+    def _needs_async_hydration_settle(prev_obs, snapshot) -> float | None:
+        """Return the largest bounded settle duration across invalidation, wait-state, and entry container gates."""
+        if snapshot is None:
+            return None
+        wait_s: float | None = None
+        root_cls = getattr(snapshot, 'root_class', None)
+        ctl_cls = (getattr(snapshot, 'control_class', None) or '').rsplit('::', 1)[-1]
+        if root_cls in (
+            'ShipShop2App',
+            'StationContactApp',
+            'Outfitting3App',
+            'MissionBoardApp',
+            'Squadrons2App',
+        ):
+            entered_root = prev_obs is None or getattr(prev_obs, 'root_class', None) != root_cls
+            if entered_root:
+                ctl_name = getattr(snapshot, 'control_name', None)
+                is_unnamed = (
+                    ctl_name is None
+                    or (
+                        isinstance(ctl_name, str)
+                        and (
+                            not ctl_name.strip()
+                            or (
+                                ctl_name.startswith('instance')
+                                and len(ctl_name) > 8
+                                and ctl_name[8:].isascii()
+                                and ctl_name[8:].isdigit()
+                            )
+                        )
+                    )
+                )
+                if is_unnamed and ctl_cls in ('VBox', 'HBox', 'Box', 'Canvas'):
+                    wait_s = 0.35
+        if (
+            bool(getattr(snapshot, 'is_wait_state', False))
+            and getattr(snapshot, 'screen_kind', None) != 'map_ui'
+        ):
+            has_texts = bool(getattr(snapshot, 'texts', ()) or ())
+            if not has_texts or (
+                root_cls != 'MissionBoardApp'
+                and ctl_cls in ('VBox', 'HBox', 'Box', 'Canvas')
+            ):
+                wait_s = max(wait_s or 0.0, 0.35)
+        if getattr(snapshot, 'root_settled', None) is False:
+            wait_s = max(wait_s or 0.0, 0.12)
+        return wait_s
 
     @staticmethod
     def _needs_outfitting_group_settle(prev_obs, snapshot) -> bool:
@@ -343,11 +409,22 @@ class TransitionsMixin:
                 return False
             baseline = self._prev_announced if self._prev_announced is not None else self._current_snapshot
             mb_hydrating = self._needs_mission_board_entry_hydrate(baseline, snapshot)
-            if (self._needs_submenu_transition_confirm(baseline, snapshot)
-                    or self._needs_mission_category_settle(snapshot)
-                    or self._needs_outfitting_group_settle(baseline, snapshot)
-                    or mb_hydrating):
-                confirm_s = 0.45 if mb_hydrating else self.SUBMENU_TRANSITION_CONFIRM_S
+            hydration_wait_s = self._needs_async_hydration_settle(baseline, snapshot)
+            submenu_confirm = (
+                self._needs_submenu_transition_confirm(baseline, snapshot)
+                or self._needs_mission_category_settle(snapshot)
+                or self._needs_outfitting_group_settle(baseline, snapshot)
+            )
+            needs_confirm = submenu_confirm or mb_hydrating or hydration_wait_s is not None
+            if needs_confirm:
+                confirm_gates: list[float] = []
+                if mb_hydrating:
+                    confirm_gates.append(0.45)
+                if hydration_wait_s is not None:
+                    confirm_gates.append(hydration_wait_s)
+                if submenu_confirm:
+                    confirm_gates.append(self.SUBMENU_TRANSITION_CONFIRM_S)
+                confirm_s = max(confirm_gates)
                 confirm_ns = int(confirm_s * 1_000_000_000)
                 if self._transition_candidate_sig != snapshot.signature:
                     self._transition_candidate_sig = snapshot.signature
@@ -362,9 +439,10 @@ class TransitionsMixin:
                 if elapsed_ns < confirm_ns:
                     self._transition_confirm_pending = True
                     return False
-            self._transition_candidate_sig = None
-            self._transition_candidate_since_ns = None
             self._transition_confirm_pending = False
+            if not needs_confirm:
+                self._transition_candidate_sig = None
+                self._transition_candidate_since_ns = None
             self._current_snapshot = snapshot
             self._current_completed_ns = completed_ns
             self._current_stamp = stamp
@@ -388,6 +466,8 @@ class TransitionsMixin:
             base_text = format_ui_focus(snapshot, prev_obs=prev_for_format, verbosity=self._verbosity)
             if not base_text:
                 return False
+            self._transition_candidate_sig = None
+            self._transition_candidate_since_ns = None
             text = base_text
             used_ui_root = None
             if self._ui_root_usable_locked(getattr(snapshot, 'root_class', None), completed_ns):
@@ -415,7 +495,10 @@ class TransitionsMixin:
             # ItemSlot stats catching up while omitted in normal verbosity) and the final spoken
             # text (including UIRootHub enrichment) is unchanged, absorb the updated snapshot
             # silently so repeat(full=True) gets fresh specs without double-speaking the slot.
-            if self._is_description_only_refresh(self._prev_announced, snapshot):
+            if (
+                self._is_description_only_refresh(self._prev_announced, snapshot)
+                or self._is_wait_state_only_refresh(self._prev_announced, snapshot)
+            ):
                 prev_same_ctx = format_ui_focus(
                     self._prev_announced, prev_obs=self._prev_announced, verbosity=self._verbosity,
                 )
@@ -452,6 +535,16 @@ class TransitionsMixin:
             self._current_message = message
             self._pending = message
             self._record('ui_focus_verified', snapshot=snapshot.to_record(), text=text)
+            if getattr(snapshot, 'unlabelled', False):
+                # Never-silent fallback fired: log where the textless control sits so gaps are findable.
+                self._record(
+                    'ui_focus_unlabelled',
+                    root_class=snapshot.root_class,
+                    control_name=snapshot.control_name,
+                    control_class=snapshot.control_class,
+                    class_path=list(getattr(snapshot, 'class_path', ()) or ()),
+                    text=text,
+                )
             self.publication_ready.set()
             return True
 

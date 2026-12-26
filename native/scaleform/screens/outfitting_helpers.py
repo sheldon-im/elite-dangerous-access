@@ -8,6 +8,7 @@ from elite_access.native_client import NativeReadError
 from native.menu_discovery import DiscoveryPacket
 from native.menu_watch_probe import PacketAnchorChanged
 from native.scaleform._i18n import _pick, _t
+from native.scaleform.as3_data import read_control_data_context
 from native.scaleform.dom import (
     _GENERIC_COST_LABELS,
     _MODULE_CLASS_RE,
@@ -265,22 +266,31 @@ def _peek_outfitting_group_label(
     graph: DiscoveryPacket,
     ancestors: tuple[tuple[dict, str | None], ...],
     cache: UISessionCache | None,
+    *,
+    btn_obj: dict | None = None,
 ) -> tuple[str, ...]:
     """Peek Outfitting3App SlotsScreen.groupMenuItemTooltip / groupName before ICON_CLASS_LABELS."""
     slots = _find_ancestor(ancestors, classes=('SlotsScreen',), names=('slotsScreen',))
-    if slots is None:
-        return ()
-    slots_node, _ = slots
-    slots_obj = _safe_from_display(graph, slots_node)
-    tip_obj, tip_node = _read_ref_or_child_node(
-        graph, slots_obj, slots_node, 'groupMenuItemTooltip', cache, max_depth=4,
-    )
-    if tip_obj is not None or tip_node is not None:
-        tip_texts = _read_tooltip_item_texts(graph, tip_obj, tip_node, cache)
-        if tip_texts:
-            return tip_texts
-    grp_txt = _read_ref_or_child_text(graph, slots_obj, slots_node, 'groupName', cache, max_depth=3)
-    return (grp_txt,) if grp_txt else ()
+    if slots is not None:
+        slots_node, _ = slots
+        slots_obj = _safe_from_display(graph, slots_node)
+        tip_obj, tip_node = _read_ref_or_child_node(
+            graph, slots_obj, slots_node, 'groupMenuItemTooltip', cache, max_depth=4,
+        )
+        if tip_obj is not None or tip_node is not None:
+            tip_texts = _read_tooltip_item_texts(graph, tip_obj, tip_node, cache)
+            if tip_texts:
+                return tip_texts
+        grp_txt = _read_ref_or_child_text(graph, slots_obj, slots_node, 'groupName', cache, max_depth=3)
+        if grp_txt:
+            return (grp_txt,)
+    if btn_obj is not None:
+        dc = read_control_data_context(graph, btn_obj, cache)
+        for dk in ('label', 'title', 'tooltip'):
+            dv = _clean_text_token(dc.get(dk))
+            if dv:
+                return (dv,)
+    return ()
 
 
 def _peek_outfitting_popup_context(

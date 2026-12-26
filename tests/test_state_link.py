@@ -10,7 +10,7 @@ from elite_access.assistive_controls import AssistiveController
 from elite_access.official_data import JournalTailer, OfficialSample, StatusReader
 from elite_access.protocol import Observation
 from elite_access import runtime_common as common
-from elite_access.runtime import session_bootstrap
+from elite_access.runtime import official_readers, session_bootstrap
 from test_official_ingress import make_sample
 import test_product_runtime as product_fixtures
 
@@ -125,12 +125,12 @@ class ProductStatusContinuityTests(unittest.TestCase):
         self.status_path = directory/'Status.json'
         self.journal_path = directory/'Journal.synthetic.log'
         clock = lambda: self.now
-        for target, change in (
-                ('AccessibilityEngine', {'side_effect': lambda **kwargs: AccessibilityEngine(now=clock, **kwargs)}),
-                ('AssistiveController', {'side_effect': AssistiveController}),
-                ('StatusReader', {'side_effect': lambda path: StatusReader(path, clock=clock)}),
-                ('JournalTailer', {'side_effect': lambda path: JournalTailer(path, clock=clock)})):
-            patcher = patch.object(session_bootstrap, target, **change)
+        for module, target, change in (
+                (session_bootstrap, 'AccessibilityEngine', {'side_effect': lambda **kwargs: AccessibilityEngine(now=clock, **kwargs)}),
+                (session_bootstrap, 'AssistiveController', {'side_effect': AssistiveController}),
+                (official_readers, 'StatusReader', {'side_effect': lambda path: StatusReader(path, clock=clock)}),
+                (official_readers, 'JournalTailer', {'side_effect': lambda path: JournalTailer(path, clock=clock)})):
+            patcher = patch.object(module, target, **change)
             patcher.start()
             self.addCleanup(patcher.stop)
         patcher = patch.object(common, 'now', side_effect=lambda: self.now.isoformat())
