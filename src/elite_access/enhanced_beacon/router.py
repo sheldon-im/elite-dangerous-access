@@ -43,6 +43,11 @@ class EnhancedBeaconRouter:
         self._last_compass_key: tuple[str, str] | None = None
         self._star_latched: bool = False
 
+    @property
+    def leading_around(self) -> bool:
+        """Whether a detour around a star or obstacle is currently active."""
+        return self._detour_active
+
     def _extract_supercruise_colliders(
         self,
         radar_snap: Any,

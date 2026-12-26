@@ -291,6 +291,11 @@ _INFO_BRIDGE_VT_BY_BUILD = {
     'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': 0x56A1730,
 }
 _INFO_CTRL_READ_SIZE = 0x1F0
+# The active cockpit's info controller lies within 0x3000 of its HUD on 4.5.0.2;
+# older inactive cockpits retain stale warning flags. Other builds keep first match.
+_INFO_NEAR_HUD_BY_BUILD = {
+    'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': 0x3000,
+}
 _INFO_BRIDGE_PTR_OFF = 0x158
 _INFO_BRIDGE_RES_PTR_OFF = 0x08
 _INFO_NAV_ALERT_OFF = 0x160

@@ -78,6 +78,8 @@ def format_turn_directive(
     """Format an action-oriented KO/EN turn directive aligned with 3D guide beacon polarity."""
     clean_dest = clean_beacon_destination_name(destination_name)
     src = getattr(snapshot, 'source', 'compass') if snapshot is not None else 'compass'
+    if src in ('tracked', 'no_scanner') and not getattr(snapshot, 'active', False):
+        return pick('스캐너 정보 없음', 'No scanner reading')
     if (
         snapshot is not None
         and not detour_active

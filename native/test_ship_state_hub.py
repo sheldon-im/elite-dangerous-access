@@ -1563,6 +1563,55 @@ class TestShipStateHub(unittest.TestCase):
                 assert snap_foot is not None
                 self.assertIsNone(snap_foot.mining)
 
+    def test_active_cockpit_info_controller_selected_near_hud_on_4502(self) -> None:
+        from native.ship_state.constants import (
+            _COCKPIT_HUD_VT_BY_BUILD,
+            _COCKPIT_INFO_CTRL_VT_BY_BUILD,
+            _INFO_MISSILE_ALERT_OFF,
+            _INFO_TORPEDO_ALERT_OFF,
+        )
+
+        build_4502 = 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae'
+        for build, expected in ((build_4502, (0, 1)), (VERIFIED_BUILD, (1, 0))):
+            for use_batch in (False, True):
+                with self.subTest(build=build[:8], batch=use_batch):
+                    sess = _SyntheticShipSession(build_id=build)
+                    if use_batch:
+                        sess.supports_read_batch = True
+                        def _rb(reqs, _s=sess):
+                            out = []
+                            for r in reqs:
+                                try:
+                                    out.append(_s._read_raw(r[0], r[1]))
+                                except ValueError:
+                                    out.append(b'')
+                            return out
+                        sess.read_batch = _rb
+                    specs = {sp.name: sp for sp in KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD[build]}
+                    cd_sp = specs['CockpitDataComponent']
+                    cd_slab = 0x20EB3250000
+                    sess.put_module(cd_sp.pool_rva + cd_sp.slab_offset, struct.pack('<Q', cd_slab))
+                    cd_buf = bytearray(0xC000)
+                    struct.pack_into('<Q', cd_buf, 0x48, 0xC000)
+                    old_off = 0x1990
+                    new_off = 0x1990 + 0x6170
+                    hud_off = new_off + 0x1890
+                    info_vt = MOD_BASE + _COCKPIT_INFO_CTRL_VT_BY_BUILD[build]
+                    hud_vt = MOD_BASE + _COCKPIT_HUD_VT_BY_BUILD[build]
+                    struct.pack_into('<Q', cd_buf, hud_off, hud_vt)
+                    for off, mis, torp in ((old_off, 1, 0), (new_off, 0, 1)):
+                        struct.pack_into('<Q', cd_buf, off, info_vt)
+                        struct.pack_into('<i', cd_buf, off + _INFO_MISSILE_ALERT_OFF, mis)
+                        struct.pack_into('<I', cd_buf, off + _INFO_TORPEDO_ALERT_OFF, torp)
+                    sess.put_heap(cd_slab, cd_buf)
+                    hub = ShipStateHub()
+                    snap = hub.read_snapshot(sess, sess.game, include_status=False, include_telemetry=True)
+                    assert snap is not None and snap.ship_computer is not None
+                    self.assertEqual(
+                        (snap.ship_computer.missile_alert, snap.ship_computer.torpedo_alert),
+                        expected,
+                    )
+
 
 if __name__ == '__main__':
     unittest.main()

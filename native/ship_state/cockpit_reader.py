@@ -44,6 +44,7 @@ from .constants import (
     _INFO_MSG_LIST_HEAD_OFF,
     _INFO_MSG_MAX_PENDING,
     _INFO_NAV_ALERT_OFF,
+    _INFO_NEAR_HUD_BY_BUILD,
     _INFO_PROX_ALERT_OFF,
     _INFO_TORPEDO_ALERT_OFF,
     _LT_BODY_ADDR_OFF,
@@ -255,18 +256,32 @@ class CockpitTelemetryMixin:
         if info_vt_rva is not None and 'CockpitDataComponent' in resolved_slabs:
             cd_sp, cd_slab = resolved_slabs['CockpitDataComponent']
             expected_info_vt = mb + info_vt_rva
+            near_hud = _INFO_NEAR_HUD_BY_BUILD.get(str(build_id))
+
+            def in_use(va: int) -> bool:
+                return near_hud is None or not hud_va or abs(va - hud_va) <= near_hud
+
             info_va = 0
             info_buf: bytes | None = None
             pre_info_va = 0
             pre_info = prefetched.get('CockpitInfoPanelController') if prefetched else None
             if pre_info is not None:
                 p_va, cand_i = pre_info
-                if len(cand_i) >= _INFO_CTRL_READ_SIZE and struct.unpack_from('<Q', cand_i, 0)[0] == expected_info_vt:
+                if (
+                    len(cand_i) >= _INFO_CTRL_READ_SIZE
+                    and struct.unpack_from('<Q', cand_i, 0)[0] == expected_info_vt
+                    and in_use(p_va)
+                ):
                     info_va = p_va
                     info_buf = cand_i
                     pre_info_va = p_va
             cached_info = self._comp_slot_cache.get('CockpitInfoPanelController')
-            if info_buf is None and cached_info is not None and cached_info[0] == cd_slab:
+            if (
+                info_buf is None
+                and cached_info is not None
+                and cached_info[0] == cd_slab
+                and in_use(cd_slab + cached_info[1])
+            ):
                 i_off = cached_info[1]
                 try:
                     if use_batch:
@@ -307,7 +322,7 @@ class CockpitTelemetryMixin:
                         cd_buf_shared = b''
                 limit_i = len(cd_buf_shared) - _INFO_CTRL_READ_SIZE
                 for off in range(0, max(0, limit_i + 1), 8):
-                    if struct.unpack_from('<Q', cd_buf_shared, off)[0] == expected_info_vt:
+                    if struct.unpack_from('<Q', cd_buf_shared, off)[0] == expected_info_vt and in_use(cd_slab + off):
                         info_va = cd_slab + off
                         info_buf = cd_buf_shared[off:off + _INFO_CTRL_READ_SIZE]
                         self._comp_slot_cache['CockpitInfoPanelController'] = (cd_slab, off)

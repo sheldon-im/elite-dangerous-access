@@ -5,7 +5,9 @@ the module size ceiling. Pure read-only, zero OCR, fail-closed on invalid/non-fi
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import math
+import time
 from typing import Any
 
 
@@ -83,6 +85,68 @@ def classify_blip_affiliation(
     return 'neutral_orange'
 
 
+# Where the game's code draws the lines (RVA 0x38CBA40, read on 4.5.0.2).
+HOSTILE_STANDING, FRIENDLY_STANDING, UNIDENTIFIED_STANDING = -90.0, 4.0, 3.4e38
+# While its colour changes, a mark passes through red for up to 1.2s; a mark may also blink.
+RED_HOLDS_S, RED_GAP_S = 3.0, 1.5
+_NO_CONTACT = 0
+
+
+def is_standing(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and not math.isnan(value)
+
+
+def affiliation_from_standing(standing: float) -> str:
+    """How a ship stands towards us, from the game's own number."""
+    if standing <= HOSTILE_STANDING:
+        return 'hostile_red'
+    if standing >= UNIDENTIFIED_STANDING:
+        return 'unresolved'
+    return 'ally_green' if standing >= FRIENDLY_STANDING else 'neutral_orange'
+
+
+def held_red(red_since: dict[int, tuple[float, float]], handles: set[int], now: float) -> set[int]:
+    """Contacts whose red mark has stayed or blinked for at least ``RED_HOLDS_S``."""
+    for handle in handles:
+        first, last = red_since.get(handle, (now, now))
+        red_since[handle] = (first if now - last <= RED_GAP_S else now, now)
+    for handle in [h for h, (_first, last) in red_since.items() if now - last > RED_GAP_S]:
+        del red_since[handle]
+    return {h for h in handles if now - red_since[h][0] >= RED_HOLDS_S}
+
+
+def judged_affiliations(
+    blips: Any,
+    contacts: Any,
+    matched: dict[int, Any],
+    red_since: dict[int, tuple[float, float]],
+    now: float,
+) -> list[str]:
+    """Determine hostile affiliation from game standing when available, keeping a 3s red fallback."""
+    found = [b.affiliation for b in blips]
+    if not any(is_standing(getattr(c, 'standing', None)) for c in contacts):
+        return found
+    held = held_red(
+        red_since,
+        {getattr(matched.get(i), 'handle_obj', _NO_CONTACT) for i, a in enumerate(found) if a == 'hostile_red'},
+        now,
+    )
+    seen = {c.handle_obj for c in matched.values()}
+    missed = any(
+        is_standing(c.standing) and c.standing <= HOSTILE_STANDING and c.handle_obj not in seen
+        for c in contacts
+    )
+    for i, colour in enumerate(found):
+        c = matched.get(i)
+        standing = getattr(c, 'standing', None)
+        if is_standing(standing) and standing <= HOSTILE_STANDING:
+            found[i] = 'hostile_red'
+        elif colour == 'hostile_red' and (c is None or is_standing(standing)):
+            if not missed and getattr(c, 'handle_obj', _NO_CONTACT) not in held:
+                found[i] = 'neutral_orange'
+    return found
+
+
 def blip_sort_distance(blip: Any) -> float:
     """Sort key preferring true sensor meter distance over rim-saturated ``distance_norm``."""
     dm = getattr(blip, 'distance_m', None)
@@ -97,6 +161,8 @@ def enrich_radar_snapshot_with_sensors(
     sensor_snap: Any,
     *,
     max_match_angle_deg: float = 12.0,
+    red_since: dict[int, tuple[float, float]] | None = None,
+    now: float = 0.0,
 ) -> Any:
     """Fuse ``RadarRenderSystem`` semantic blips with ``SensorSystem`` true 3D meters & velocities."""
     from native.radar_bridge import RadarBlip, RadarSnapshot
@@ -162,6 +228,7 @@ def enrich_radar_snapshot_with_sensors(
 
     # 3) Build enriched blips with exact instant body-frame direction + real meters + velocity
     new_blips: list[RadarBlip] = []
+    judged = judged_affiliations(blips, contacts, matched_b_to_c, {} if red_since is None else red_since, now)
     targeted_pos = snap.targeted_position
     targeted_dist_m: float | None = None
     targeted_closing_mps: float | None = None
@@ -169,7 +236,7 @@ def enrich_radar_snapshot_with_sensors(
     for bi, b in enumerate(blips):
         c = matched_b_to_c.get(bi)
         if c is None:
-            new_blips.append(b)
+            new_blips.append(b if judged[bi] == b.affiliation else replace(b, affiliation=judged[bi]))
             continue
         nx, ny, nz = b.x, b.y, b.z
         clock = b.clock
@@ -193,7 +260,7 @@ def enrich_radar_snapshot_with_sensors(
             hollow=b.hollow,
             hardpoints=b.hardpoints,
             targeted=is_tgt,
-            affiliation=b.affiliation,
+            affiliation=judged[bi],
             x=float(nx),
             y=float(ny),
             z=float(nz),
@@ -281,4 +348,9 @@ def maybe_enrich_with_sensors(
         return snap
     if sensor_snap is None:
         return snap
-    return enrich_radar_snapshot_with_sensors(snap, sensor_snap)
+    return enrich_radar_snapshot_with_sensors(
+        snap,
+        sensor_snap,
+        red_since=getattr(cache, 'red_since', None),
+        now=time.monotonic(),
+    )

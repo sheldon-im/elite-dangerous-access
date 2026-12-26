@@ -970,6 +970,61 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         self.assertTrue(sol_nonscoop.detour_active)
         self.assertGreaterEqual(_ang_from_star_deg(sol_nonscoop.guided_vector, star_ahead.spheres[0]), 90.0)
 
+    def test_an_old_scanner_picture_does_not_steer_the_beacon(self):
+        star = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, 0.9, 0.35, is_hazard=True),))
+        dest = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1, raw_x=0, raw_y=0, vector=(0.0, 1.0, 0.0), azimuth_deg=0.0,
+            elevation_deg=0.0, off_axis_deg=0.0, aligned=True, validated=True)
+        for age, leads_around in ((0.0, True), (10.0, False)):
+            with self.subTest(age=age):
+                rt, _sounds, _beacon, _align = _make_worker(beacon_enabled=True, rad_snap=star)
+                rt._latest_radar_snap_mono = time.monotonic() - age
+                rt._latest_ship_state_snapshot = lambda: SimpleNamespace(radar=star, collision=None, captured_mono=time.monotonic())
+                solution = rt._evaluate_enhanced_beacon(compass_snap=dest, enqueue_speech=False, from_callback=True)
+                self.assertEqual(solution.detour_active, leads_around)
+
+    def test_a_scanner_that_drops_out_never_says_path_clear(self):
+        star = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, 0.9, 0.35, is_hazard=True),))
+        empty = RadarSnapshot(visible=True)
+        dest = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1, raw_x=0, raw_y=0, vector=(0.0, 1.0, 0.0), azimuth_deg=0.0,
+            elevation_deg=0.0, off_axis_deg=0.0, aligned=True, validated=True)
+        for reads_fail in (True, False):
+            with self.subTest(reads_fail=reads_fail), use_language('en'):
+                rt, _sounds, _beacon, _align = _make_worker(beacon_enabled=True, rad_snap=star)
+                chimes, clock = [], [1000.0]
+                rt.collider_soundscape.play_path_clear_chime = lambda: chimes.append(clock[0])
+
+                def at(second, picture=None):
+                    clock[0] = 1000.0 + second
+                    if picture is not None:
+                        rt._latest_radar_snap, rt._latest_radar_snap_mono = picture, clock[0]
+                    return rt._evaluate_enhanced_beacon(compass_snap=dest, enqueue_speech=True, from_callback=True)
+
+                def said():
+                    q, out = rt._enhanced_speech_queue, []
+                    while not q.empty():
+                        out.append(q.get()[0])
+                    return out
+
+                with __import__('unittest.mock', fromlist=['patch']).patch('time.monotonic', lambda: clock[0]):
+                    self.assertTrue(at(0.0, star).detour_active)
+                    if not reads_fail:
+                        rt._latest_radar_snap, rt._latest_radar_snap_mono = None, 0.0
+                    for tenth in range(1, 25):
+                        self.assertTrue(at(tenth / 10).detour_active)
+                    said()
+                    for tenth in range(26, 120):
+                        solution = at(tenth / 10)
+                        self.assertFalse(solution.detour_active or solution.path_just_cleared)
+                        self.assertFalse(solution.guided_snapshot.active)
+                    self.assertEqual((said(), chimes), (['No scanner reading, beacon paused'], []))
+                    self.assertTrue(at(12.0, star).detour_active)
+                    self.assertFalse(any('clear' in s.lower() for s in said()))
+                    cleared = [at(12.1 + n / 10, empty).path_just_cleared for n in range(12)]
+                    self.assertEqual(sum(cleared), 1)
+                    self.assertEqual(len(chimes), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

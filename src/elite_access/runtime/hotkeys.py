@@ -363,12 +363,7 @@ class HotkeysMixin:
         self._poll_ship_computer_monitor(suppress_speech=True)
         # If periodic monitoring was paused (e.g. from a panel), apply the fresh on-demand snapshot once.
         if snap is not None and not had_queued and not self._sc_monitor_active:
-            self._last_generic_hud_message = getattr(snap, 'generic_message', None)
-            docked_now = self._read_valid_state('vehicle.docked') is True
-            verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
-            self.ship_computer_monitor.update(
-                snap, docked=docked_now, verbosity=verbosity, suppress_safe_disengage=True,
-            )
+            self._apply_ship_messages(snap)
         text = self.ship_computer_monitor.format_recent_summary()
         msg = self.engine.make_message(text, 55, f'hud:ship_messages:{time.monotonic_ns()}', scope='hud_query')
         self.deliver([msg])
@@ -389,12 +384,7 @@ class HotkeysMixin:
         had_queued = not self._ship_computer_samples.empty()
         self._poll_ship_computer_monitor(suppress_speech=True)
         if snap is not None and not had_queued and not self._sc_monitor_active:
-            self._last_generic_hud_message = getattr(snap, 'generic_message', None)
-            docked_now = self._read_valid_state('vehicle.docked') is True
-            verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
-            self.ship_computer_monitor.update(
-                snap, docked=docked_now, verbosity=verbosity, suppress_safe_disengage=True,
-            )
+            self._apply_ship_messages(snap)
         text = self.ship_computer_monitor.format_objectives_summary(snapshot=snap)
         msg = self.engine.make_message(text, 55, f'hud:objectives:{time.monotonic_ns()}', scope='hud_query')
         self.deliver([msg])

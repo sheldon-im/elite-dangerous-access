@@ -65,6 +65,7 @@ _MAX_BUCKET_CHAIN = 24
 _MAX_SENSOR_CONTACTS = 64
 _MAX_SENSOR_NODES_VISITED = 192
 _HIDDEN_CONTACT_MASK = 0x800
+_SHIP_FLAGS = 0x81
 _MAX_DISTANCE_M = 500_000.0
 
 
@@ -81,6 +82,7 @@ class SensorContact:
     unit_xyz: tuple[float, float, float] | None = None
     speed_mps: float | None = None
     closing_speed_mps: float | None = None
+    standing: float | None = None  # ship standing toward player; None when unverified for build
 
     def to_record(self) -> dict[str, Any]:
         return {
@@ -128,6 +130,8 @@ def _read_sensor_contacts_phase1(
     h_ent_off: int,
     ent_base_delta: int,
     reads_used: int,
+    standing_off: int | None = None,
+    standings: dict[int, float] | None = None,
 ) -> list[tuple[int, int, float, bool, int]]:
     """Walk SensorSystem contact hash table with level-by-level read_batch + 8B handle reads."""
     raw_contacts: list[tuple[int, int, float, bool, int]] = []
@@ -190,6 +194,8 @@ def _read_sensor_contacts_phase1(
                 if not (math.isfinite(dist_f14) and 0.0 <= dist_f14 <= _MAX_DISTANCE_M):
                     continue
                 if len(pending_contacts) < _MAX_SENSOR_CONTACTS:
+                    if standing_off is not None and standings is not None:
+                        standings[handle_obj] = struct.unpack_from('<f', nraw, standing_off)[0]
                     is_locked = (locked_handle != 0 and handle_obj == locked_handle)
                     pending_contacts.append((handle_obj, flags, float(dist_f14), is_locked, cur_node))
             frontier = next_frontier
@@ -261,6 +267,8 @@ def _read_sensor_contacts_phase1(
                     if _is_plausible_user_ptr(cand_base):
                         base_ptr = cand_base
 
+            if standing_off is not None and standings is not None:
+                standings[handle_obj] = struct.unpack_from('<f', nraw, standing_off)[0]
             raw_contacts.append((handle_obj, flags, float(dist_f14), is_locked, base_ptr))
     return raw_contacts
 
@@ -330,6 +338,7 @@ def read_sensor_snapshot(
     own_speed = 0.0
     locked_handle = 0
     raw_contacts: list[tuple[int, int, float, bool, int]] = []
+    standings: dict[int, float] = {}
 
     packet_open = False
     reads_used = 0
@@ -417,6 +426,8 @@ def read_sensor_snapshot(
                     h_ent_off=h_ent_off,
                     ent_base_delta=ent_base_delta,
                     reads_used=reads_used,
+                    standing_off=recipe.get('contact_standing_offset'),
+                    standings=standings,
                 )
 
         validated = _end_packet(session)
@@ -475,6 +486,7 @@ def read_sensor_snapshot(
             unit_xyz=unit_xyz,
             speed_mps=speed_mps,
             closing_speed_mps=closing_mps,
+            standing=standings.get(handle_obj) if (flags & _SHIP_FLAGS) == _SHIP_FLAGS else None,
         ))
 
     # 6) Phase 3: Optionally read CockpitGunsightComponent in its OWN separate fast packet AFTER

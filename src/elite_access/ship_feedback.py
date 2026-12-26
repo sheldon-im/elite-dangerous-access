@@ -1137,6 +1137,13 @@ class ShipOperationFeedback:
                     )
                 )
                 messages.append(self.engine.make_message(text, FOCUS, 'ship:supercruise_exit_detail', scope='journal_event'))
+            elif btype == 'Star' and destination_drop and destination_drop != body_name:
+                # A locked drop beside the star, such as the Nav Beacon, is a normal arrival.
+                self._after_star_emergency_exit = False
+                if verbosity != 'quiet' and not destination_drop.startswith('$'):
+                    messages.append(self.engine.make_message(
+                        t('{place} 도착', 'Arrived at {place}', place=destination_drop),
+                        FOCUS, 'ship:supercruise_exit_detail', scope='journal_event'))
             elif btype == 'Star':
                 self._after_star_emergency_exit = True
                 text = (

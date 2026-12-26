@@ -220,6 +220,7 @@ class SeamlessBeaconAndDefenceFallbackTests(unittest.TestCase):
             def status(self): return {'chimes': self.chimes}
 
         class _FakeRouter:
+            leading_around = False
             def evaluate(self, *_a, **_kw):
                 return SimpleNamespace(
                     colliders=(),
