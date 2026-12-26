@@ -108,6 +108,12 @@ class RowTests(unittest.TestCase):
         with use_language('en'):
             self.assertEqual(screen.on_row(scrap, 1).texts, ('Scrap', 'buy for 111 credits', 'supply 9,572', 'profit 160'))
 
+    def test_goods_the_compared_market_does_not_trade(self):
+        screen = _Market()
+        fish = screen.row('Fish', '372', '788 Cr', 'N/A')
+        with use_language('en'):
+            self.assertEqual(screen.on_row(fish, 3).texts[-1], 'no price to compare')
+
     def test_the_row_knows_its_place_when_the_list_focus_is_already_on_the_next(self):
         screen = _Market()
         water = screen.row('Water', '159', '505 Cr', '240 Cr', _data={'id': 1})

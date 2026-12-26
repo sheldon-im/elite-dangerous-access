@@ -75,6 +75,8 @@ def _part_text(graph: Any, obj: dict | None, node: dict | None, field: str, cach
 
 
 def _profit_text(drawn: str) -> str:
+    if drawn.upper() == 'N/A':  # the market picked under Profit does not trade these goods
+        return _pick('비교할 가격 없음', 'no price to compare')
     amount = _CREDITS_RE.match(drawn)
     if amount is None:
         return drawn
