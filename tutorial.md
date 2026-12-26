@@ -106,7 +106,7 @@ On the mission's page, `Left Alt + Down Arrow` and `Left Alt + Up Arrow` read th
 The Commodities Market has a **Buy** tab with the goods this station sells, and a **Sell** tab with the goods it takes. The mod says the category when it changes, and then the item.
 
 - On the **Buy** tab you hear "Scrap, buy for 111 credits, supply 9,572, profit 160". Supply is how many units the station has. Profit is what you would make on one unit at the galactic average price. The **Profit** button lets you compare with one station instead, and "no price to compare" then means that this station does not trade the item.
-- On the **Sell** tab you hear "Coffee, sell for 1,743 credits, demand 205, profit 320, mission needs 2". Demand is how many units the station wants. Goods on this tab are not for sale here.
+- On the **Sell** tab you hear "Coffee, sell for 1,743 credits, demand 205, profit 320, mission needs 2". Demand is how many units the station wants. "No real demand, sold here" means that the station sells the item itself and pays little for it. Goods on this tab are not for sale here.
 
 `Left Alt + Down Arrow` and `Left Alt + Up Arrow` read the details of the item one line at a time. Stations that sell it come first, such as "Produced By Matet, 12.58 light years, Coelho Station, costs 1,297 credits". Stations that buy it follow. This is how you find out where to buy goods for a mission.
 

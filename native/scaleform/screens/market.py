@@ -85,6 +85,20 @@ def _profit_text(drawn: str) -> str:
     return _t('이익 {}', 'profit {}', amount[1])
 
 
+def _demand_text(graph: Any, obj: dict, amount: str, cache: UISessionCache | None) -> str:
+    """The demand, or that there is none.
+
+    Goods that the station sells itself have a demand of 1 and no demand icon, which is level 0. Seen for all
+    28 of them at one station. A real demand of 1 has the low demand icon, level 1.
+    """
+    level = None
+    for kind in ('int32', 'uint32'):
+        level = _read_field_fast(graph, obj, '_supplyDemandLevel', kind, cache) if level is None else level
+    if level == 0 and amount == '1':
+        return _pick('실수요 없음, 여기서 판매함', 'no real demand, sold here')
+    return _t('수요 {}', 'demand {}', amount)
+
+
 def _mission_text(graph: Any, obj: dict, cache: UISessionCache | None) -> str:
     """How many units the active missions want, which the game itself shows only in the details."""
     data = _read_dynamic_object_strings(graph, obj, '_data', ('info',), cache, objects=True)
@@ -113,7 +127,7 @@ def market_row_texts(graph: Any, node: dict, obj: dict, cache: UISessionCache | 
         out.append(_t('판매가 {}', 'sell for {}', price) if selling else _t('구매가 {}', 'buy for {}', price))
     if drawn.get('supplyDemandField'):
         amount = drawn['supplyDemandField']
-        out.append(_t('수요 {}', 'demand {}', amount) if selling else _t('공급 {}', 'supply {}', amount))
+        out.append(_demand_text(graph, obj, amount, cache) if selling else _t('공급 {}', 'supply {}', amount))
     if drawn.get('averageField'):
         out.append(_profit_text(drawn['averageField']))
     if drawn.get('cargoField', '0') != '0':

@@ -108,6 +108,14 @@ class RowTests(unittest.TestCase):
         with use_language('en'):
             self.assertEqual(screen.on_row(scrap, 1).texts, ('Scrap', 'buy for 111 credits', 'supply 9,572', 'profit 160'))
 
+    def test_goods_the_station_sells_itself_have_no_real_demand(self):
+        screen = _Market()
+        rows = [screen.row('Reactive Armour', '1', '1,826 Cr', '-280 Cr', cargo='2', _supplyDemandLevel=level) for level in (0, 1)]
+        with use_language('en'):
+            self.assertEqual(screen.on_row(rows[0], 3).texts,
+                             ('Reactive Armour', 'sell for 1,826 credits', 'no real demand, sold here', 'loss 280', '2 in cargo'))
+            self.assertIn('demand 1', screen.on_row(rows[1], 3).texts)
+
     def test_goods_the_compared_market_does_not_trade(self):
         screen = _Market()
         fish = screen.row('Fish', '372', '788 Cr', 'N/A')
