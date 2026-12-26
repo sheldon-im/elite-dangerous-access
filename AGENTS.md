@@ -18,7 +18,7 @@ Every contribution must uphold four non-negotiable rules:
 3. **Pure Read-Only Process Inspection:** The native C++ collector (`native/collector.cpp`) attaches strictly with `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE`. Never inject DLLs, hook functions, patch game binaries, write to game memory, modify game installation files, or alter network traffic.
 4. **Bilingual Parity (EN / KO):**
    - **Mod Chrome (`src/elite_access/i18n.py`):** Maintain matching English and Korean strings for launcher UI, `/` dashboard chrome, flight/combat coaching, audio descriptions, and status announcements while keeping native in-game labels untouched.
-   - **All Documentation (`*.md` & `*-kr.md`):** Every project document in this repository MUST be maintained as a synchronized English (default) and Korean (`-kr.md`) pair. Update both files in the same change whenever behavior, hotkeys, architecture, roadmap, known issues, or build steps change.
+   - **All Documentation (`*.md` & `*-kr.md`):** Project docs are maintained as English (default) and Korean (`-kr.md`) pairs. External contributors may submit English-only docs or strings; the maintainer handles Korean synchronization after merge, and the CI hygiene check reports missing `*-kr.md` updates as a non-blocking warning.
 
 ---
 
@@ -41,7 +41,7 @@ Every contribution must uphold four non-negotiable rules:
 
 - **Zero External Dumps Required:** All verified Scaleform layouts, native 3D struct offsets, build-bound tables, and synthetic fixtures live directly in tracked source files.
 - **Fail-Closed Build Verification:** Memory-backed bridges are keyed strictly by exact `EliteDangerous64.exe` SHA-256 build IDs. Never extrapolate or guess offsets from one game build to an unverified build; unknown builds must fail closed so official Journal/Status output continues safely.
-- **Keep Modules Focused:** Keep production Python modules focused and maintainable (target under 600 lines, hard ceiling 800 lines unless a justified cohesive exception is documented) and respect the single read-only hub boundaries (`UIRootHub`, `ShipStateHub`, `DataFlowHub`).
+- **Keep Modules Focused (Advisory):** Aim to keep new production Python modules focused and maintainable (target under 600–800 lines where practical) and respect the single read-only hub boundaries (`UIRootHub`, `ShipStateHub`, `DataFlowHub`). Module-size checks in CI are non-blocking advisory warnings, not hard merge failures.
 
 ---
 
@@ -80,4 +80,4 @@ Every contribution must uphold four non-negotiable rules:
     - Use `Refs #<issue>` (keep open after merge) only for partial multi-PR slices, fixes requiring post-merge live confirmation (runtime timing, live memory, audio ergonomics, un-dumped live screens, or third-party hardware), or `qa-bug` issues tracked by `eda-qa-bot[bot]` for automated live TC retest.
   - Write sections 1–3 in plain player language (observable NVDA speech, audio cues, or keyboard outcomes; `Before -> After`), defer internal file/class symbols to sections 4–5 / Scope / Evidence, and write `N/A` instead of padding.
 - **Reader-First Style:** Write documentation directly for players and contributors—clear, concise, screen-reader friendly (short paragraphs, numbered lists, plain text, no decorative ASCII diagrams), without meta-commentary or internal chatter.
-- **Maintainer & Approval Boundaries:** Automated agents must never force-push, merge PRs, cut releases, modify branch protection, or perform external side effects without explicit maintainer direction. See [CODE-QA.md](CODE-QA.md) for QA review and retest-gated closure rules.
+- **Maintainer & Approval Boundaries:** Automated agents must never force-push, merge PRs, cut releases, modify branch protection, or perform external side effects without explicit maintainer direction. See [CODE-QA.md](CODE-QA.md) for blocker-first QA triage (focusing on real blockers/regressions, non-blocking Korean sync and module-size notes, and minimal re-review rounds) and retest-gated closure rules.

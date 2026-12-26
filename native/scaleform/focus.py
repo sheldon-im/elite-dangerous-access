@@ -27,6 +27,7 @@ from native.scaleform.labels import (
     GUI_FOCUS_TO_ROOT,
     POPUP_LABELS,
     _control_fallback_label,
+    _control_role_label,
 )
 from native.scaleform.memory import (
     _display_node_with_name,
@@ -485,11 +486,24 @@ def _read_active_ui_focus_once(
         texts = tuple(merged)
 
     is_ti = bool(hit.get('is_text_input', False))
+    unlabelled = False
     is_wait = bool(hit.get('is_wait_state', False))
-    if not is_ti and not is_wait and not texts and _control_fallback_label(
+    description = hit['description']
+    companion_texts = tuple(hit.get('companion_texts') or ())
+    ds_context = hit.get('ds_context')
+    focus_locked = bool(hit.get('focus_locked', False))
+    root_settled = hit.get('root_settled')
+    has_ctrl_fb = _control_fallback_label(
         hit.get('control_name'), root_class=cls, section_name=hit.get('section_name'),
-    ) is None:
-        return None, False
+    ) is not None
+    if not (is_ti or is_wait or texts or companion_texts or ds_context or description or has_ctrl_fb):
+        # Never silent: speak the control's role instead of dropping the focus change,
+        # and mark it so the session log records a ui_focus_unlabelled event.
+        texts = (_control_role_label(hit.get('control_class')),)
+        unlabelled = True
+    elif not texts and not is_ti and not is_wait and not companion_texts and not ds_context and not has_ctrl_fb and description:
+        texts = (description,)
+        description = None
 
     return UIFocusSnapshot(
         screen_kind=screen_kind,
@@ -501,7 +515,7 @@ def _read_active_ui_focus_once(
         control_name=hit['control_name'],
         control_class=hit['control_class'],
         texts=texts,
-        description=hit['description'],
+        description=description,
         focused_index=hit['focused_index'],
         enabled=hit['enabled'],
         toggled=hit['toggled'],
@@ -515,7 +529,13 @@ def _read_active_ui_focus_once(
         is_editing=bool(hit.get('is_editing', False)),
         slot_id=hit.get('slot_id'),
         is_wait_state=bool(hit.get('is_wait_state', False)),
+        unlabelled=unlabelled,
+        class_path=tuple(hit.get('class_path') or ()) if unlabelled else (),
         map_focus_meta=hit.get('map_focus_meta'),
+        companion_texts=companion_texts,
+        focus_locked=focus_locked,
+        ds_context=ds_context,
+        root_settled=root_settled,
     ), False
 
 

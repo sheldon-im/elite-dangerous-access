@@ -21,6 +21,12 @@ from .galaxy_map_reader import (
     wang_hash_u64,
 )
 from .hub import DataFlowHub
+from .kinds import (
+    DATA_FLOW_KINDS,
+    HUB_BACKED_KINDS,
+    is_native_data_flow_build_supported,
+    native_data_flow_kinds,
+)
 from .loadout_readers import (
     KNOWN_LOADOUT_POOLS_BY_BUILD,
     NativeLoadoutCargoReader,
@@ -66,23 +72,11 @@ from .route_reader import (
     decode_star_class,
 )
 
-def is_native_data_flow_build_supported(build_id: str | None) -> bool:
-    """Return True only when build_id is verified across Status and all DataFlowHub native tables."""
-    if not isinstance(build_id, str) or not build_id:
-        return False
-    return (
-        build_id in KNOWN_STATUS_PROFILES_BY_BUILD
-        and build_id in KNOWN_DATA_FLOW_POOLS_BY_BUILD
-        and build_id in KNOWN_LOADOUT_POOLS_BY_BUILD
-        and build_id in KNOWN_MISSION_POOLS_BY_BUILD
-        and build_id in KNOWN_ROUTE_POOLS_BY_BUILD
-    )
-
-
 __all__ = [
     'CargoItemView',
     'CommanderView',
     'CommsNotificationsView',
+    'DATA_FLOW_KINDS',
     'DataFlowEvent',
     'DataFlowHub',
     'DataFlowSnapshot',
@@ -90,6 +84,7 @@ __all__ = [
     'GalaxyMapSnapshot',
     'GalaxyMapStarView',
     'GameSessionView',
+    'HUB_BACKED_KINDS',
     'InventoryModulesView',
     'KNOWN_DATA_FLOW_POOLS_BY_BUILD',
     'KNOWN_GALAXY_MAP_POOLS_BY_BUILD',
@@ -126,6 +121,7 @@ __all__ = [
     'is_galaxy_map_build_supported',
     'is_gameplay_module_slot',
     'is_native_data_flow_build_supported',
+    'native_data_flow_kinds',
     'parse_mission_param_blob',
     'resolve_procedural_system_name',
     'unpack_star_record_pos',

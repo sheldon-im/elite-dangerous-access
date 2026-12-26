@@ -304,7 +304,7 @@ def _fmt_stepper_num(val: float | int | None) -> str | None:
 
 
 _RAW_NUMERIC_OR_RATIO_RE = re.compile(
-    r'^\d[\d,]*(?:\.\d+)?(?:\s*/\s*\d[\d,]*(?:\.\d+)?)?$'
+    r'^(?:/\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?(?:\s*/\s*\d[\d,]*(?:\.\d+)?)?)$'
 )
 
 

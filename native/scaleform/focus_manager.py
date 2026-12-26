@@ -5,17 +5,7 @@ import struct
 from typing import Any
 
 from elite_access.native_client import NativeReadError
-from native.as3_catalog import (
-    catalog_slots as _catalog_slots,
-    qualified_class_name as _qualified_class_name,
-)
-from native.current_menu_probe import BUILD_ID, VT, number
-from native.focus_manager_domain import VT as _FM_DOMAIN_VT
-from native.focus_manager_static import (
-    VT_CLASS as _FM_VT_CLASS,
-    VT_GLOBAL as _FM_VT_GLOBAL,
-    VT_GLOBAL_TRAITS as _FM_VT_GLOBAL_TRAITS,
-)
+from native.current_menu_probe import VT, number
 from native.menu_discovery import DiscoveryPacket
 from native.menu_watch_probe import PacketAnchorChanged
 from native.scaleform.focus_extract import _extract_focused_node_hit
@@ -36,214 +26,19 @@ from native.scaleform.memory import (
     _resolve_slot_offset,
 )
 from native.scaleform.models import UIReadAborted, UISessionCache
-from native.scaleform.resources import _scaleform_hash24
+from native.scaleform.root_managers import (
+    build_root_gate_read_keys as _build_root_gate_read_keys,
+    parse_root_gate_reads as _parse_root_gate_reads,
+    resolve_focus_manager_for_root as _ORIG_RESOLVE_FM,
+    resolve_root_managers_for_root as _resolve_root_managers_for_root,
+)
+_resolve_focus_manager_for_root = _ORIG_RESOLVE_FM
 from native.scaleform.screens._batch import _batch_menu_strings
 from native.scaleform.screens.text_input import _is_text_input_control
 
 
-_FOCUS_MANAGER_DOMAIN_HASH = _scaleform_hash24(b'FocusManager') ^ (_scaleform_hash24(b'core.focus') << 2)
 _DISPLAY_AS3_VTABLES = (0x04ec3fe0, 0x04ec3e78)
 _NO_FOCUS_MANAGER = object()
-
-
-def _resolve_focus_manager_for_root(
-    io,
-    module_base: int,
-    root: dict,
-    *,
-    root_display: int | None = None,
-) -> dict[str, Any] | None:
-    """Resolve core.focus::FocusManager static class and _currentFocus slot once per SWF holder.
-
-    Returns a metadata dict when resolved, {'absent': True, 'root_display': ...} when domain
-    lookup genuinely confirms FocusManager is absent, or None on transient/unverified failures.
-    """
-    if root_display is None:
-        root_display = root.get('display')
-    traits = root['traits']
-    traits_slot = root['as3'] + 0x28
-    try:
-        global_obj = struct.unpack('<Q', io.read(traits + 0xe8, 8, traits_slot, traits, 0xf0))[0]
-        if not global_obj or (global_obj & 7):
-            return None
-        g_vt_raw, gt_raw = _io_read_many(io, (
-            (global_obj, 8, traits + 0xe8, global_obj, 0x30),
-            (global_obj + 0x28, 8, traits + 0xe8, global_obj, 0x30),
-        ))
-        g_vt, gt = struct.unpack('<Q', g_vt_raw)[0], struct.unpack('<Q', gt_raw)[0]
-        if g_vt != module_base + _FM_VT_GLOBAL or not gt or (gt & 7):
-            return None
-        gt_vt_raw, abc_raw = _io_read_many(io, (
-            (gt, 8, global_obj + 0x28, gt, 0x108),
-            (gt + 0x100, 8, global_obj + 0x28, gt, 0x108),
-        ))
-        if struct.unpack('<Q', gt_vt_raw)[0] != module_base + _FM_VT_GLOBAL_TRAITS:
-            return None
-        abc_file = struct.unpack('<Q', abc_raw)[0]
-        if not abc_file or (abc_file & 7):
-            return None
-        file_vt_raw, domain_raw = _io_read_many(io, (
-            (abc_file, 8, gt + 0x100, abc_file, 0x148),
-            (abc_file + 0x30, 8, gt + 0x100, abc_file, 0x148),
-        ))
-        if struct.unpack('<Q', file_vt_raw)[0] != module_base + _FM_DOMAIN_VT['file']:
-            return None
-        cur_domain = struct.unpack('<Q', domain_raw)[0]
-        anchor = abc_file + 0x30
-        domains: list[tuple[int, int]] = []
-        seen_doms: set[int] = set()
-        while cur_domain and cur_domain not in seen_doms and len(domains) < 8:
-            if cur_domain & 7:
-                break
-            seen_doms.add(cur_domain)
-            dom_raw = io.read(cur_domain, 0x38, anchor, cur_domain, 0x38)
-            if struct.unpack_from('<Q', dom_raw, 0)[0] != module_base + _FM_DOMAIN_VT['domain']:
-                break
-            parent, table = struct.unpack_from('<2Q', dom_raw, 0x28)
-            domains.append((cur_domain, table))
-            anchor, cur_domain = cur_domain + 0x28, parent
-        domain_walk_complete = (cur_domain == 0)
-
-        found_desc: tuple[int, int] | None = None
-        all_tables_valid = True
-        for d_addr, table in reversed(domains):
-            if not table:
-                continue
-            if table & 7:
-                all_tables_valid = False
-                continue
-            used, mask = struct.unpack('<2Q', io.read(table, 16, d_addr + 0x30, table, 16))
-            if mask >= 8192 or ((mask + 1) & mask) or used > mask + 1:
-                all_tables_valid = False
-                continue
-            bucket = _FOCUS_MANAGER_DOMAIN_HASH & mask
-            idx = bucket
-            seen_idx: set[int] = set()
-            table_span = 16 + 40 * (mask + 1)
-            while 0 <= idx <= mask and idx not in seen_idx:
-                seen_idx.add(idx)
-                entry = table + 16 + 40 * idx
-                raw = io.read(entry, 40, d_addr + 0x30, table, table_span)
-                nxt, stored_bucket, key1, key2, val = struct.unpack('<q4Q', raw)
-                if nxt == -2 or stored_bucket != bucket:
-                    break
-                if key1 and not (key1 & 7) and val and not (val & 7):
-                    s_raw = io.read(key1, 40, entry + 16, key1, 40)
-                    dptr = struct.unpack_from('<Q', s_raw, 0)[0]
-                    sln = struct.unpack_from('<I', s_raw, 0x20)[0]
-                    if sln == 12 and dptr and not (dptr & 7):
-                        if io.read(dptr, 12, key1, dptr, 12) == b'FocusManager':
-                            # Confirm namespace URI == 'core.focus' (kind_low4 == 0).
-                            if key2 and not (key2 & 7):
-                                ns_raw = io.read(key2, 0x40, entry + 24, key2, 0x40)
-                                if (struct.unpack_from('<Q', ns_raw, 0)[0] == module_base + _FM_DOMAIN_VT['namespace']
-                                        and (ns_raw[0x28] & 0x0f) == 0):
-                                    uri_node = struct.unpack_from('<Q', ns_raw, 0x38)[0]
-                                    if uri_node and not (uri_node & 7):
-                                        u_raw = io.read(uri_node, 40, key2 + 0x38, uri_node, 40)
-                                        u_ptr = struct.unpack_from('<Q', u_raw, 0)[0]
-                                        u_ln = struct.unpack_from('<I', u_raw, 0x20)[0]
-                                        if u_ln == 10 and u_ptr and not (u_ptr & 7):
-                                            if io.read(u_ptr, 10, uri_node, u_ptr, 10) == b'core.focus':
-                                                found_desc = (val, entry + 32)
-                                                break
-                if nxt == -1:
-                    break
-                idx = nxt
-                if not (0 <= idx <= mask) or idx in seen_idx:
-                    all_tables_valid = False
-                    break
-            if found_desc is not None:
-                break
-
-        if found_desc is None:
-            if domains and domain_walk_complete and all_tables_valid:
-                return {'absent': True, 'root_display': root_display}
-            return None
-        desc, desc_slot = found_desc
-        desc_vt_raw, fm_it_raw = _io_read_many(io, (
-            (desc, 8, desc_slot, desc, 0xf0),
-            (desc + 0xd8, 8, desc_slot, desc, 0xf0),
-        ))
-        if struct.unpack('<Q', desc_vt_raw)[0] != module_base + _FM_DOMAIN_VT['class_descriptor']:
-            return None
-        fm_it = struct.unpack('<Q', fm_it_raw)[0]
-        if not fm_it or (fm_it & 7):
-            return None
-        fm_it_vt_raw, fm_cls_raw = _io_read_many(io, (
-            (fm_it, 8, desc + 0xd8, fm_it, 0xf0),
-            (fm_it + 0xa8, 8, desc + 0xd8, fm_it, 0xf0),
-        ))
-        if struct.unpack('<Q', fm_it_vt_raw)[0] != module_base + _FM_DOMAIN_VT['instance_traits']:
-            return None
-        qname = _qualified_class_name(io.read, build_id=BUILD_ID, module_base=module_base,
-                                      traits=fm_it, traits_owner_slot=desc + 0xd8)
-        if qname.get('qualified_name') != 'core.focus::FocusManager':
-            return None
-        fm_cls = struct.unpack('<Q', fm_cls_raw)[0]
-        if not fm_cls or (fm_cls & 7):
-            return None
-        fm_cls_slot = fm_it + 0xa8
-        cls_vt_raw, cls_desc_raw = _io_read_many(io, (
-            (fm_cls, 8, fm_cls_slot, fm_cls, 4096),
-            (fm_cls + 0x28, 8, fm_cls_slot, fm_cls, 4096),
-        ))
-        if (struct.unpack('<Q', cls_vt_raw)[0] != module_base + _FM_VT_CLASS
-                or struct.unpack('<Q', cls_desc_raw)[0] != desc):
-            return None
-        read_many_fn = getattr(io, 'read_many', None)
-        if not callable(read_many_fn):
-            read_many_fn = None
-        cls_cat = _catalog_slots(
-            io.read, build_id=BUILD_ID, instance=fm_cls, instance_owner_slot=fm_cls_slot,
-            traits=desc, instance_span=4096, max_depth=8, max_slots=128, read_values=False,
-            read_many=read_many_fn,
-        )
-        inst_offset: int | None = None
-        for cont in cls_cat.get('containers', ()):
-            for row in cont.get('slots', ()):
-                if row.get('name') == 'instance' and row.get('storage_kind') == 3:
-                    off = row.get('offset_or_index')
-                    if type(off) is int and 0x30 <= off <= 4088:
-                        inst_offset = off
-                        break
-            if inst_offset is not None:
-                break
-        if inst_offset is None:
-            return None
-        fm_inst = struct.unpack('<Q', io.read(fm_cls + inst_offset, 8, fm_cls_slot, fm_cls, 4096))[0]
-        if not fm_inst or (fm_inst & 7):
-            return None
-        inst_cat = _catalog_slots(
-            io.read, build_id=BUILD_ID, instance=fm_inst, instance_owner_slot=fm_cls + inst_offset,
-            traits=fm_it, instance_span=4096, max_depth=8, max_slots=128, read_values=False,
-            read_many=read_many_fn,
-        )
-        cf_offset: int | None = None
-        for cont in inst_cat.get('containers', ()):
-            for row in cont.get('slots', ()):
-                if row.get('name') == '_currentFocus' and row.get('storage_kind') == 3:
-                    off = row.get('offset_or_index')
-                    if type(off) is int and 0x30 <= off <= 4088:
-                        cf_offset = off
-                        break
-            if cf_offset is not None:
-                break
-        if cf_offset is None:
-            return None
-        return {
-            'fm_cls': fm_cls,
-            'fm_cls_slot': fm_cls_slot,
-            'fm_it': fm_it,
-            'inst_offset': inst_offset,
-            'cf_offset': cf_offset,
-            'fm_inst': fm_inst,
-            'fm_inst_slot': fm_cls + inst_offset,
-        }
-    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-        raise
-    except Exception:
-        return None
 
 
 def _resolve_ancestors_fast(
@@ -589,17 +384,39 @@ def _read_focus_via_focus_manager(
     root_display = number(chain['root'])
 
     fm = cache.focus_managers.get(holder, _NO_FOCUS_MANAGER)
+    root_mgrs = cache.root_managers.get(holder) if hasattr(cache, 'root_managers') else None
     if fm is _NO_FOCUS_MANAGER or not isinstance(fm, dict) or fm.get('root_display') not in (None, root_display):
-        fm = _resolve_focus_manager_for_root(io, graph.base, root, root_display=root_display)
-        if fm is not None:
-            if fm.get('root_display') is None:
-                fm['root_display'] = root_display
-            cache.focus_managers[holder] = fm
+        if _resolve_focus_manager_for_root is not _ORIG_RESOLVE_FM:
+            fm_only = _resolve_focus_manager_for_root(io, graph.base, root, root_display=root_display)
+            bundle = (
+                {'root_display': root_display, 'focus_manager': fm_only,
+                 'invalidation_manager': None, 'popup_manager': None}
+                if fm_only is not None else None
+            )
+        else:
+            bundle = _resolve_root_managers_for_root(io, graph.base, root, root_display=root_display)
+        if bundle is not None:
+            fm = bundle.get('focus_manager')
+            if isinstance(fm, dict):
+                if fm.get('root_display') is None:
+                    fm['root_display'] = root_display
+                cache.focus_managers[holder] = fm
+            else:
+                cache.focus_managers.pop(holder, None)
+            if hasattr(cache, 'root_managers'):
+                cache.root_managers[holder] = bundle
+            root_mgrs = bundle
         else:
             cache.focus_managers.pop(holder, None)
+            if hasattr(cache, 'root_managers'):
+                cache.root_managers.pop(holder, None)
+            fm = None
+            root_mgrs = None
     if fm is None or fm.get('absent') is True:
         return None
 
+    inv_meta = root_mgrs.get('invalidation_manager') if isinstance(root_mgrs, dict) else None
+    gate_state = {'focus_locked': False, 'focus_locked_above': None, 'root_settled': None}
     try:
         fm_inst_slot = fm['fm_cls'] + fm['inst_offset']
         cached_fm_inst = fm.get('fm_inst')
@@ -608,11 +425,14 @@ def _read_focus_via_focus_manager(
         cf_raw: bytes | None = None
         if type(cached_fm_inst) is int and cached_fm_inst > 0 and not (cached_fm_inst & 7):
             try:
-                inst_raw, it_raw, cf_raw = _io_read_many(io, (
+                gate_keys, gate_pos = _build_root_gate_read_keys(fm, cached_fm_inst, fm_inst_slot, inv_meta)
+                read_keys = (
                     (fm_inst_slot, 8, fm['fm_cls_slot'], fm['fm_cls'], 4096),
                     (cached_fm_inst + 0x28, 8, fm_inst_slot, cached_fm_inst, 4096),
                     (cached_fm_inst + fm['cf_offset'], 8, fm_inst_slot, cached_fm_inst, 4096),
-                ))
+                ) + tuple(gate_keys)
+                all_raws = _io_read_many(io, read_keys)
+                inst_raw, it_raw, cf_raw = all_raws[0], all_raws[1], all_raws[2]
                 live_fm_inst = struct.unpack('<Q', inst_raw)[0]
                 if live_fm_inst != cached_fm_inst:
                     fm.pop('fm_inst', None)
@@ -622,12 +442,17 @@ def _read_focus_via_focus_manager(
                     fm_inst = live_fm_inst
                 else:
                     fm_inst = cached_fm_inst
+                    if gate_keys:
+                        gate_state = _parse_root_gate_reads(all_raws[3:], gate_pos, inv_meta)
             except (UIReadAborted, PacketAnchorChanged):
                 raise
             except NativeReadError:
                 fm.pop('fm_inst', None)
                 fm_inst = None
                 it_raw = cf_raw = None
+                inv_meta = None
+                if isinstance(root_mgrs, dict):
+                    root_mgrs['invalidation_manager'] = None
         if fm_inst is None:
             fm_inst_raw = io.read(
                 fm_inst_slot, 8, fm['fm_cls_slot'], fm['fm_cls'], 4096,
@@ -636,14 +461,21 @@ def _read_focus_via_focus_manager(
             if not fm_inst or (fm_inst & 7):
                 return None
         if it_raw is None or cf_raw is None:
-            it_raw, cf_raw = _io_read_many(io, (
+            gate_keys, gate_pos = _build_root_gate_read_keys(fm, fm_inst, fm_inst_slot, inv_meta)
+            read_keys = (
                 (fm_inst + 0x28, 8, fm_inst_slot, fm_inst, 4096),
                 (fm_inst + fm['cf_offset'], 8, fm_inst_slot, fm_inst, 4096),
-            ))
+            ) + tuple(gate_keys)
+            all_raws = _io_read_many(io, read_keys)
+            it_raw, cf_raw = all_raws[0], all_raws[1]
+            if gate_keys:
+                gate_state = _parse_root_gate_reads(all_raws[2:], gate_pos, inv_meta)
             fm['fm_inst'] = fm_inst
             fm['fm_inst_slot'] = fm_inst_slot
         if struct.unpack('<Q', it_raw)[0] != fm['fm_it']:
             cache.focus_managers.pop(holder, None)
+            if hasattr(cache, 'root_managers'):
+                cache.root_managers.pop(holder, None)
             return None
         cur_focus = struct.unpack('<Q', cf_raw)[0]
         if not cur_focus or (cur_focus & 7):
@@ -662,6 +494,8 @@ def _read_focus_via_focus_manager(
         raise
     except (PacketAnchorChanged, NativeReadError):
         cache.focus_managers.pop(holder, None)
+        if hasattr(cache, 'root_managers'):
+            cache.root_managers.pop(holder, None)
         raise
     except Exception:
         return None
@@ -714,6 +548,15 @@ def _read_focus_via_focus_manager(
     if new_pop is not None:
         popup_label = new_pop
 
+    def _attach_gate(res_hit: dict[str, Any] | None) -> dict[str, Any] | None:
+        if isinstance(res_hit, dict):
+            res_hit['focus_locked'] = bool(res_hit.get('focus_locked')) or bool(gate_state['focus_locked'])
+            if res_hit.get('focus_locked_above') is None:
+                res_hit['focus_locked_above'] = gate_state['focus_locked_above']
+            if res_hit.get('root_settled') is None:
+                res_hit['root_settled'] = gate_state['root_settled']
+        return res_hit
+
     short_cls = _short_class_name(foc_cls)
     if short_cls in _LINEAR_FOCUS_HANDLER_FIELDS:
         hp_hit = _check_hud_popup_focus(
@@ -723,21 +566,23 @@ def _read_focus_via_focus_manager(
             short_cls=short_cls, root_class=root_class,
             ancestors=ancestors, focused_index=focused_index,
             hud_popup_seen=hud_popup_seen,
+            focus_locked=gate_state['focus_locked'],
+            focus_locked_above=gate_state['focus_locked_above'],
         )
         if hp_hit is not None:
-            return hp_hit
+            return _attach_gate(hp_hit)
         if short_cls == 'HUDPopup':
             if hud_popup_seen:
                 fb_hit = hud_popup_seen[-1].get('fallback_hit')
                 if fb_hit is not None:
-                    return fb_hit
+                    return _attach_gate(fb_hit)
             return None
     if short_cls == 'FireGroupRow':
-        return _check_fire_group_row_focus(
+        return _attach_gate(_check_fire_group_row_focus(
             graph, foc_node, cache=cache, ancestors=ancestors,
             section_name=section_name, section_label=section_label,
             popup_label=popup_label, focused_index=focused_index,
-        )
+        ))
 
     if f_self is True:
         hit = _extract_focused_node_hit(
@@ -747,20 +592,24 @@ def _read_focus_via_focus_manager(
             popup_label=popup_label, focused_index=focused_index,
             ancestors=ancestors,
             start_node=(ancestors[0][0] if (root_class == 'MapUIApp' and ancestors) else None),
+            focus_locked=gate_state['focus_locked'],
+            focus_locked_above=gate_state['focus_locked_above'],
         )
         if hit is not None:
-            return hit
+            return _attach_gate(hit)
 
     if f_child is True or short_cls in (
         'VerticleScrollingList', 'ScrollingList', 'HorizontalScrollingList',
         'HMenu', 'VMenu', 'List', 'PopUp', 'ModuleManagementPopup', 'RefineryBinsPanel',
     ):
-        return _walk_focus_tree(
+        return _attach_gate(_walk_focus_tree(
             graph, foc_node, cache=cache, root_class=root_class,
             in_focus_scope=True,
             section_name=section_name, section_label=section_label,
             popup_label=popup_label, focused_index=focused_index,
             ancestors=ancestors, section_seen=section_seen,
             hud_popup_seen=hud_popup_seen,
-        )
+            focus_locked=gate_state['focus_locked'],
+            focus_locked_above=gate_state['focus_locked_above'],
+        ))
     return None

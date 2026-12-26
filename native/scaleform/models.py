@@ -30,7 +30,15 @@ class UIFocusSnapshot:
     is_editing: bool = False
     slot_id: int | None = None
     is_wait_state: bool = False
+    # Never-silent fallback: True when the control had no readable text and `texts` holds only
+    # its spoken role. class_path (root -> control short class names) is kept for the log.
+    unlabelled: bool = False
+    class_path: tuple[str, ...] = ()
     map_focus_meta: dict[str, Any] | None = None
+    companion_texts: tuple[str, ...] = ()
+    focus_locked: bool = False
+    ds_context: str | None = None
+    root_settled: bool | None = None
 
     @property
     def signature(self) -> tuple[Any, ...]:
@@ -53,6 +61,8 @@ class UIFocusSnapshot:
             self.is_editing,
             self.slot_id,
             self.is_wait_state,
+            self.companion_texts,
+            self.focus_locked,
         )
 
     def to_record(self) -> dict[str, Any]:
@@ -80,7 +90,13 @@ class UIFocusSnapshot:
             'is_editing': self.is_editing,
             'slot_id': self.slot_id,
             'is_wait_state': self.is_wait_state,
+            'unlabelled': self.unlabelled,
+            'class_path': list(self.class_path),
             'map_focus_meta': self.map_focus_meta,
+            'companion_texts': list(self.companion_texts),
+            'focus_locked': self.focus_locked,
+            'ds_context': self.ds_context,
+            'root_settled': self.root_settled,
         }
 
 
@@ -96,41 +112,24 @@ class UISessionCache:
     def __init__(self, module_base: int = 0) -> None:
         self.module_base = module_base
         self.class_names: dict[int, str] = {}
-        # Traits addresses verified to raise ValueError('classname_traits_type_unverified') (e.g. built-in Flash traits).
         self.unqualified_traits: set[int] = set()
-        # Maps (traits, field_name, storage_kind) -> offset int or None (known absent).
         self.field_offsets: dict[tuple[int, str, str], int | None] = {}
-        # Traits addresses whose full data-slot catalog has been bulk-populated into field_offsets.
         self.cataloged_traits: set[int] = set()
-        # Unified hint map: resource address (int) -> last observed root class name (always re-verified live).
         self.resource_classes: dict[int, str] = {}
-        # Companion root display address per resource for invalidating recycled resource slots.
         self.resource_roots: dict[int, int] = {}
-        # Companion holder address (resource + 0x3a8) per resource for detecting SWF reload / LFH reuse.
         self.resource_holders: dict[int, int] = {}
-        # Hint index of the scheduler component that last contained CockpitGaugePanelApp.
         self.gauge_component_index: int | None = None
-        # Hint index of the scheduler component that last contained CockpitInfoPanelApp.
         self.info_component_index: int | None = None
-        # Hint index of the scheduler component that last contained OrbitalHudApp.
         self.orbital_component_index: int | None = None
-        # Hint index of the scheduler component that last contained CockpitHUDRingApp/TargetSightsApp.
         self.combat_component_index: int | None = None
-        # Hint index of the scheduler component that last contained survival HUD apps.
         self.survival_component_index: int | None = None
-        # Hint index of the scheduler component that last contained GalaxyMapLabelsApp.
         self.galaxy_map_labels_component_index: int | None = None
-        # Hint name of the most recently active UI root class (re-verified live every read).
         self.last_active_root_class: str | None = None
-        # Verified active-root fast-path snapshot (re-verified in 1 batch every read; fail-closed).
         self.active_root_fast: dict[str, Any] | None = None
-        # Resolved core.focus::FocusManager static/instance slot metadata keyed by SWF holder.
         self.focus_managers: dict[int, dict[str, Any] | None] = {}
-        # Cached verified parent display chains keyed by (holder, parent_display) (re-verified live).
+        self.root_managers: dict[int, dict[str, Any] | None] = {}
         self.ancestor_chains: dict[tuple[int, int], dict[str, Any]] = {}
-        # Fast-path cached HUD/overlay root metadata keyed by hud_key (validated in hud/_fast_root.py).
         self.hud_roots_fast: dict[str, dict[str, Any]] = {}
-        # Scoped trait-ownership tracking: root_display -> holder, traits -> {holders}, pending traits -> root.
         self._root_to_holder: dict[int, int] = {}
         self._trait_holders: dict[int, set[int]] = {}
         self._pending_trait_roots: dict[int, set[int]] = {}
@@ -173,6 +172,7 @@ class UISessionCache:
 
     def _drop_holder_caches(self, holder: int) -> None:
         self.focus_managers.pop(holder, None)
+        self.root_managers.pop(holder, None)
         for key in [k for k in self.ancestor_chains if k[0] == holder]:
             self.ancestor_chains.pop(key, None)
         self._drop_hud_roots_for(holder=holder)
@@ -239,7 +239,7 @@ class UISessionCache:
             if unscoped or not pending_holders:
                 self.hud_roots_fast.clear()
                 for col in (self.class_names, self.unqualified_traits, self.field_offsets, self.cataloged_traits,
-                            self.focus_managers, self.ancestor_chains, self._trait_holders, self._pending_trait_roots):
+                            self.focus_managers, self.root_managers, self.ancestor_chains, self._trait_holders, self._pending_trait_roots):
                     col.clear()
                 return
             target_holders = pending_holders

@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import ctypes
+from dataclasses import replace as _dc_replace
 import os
 import time
 
 from ..product_provider import ProviderStopProof
 from native.build_support import supported_features
+from native.data_flow import HUB_BACKED_KINDS, native_data_flow_kinds
 
 from .collector_loader import _root_hub_mod
 
@@ -217,6 +219,38 @@ class PollingMixin:
                         and self._input_gate is not None
                         and bool(self._input_gate.status().get('keys_held'))
                     )
+                    if outcome is not None:
+                        snapshot, completed_ns = outcome
+                        ds_ctx = getattr(snapshot, 'ds_context', None)
+                        if ds_ctx and not (getattr(snapshot, 'texts', ()) or ()):
+                            resolve_fn = getattr(reader, 'resolve_ds_context_label', None)
+                            resolved_ds = ()
+                            if callable(resolve_fn):
+                                try:
+                                    resolved_ds = tuple(resolve_fn(
+                                        self._context, ds_ctx,
+                                        root_class=getattr(snapshot, 'root_class', None),
+                                    ) or ())
+                                except Exception:
+                                    resolved_ds = ()
+                            if resolved_ds:
+                                outcome = (_dc_replace(snapshot, texts=resolved_ds), completed_ns)
+                            elif (
+                                not getattr(snapshot, 'companion_texts', ())
+                                and not getattr(snapshot, 'is_text_input', False)
+                                and not getattr(snapshot, 'is_wait_state', False)
+                            ):
+                                from native.scaleform.labels import _control_fallback_label
+                                has_fb = _control_fallback_label(
+                                    getattr(snapshot, 'control_name', None),
+                                    root_class=getattr(snapshot, 'root_class', None),
+                                    section_name=getattr(snapshot, 'section_name', None),
+                                ) is not None
+                                desc = getattr(snapshot, 'description', None)
+                                if not has_fb and desc:
+                                    outcome = (_dc_replace(snapshot, texts=(desc,), description=None), completed_ns)
+                                elif not has_fb:
+                                    outcome = None
                     if outcome is not None:
                         snapshot, completed_ns = outcome
                         screen_kind = getattr(snapshot, 'screen_kind', None)
@@ -473,13 +507,17 @@ class PollingMixin:
                     if 'scaleform_ui_handler_identity_mismatch' in err_text:
                         reason = 'ui_build_unsupported'
                         # A build without menu offsets fails this check before any memory
-                        # read, on every try. When another memory feature works on the build,
+                        # read, on every try. When another memory reader works on the build,
                         # retry at the cockpit cadence so the docking, radar and collision
-                        # monitors at the top of the loop are not held for 5 s. With nothing
-                        # to monitor, keep the quiet 5 s back-off.
-                        supported = supported_features(getattr(self._context, 'build_id', None))
-                        cockpit_only = 'menus' not in supported and bool(supported - {'live_data'})
-                        retry_delay = self.ABSENT_POLL_SECONDS if cockpit_only else 5.0
+                        # monitors and the DataFlowHub poll at the top of the loop are not
+                        # held for 5 s. With nothing to read, keep the quiet 5 s back-off.
+                        build_id = getattr(self._context, 'build_id', None)
+                        supported = supported_features(build_id)
+                        other_memory = bool(supported - {'menus', 'live_data'}) or bool(
+                            native_data_flow_kinds(build_id) & HUB_BACKED_KINDS
+                        )
+                        fast_retry = 'menus' not in supported and other_memory
+                        retry_delay = self.ABSENT_POLL_SECONDS if fast_retry else 5.0
                     elif isinstance(error, PermissionError) or 'open_process_failed' in err_text:
                         reason = 'ui_access_denied'
                         retry_delay = 5.0

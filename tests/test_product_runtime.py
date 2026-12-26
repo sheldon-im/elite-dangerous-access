@@ -15,7 +15,7 @@ from elite_access.assistive_controls import AssistiveController
 from elite_access.dashboard import ShipDashboard
 from elite_access.official_data import JournalTailer
 from elite_access.process_control import OwnedProcessHandle
-from elite_access.runtime import game_attach, lifecycle, session_bootstrap, worker as runtime_worker
+from elite_access.runtime import game_attach, lifecycle, official_readers, session_bootstrap, worker as runtime_worker
 from elite_access.ui import UIProvider
 from elite_access.i18n import use_language
 from elite_access.product_provider import ProductContext, MenuObservation, ProviderStopProof, UnavailableMenuProvider
@@ -860,7 +860,7 @@ class ProductWorkerTests(unittest.TestCase):
 
     def test_resume_reader_failure_does_not_stick_in_starting(self):
         receipt_path = self.queue(self.command('resume'))
-        with patch.object(session_bootstrap, 'JournalTailer', side_effect=OSError('injected reader construction failure')):
+        with patch.object(official_readers, 'JournalTailer', side_effect=OSError('injected reader construction failure')):
             self.worker.process_commands()
         self.assertFalse(json.loads(receipt_path.read_text(encoding='utf-8'))['success'])
         self.assertEqual(self.worker.state['phase'], product.PRODUCT_STOPPED)
