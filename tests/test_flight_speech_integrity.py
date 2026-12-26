@@ -308,6 +308,36 @@ class Stage2FlightRepeatFilterTests(unittest.TestCase):
         self.assertEqual([m.key for m in kept6], ['ship:hardpoints'])
         self.assertEqual(dropped6, ['sc:hardpoints_block:3'])
 
+    def test_coalesce_fuel_scoop_full_same_batch_split_and_rearm(self) -> None:
+        from elite_access.protocol import SpeechMessage
+        from elite_access.runtime.speech_delivery import SpeechDeliveryMixin
+
+        class _Host(SpeechDeliveryMixin):
+            def __init__(self) -> None:
+                self._coalesce_last_mono: dict[str, float] = {}
+
+        for full_text, start_text in (
+            ('연료 보충 완료, 항성에서 벗어나세요', '연료 스쿠핑 시작, 현재 연료 55%'),
+            ('Fuel tank full, move away from the star', 'Fuel scooping started, fuel 55%'),
+        ):
+            with self.subTest(full_text=full_text):
+                host = _Host()
+                m_ship = SpeechMessage(text=full_text, priority=50, key='ship:fuel_scoop_full')
+                m_flight = SpeechMessage(text=full_text, priority=70, key='flight:fuel_scoop_100:123')
+                # Same batch: keeps ship:fuel_scoop_full only
+                kept, dropped = host._coalesce_heat_alerts([m_flight, m_ship])
+                self.assertEqual([m.key for m in kept], ['ship:fuel_scoop_full'])
+                self.assertEqual(dropped, ['flight:fuel_scoop_100:123'])
+                # Split call 0.2s later: still suppressed
+                kept_dup, dropped_dup = host._coalesce_heat_alerts([m_flight])
+                self.assertEqual(kept_dup, [])
+                self.assertEqual(dropped_dup, ['flight:fuel_scoop_100:123'])
+                # Brand-new scooping start re-arms the full announcement
+                m_start = SpeechMessage(text=start_text, priority=10, key='ship:fuel_scoop')
+                kept_rearm, dropped_rearm = host._coalesce_heat_alerts([m_start, m_ship])
+                self.assertEqual([m.key for m in kept_rearm], ['ship:fuel_scoop', 'ship:fuel_scoop_full'])
+                self.assertEqual(dropped_rearm, [])
+
 
 if __name__ == '__main__':
     unittest.main()

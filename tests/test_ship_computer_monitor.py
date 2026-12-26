@@ -97,6 +97,28 @@ class ShipComputerMonitorTests(unittest.TestCase):
                 ]
                 self.assertEqual(spoken, [[shown], [], ['Discovered AY Indi A'], ['Discovered AY Indi AB 1']])
 
+    def test_fss_activated_right_banner_before_gui_focus_suppresses_log_echo(self):
+        for lang in ('ko', 'en'):
+            with self.subTest(lang), use_language(lang):
+                mon = ShipComputerMonitor()
+                mon.update(ShipComputerSnapshot(log_last_index=0, validated=True), now_mono=0.0, scanner_open=False)
+                first = mon.update(
+                    ShipComputerSnapshot(
+                        log_last_index=0, right_notification='FSS scanner activated', validated=True,
+                    ),
+                    now_mono=1.0, scanner_open=False,
+                )
+                self.assertEqual([t for t, _p, _k in first], ['FSS scanner activated'])
+                echo = mon.update(
+                    ShipComputerSnapshot(
+                        log_last_index=1, new_log_entries=('>FSS scanner activated',), validated=True,
+                    ),
+                    now_mono=4.2, scanner_open=True,
+                )
+                self.assertEqual(echo, [])
+                mon.reset()
+                self.assertFalse(mon._scanner_echoes.is_echo('FSS scanner activated', 4.3))
+
     def test_scanner_messages_are_read_with_the_fss_open_but_not_in_other_screens(self):
         from elite_access.ui.monitor_polling import MonitorPollingMixin
         for gui_focus, expected in ((9, 1), (2, 0)):
