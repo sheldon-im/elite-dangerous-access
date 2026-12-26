@@ -34,6 +34,7 @@ _SIMPLE_TOPIC_HANDLERS: dict[str, str] = {
     'hostile_status': '_handle_hostile_status_hotkey',
     'universe_status': '_handle_universe_status_hotkey',
     'mining_sonar': '_handle_mining_sonar_hotkey',
+    'mining_status': '_handle_mining_status_hotkey',
 }
 
 
@@ -720,6 +721,9 @@ class HotkeysMixin:
 
     def _handle_universe_status_hotkey(self):
         dispatch_universe_status_hotkey(self, UIProvider)
+
+    def _handle_mining_status_hotkey(self):
+        self._dispatch_mining_status_hotkey()
 
     def _handle_hud_hotkey(self, topic: str):
         if self._hotkey_out_of_game_blocked():

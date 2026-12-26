@@ -107,6 +107,9 @@ class PollLoopMixin:
         reset_ms = getattr(self, '_reset_mining_sonar_state', None)
         if callable(reset_ms):
             reset_ms()
+        reset_mm = getattr(self, '_reset_mining_monitor_state', None)
+        if callable(reset_mm):
+            reset_mm()
         reset_enh = getattr(self, '_reset_enhanced_beacon_state', None)
         if callable(reset_enh):
             reset_enh(clear_seamless=True)
@@ -435,6 +438,9 @@ class PollLoopMixin:
                             reset_ms = getattr(self, '_reset_mining_sonar_state', None)
                             if callable(reset_ms):
                                 reset_ms()
+                            reset_mm = getattr(self, '_reset_mining_monitor_state', None)
+                            if callable(reset_mm):
+                                reset_mm()
                             if ev_kind == 'Docked':
                                 self.ship_computer_monitor.clear_runtime_faults()
                         if ev_kind in ('FSDJump', 'Docked', 'LeaveBody'):
@@ -503,6 +509,9 @@ class PollLoopMixin:
         self._poll_dashboard()
         self._poll_collision_monitor()
         self._poll_radar_monitor()
+        poll_mm = getattr(self, '_poll_mining_monitor', None)
+        if callable(poll_mm):
+            poll_mm()
         poll_ms = getattr(self, '_poll_mining_sonar', None)
         if callable(poll_ms):
             poll_ms()

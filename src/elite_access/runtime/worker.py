@@ -26,6 +26,7 @@ from ..fuel_estimate import FuelBurnEstimator
 from ..galaxy_map_navigator import GalaxyMapNavigator
 from ..i18n import pick
 from ..launcher_settings import LauncherSettings
+from ..mining_monitor import MiningMonitor
 from ..obstacle_avoidance import FlightTrajectoryRecorder, ObstacleAvoidanceAdvisor
 from ..planetary_monitor import PlanetaryFlightMonitor
 from ..product_menu_acquisition import create_menu_acquisition
@@ -47,6 +48,7 @@ from .game_attach import GameAttachMixin
 from .galaxy_map_mixin import GalaxyMapRuntimeMixin
 from .hotkeys import HotkeysMixin
 from .lifecycle import LifecycleMixin
+from .mining_monitor_sync import MiningMonitorSyncMixin
 from .mining_sonar_sync import MiningSonarSyncMixin
 from .monitors_flight import FlightMonitorsMixin
 from .monitors_tactical import TacticalMonitorsMixin
@@ -65,6 +67,7 @@ class ProductWorker(
     DashboardSyncMixin,
     DashboardTacticalSyncMixin,
     EnhancedBeaconSyncMixin,
+    MiningMonitorSyncMixin,
     MiningSonarSyncMixin,
     AssistsMixin,
     RadarCompassMixin,
@@ -170,6 +173,10 @@ class ProductWorker(
         self._mining_sonar_error_announced = False
         self._last_mining_sonar_uni_gen = -1
         self._last_mining_sonar_excluded: frozenset[tuple[int, int]] = frozenset()
+        self._last_mining_sonar_active_hold: tuple[int, int] | None = None
+        self._pending_mining_sc_texts: list[str] = []
+        self._last_mining_ship_sc_key = None
+        self.mining_monitor = MiningMonitor()
         self._proximity_audio_enabled = init_settings.proximity_audio_enabled
         self._seamless_post_jump_beacon = init_settings.seamless_post_jump_beacon
         self._horizon_error_announced = False

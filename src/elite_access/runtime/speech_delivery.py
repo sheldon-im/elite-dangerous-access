@@ -602,6 +602,9 @@ class SpeechDeliveryMixin:
         close_ms = getattr(self, '_close_mining_sonar', None)
         if callable(close_ms):
             close_ms()
+        reset_mm = getattr(self, '_reset_mining_monitor_state', None)
+        if callable(reset_mm):
+            reset_mm()
         reset_enh = getattr(self, '_reset_enhanced_beacon_state', None)
         if callable(reset_enh):
             reset_enh(close_soundscape=True)

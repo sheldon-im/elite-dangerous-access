@@ -299,6 +299,7 @@ class MiningSonarEngine:
         self._asteroids: tuple[RingAsteroidView, ...] = ()
         self._ref_frame: ReferenceFrame | None = None
         self._excluded_ids: frozenset[tuple[int, int]] = frozenset()
+        self._active_mining_id: tuple[int, int] | None = None
         self._last_sample_ns: int | None = None
 
         self._sticky_primary_id: tuple[int, int] | None = None
@@ -410,6 +411,7 @@ class MiningSonarEngine:
             self._asteroids,
             ref_frame=self._ref_frame,
             excluded_persist_ids=self._excluded_ids,
+            active_mining_persist_id=self._active_mining_id,
         )
         sel = select_sonar_targets(projected, sticky_persist_id=self._sticky_primary_id)
         prev_pid = self._sticky_primary_id
@@ -531,6 +533,7 @@ class MiningSonarEngine:
             if (prev_ring and not self._in_ring) or self._docked or self._landed or self._supercruise:
                 self._asteroids = ()
                 self._ref_frame = None
+                self._active_mining_id = None
                 self._clear_tracking_latches_locked()
             elif not self._context_allows_locked():
                 self._pending_aim_chime = False
@@ -544,16 +547,20 @@ class MiningSonarEngine:
         in_ring: bool,
         ref_frame: ReferenceFrame | None = None,
         excluded_persist_ids: Collection[tuple[int, int]] | None = None,
+        active_mining_persist_id: Any = _UNSET,
     ) -> MiningSonarSelection:
         """Ingest a fresh UniverseHub ring asteroid snapshot and recompute target selection."""
         now_ns = self._clock_ns()
         now_mono = self._clock()
         with self._cond:
             self._in_ring = bool(in_ring)
+            if active_mining_persist_id is not _UNSET:
+                self._active_mining_id = active_mining_persist_id
             if not self._in_ring or not asteroids:
                 self._asteroids = ()
                 if not self._in_ring:
                     self._ref_frame = None
+                    self._active_mining_id = None
                 self._clear_tracking_latches_locked()
                 self._cond.notify_all()
                 return self._selection
@@ -574,6 +581,7 @@ class MiningSonarEngine:
         ref_frame: ReferenceFrame | None,
         *,
         excluded_persist_ids: Collection[tuple[int, int]] | None = None,
+        active_mining_persist_id: Any = _UNSET,
     ) -> MiningSonarSelection:
         """Reproject cached ring asteroids on every 20 Hz ship pose tick (zero collector IPC)."""
         now_ns = self._clock_ns()
@@ -581,6 +589,8 @@ class MiningSonarEngine:
         with self._cond:
             if excluded_persist_ids is not None:
                 self._excluded_ids = frozenset(excluded_persist_ids)
+            if active_mining_persist_id is not _UNSET:
+                self._active_mining_id = active_mining_persist_id
             if ref_frame is None or not ref_frame.is_valid():
                 return self._selection
             self._ref_frame = ref_frame
@@ -600,6 +610,7 @@ class MiningSonarEngine:
             self._asteroids = ()
             self._ref_frame = None
             self._excluded_ids = frozenset()
+            self._active_mining_id = None
             self._last_sample_ns = None
             self._clear_tracking_latches_locked()
             self._cond.notify_all()
@@ -753,6 +764,7 @@ class MiningSonarEngine:
                 'primary_in_front': bool(p.in_front) if p is not None else None,
                 'is_aimed': self._is_aimed,
                 'in_optimal_range': self._in_optimal_range,
+                'active_mining_hold': bool(p is not None and p.is_active_mining),
                 'secondary_count': len(self._selection.secondary),
                 'aim_chime_count': self._aim_chime_count,
                 'range_chime_count': self._range_chime_count,

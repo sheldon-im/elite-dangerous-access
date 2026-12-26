@@ -87,7 +87,8 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 15. `Left Alt + F`: Nearest star neutral 3D bearing (matching `Left Alt + G` degrees) with hazard-zone status, heat, fuel, scoopable star class, and active scoop rate.
 16. `Left Alt + E`: Hostile ship count and nearest hostile neutral 3D bearing, distance (`m`/`km` in normal space), closing/opening cue, and lock status (or armed ships separately when no hostiles are present).
 17. `Left Alt + U`: Surrounding universe and mining briefing (current system, space zone, celestial bodies, planetary rings/belts, stations, signals, active ring asteroids, refinery, and limpets).
-18. `Left Alt + N`: Toggle the 3D mining asteroid audio sonar (reuses the planetary horizon 330 Hz guide tone and lock/range chimes inside planetary rings, automatically yields to combat on hostile threats, and saves its toggle state).
+18. `Left Alt + N`: Toggle the 3D mining asteroid audio sonar (reuses the planetary horizon 330 Hz guide tone and lock/range chimes inside planetary rings, holds aim on a newly prospected rock with wanted minerals within 600 m until depletion or departure, automatically yields to combat on hostile threats, and saves its toggle state).
+19. `Left Alt + K`: Full live mining status on demand (active or nearest asteroid, ring prospecting/depletion counts, refinery bins and jam warnings, collector/prospector limpets, cargo fill, and ignore list). While mining inside a ring, prospector mineral breakdowns (respecting your Ignore list), asteroid depletion, refinery jams, 0 active collectors, 90%/100% cargo capacity, and pirate scans or hostile ships announce automatically.
 
 ### Reading the Details Pop-Up Line by Line
 Opening an entry in the Navigation list reads its facts and description in full. To hear them again one at a time:

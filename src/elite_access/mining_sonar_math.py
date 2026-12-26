@@ -22,6 +22,7 @@ OPTIMAL_RANGE_MAX_ENTER_M = 450.0
 OPTIMAL_RANGE_MIN_EXIT_M = 150.0
 OPTIMAL_RANGE_MAX_EXIT_M = 500.0
 RANGE_CHIME_COOLDOWN_S = 1.8
+ACTIVE_MINING_HOLD_MAX_RANGE_M = 600.0
 
 STICKY_SWITCH_MARGIN_M = 120.0
 STICKY_SWITCH_RATIO = 0.65
@@ -53,6 +54,7 @@ class ProjectedAsteroid:
     off_axis_deg: float
     in_front: bool
     unit_vec: tuple[float, float, float]  # Synthizer (+X right, +Y forward, +Z up)
+    is_active_mining: bool = False
 
 
 @dataclass(frozen=True)
@@ -137,20 +139,23 @@ def project_ring_asteroids(
     *,
     ref_frame: ReferenceFrame | None = None,
     excluded_persist_ids: Collection[tuple[int, int]] = (),
+    active_mining_persist_id: tuple[int, int] | None = None,
     max_range_m: float = MAX_SONAR_RANGE_M,
 ) -> list[ProjectedAsteroid]:
-    """Filter unprospected/non-depleted rocks and reproject them into the live ship frame."""
+    """Filter eligible unprospected rocks (plus optional active-mining hold <= 600 m) and reproject."""
     if not asteroids:
         return []
     excluded = set(excluded_persist_ids) if excluded_persist_ids else set()
     use_frame = ref_frame is not None and ref_frame.is_valid()
     out: list[ProjectedAsteroid] = []
     for rock in asteroids:
-        if getattr(rock, 'is_prospected', False) or getattr(rock, 'is_depleted', False):
-            continue
         pid = getattr(rock, 'persist_id', None)
-        if pid is None or pid in excluded:
+        if pid is None or getattr(rock, 'is_depleted', False):
             continue
+        is_held = bool(active_mining_persist_id is not None and pid == active_mining_persist_id)
+        if not is_held:
+            if getattr(rock, 'is_prospected', False) or pid in excluded:
+                continue
         radius_m = max(0.0, float(getattr(rock, 'radius_m', 0.0) or 0.0))
         if use_frame:
             wp = getattr(rock, 'world_pos', None)
@@ -161,7 +166,7 @@ def project_ring_asteroids(
             if not math.isfinite(dist_m) or dist_m < 1e-3:
                 continue
             surface_m = max(0.0, dist_m - radius_m)
-            if surface_m > max_range_m:
+            if surface_m > max_range_m or (is_held and surface_m > ACTIVE_MINING_HOLD_MAX_RANGE_M):
                 continue
             in_front = fwd_m >= 0.0
             az_deg = math.degrees(math.atan2(right_m, fwd_m))
@@ -171,7 +176,13 @@ def project_ring_asteroids(
         else:
             dist_m = float(getattr(rock, 'distance_m', 0.0) or 0.0)
             surface_m = float(getattr(rock, 'surface_m', dist_m) or 0.0)
-            if not math.isfinite(dist_m) or dist_m < 1e-3 or not math.isfinite(surface_m) or surface_m > max_range_m:
+            if (
+                not math.isfinite(dist_m)
+                or dist_m < 1e-3
+                or not math.isfinite(surface_m)
+                or surface_m > max_range_m
+                or (is_held and surface_m > ACTIVE_MINING_HOLD_MAX_RANGE_M)
+            ):
                 continue
             fwd_m = float(getattr(rock, 'fwd_m', 0.0) or 0.0)
             right_m = float(getattr(rock, 'right_m', 0.0) or 0.0)
@@ -198,6 +209,7 @@ def project_ring_asteroids(
                 off_axis_deg=off_deg,
                 in_front=in_front,
                 unit_vec=uvec,
+                is_active_mining=is_held,
             )
         )
     return out
@@ -209,26 +221,31 @@ def select_sonar_targets(
     sticky_persist_id: tuple[int, int] | None = None,
     max_secondary: int = MAX_SECONDARY_ROCKS,
 ) -> MiningSonarSelection:
-    """Select one sticky closest unprospected asteroid + up to 3 forward-cone secondary rocks."""
+    """Select active-mining rock (when held <= 600 m) or sticky closest unprospected rock + up to 3 secondaries."""
     if not projected:
         return MiningSonarSelection()
 
+    held = next((r for r in projected if r.is_active_mining), None)
+    unprospected = [r for r in projected if not r.is_active_mining]
     ranked = sorted(
-        projected,
+        unprospected,
         key=lambda r: (r.surface_m, r.off_axis_deg, r.persist_id),
     )
-    best = ranked[0]
-    primary = best
 
-    if sticky_persist_id is not None:
-        sticky_rock = next((r for r in projected if r.persist_id == sticky_persist_id), None)
-        if sticky_rock is not None:
-            dramatically_closer = (
-                (best.surface_m + STICKY_SWITCH_MARGIN_M) < sticky_rock.surface_m
-                and best.surface_m < (sticky_rock.surface_m * STICKY_SWITCH_RATIO)
-            )
-            if not dramatically_closer:
-                primary = sticky_rock
+    if held is not None:
+        primary = held
+    else:
+        best = ranked[0]
+        primary = best
+        if sticky_persist_id is not None:
+            sticky_rock = next((r for r in unprospected if r.persist_id == sticky_persist_id), None)
+            if sticky_rock is not None:
+                dramatically_closer = (
+                    (best.surface_m + STICKY_SWITCH_MARGIN_M) < sticky_rock.surface_m
+                    and best.surface_m < (sticky_rock.surface_m * STICKY_SWITCH_RATIO)
+                )
+                if not dramatically_closer:
+                    primary = sticky_rock
 
     secondary: list[ProjectedAsteroid] = []
     for rock in ranked:
@@ -242,5 +259,5 @@ def select_sonar_targets(
     return MiningSonarSelection(
         primary=primary,
         secondary=tuple(secondary),
-        eligible_count=len(projected),
+        eligible_count=len(unprospected),
     )

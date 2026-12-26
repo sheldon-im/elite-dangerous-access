@@ -175,6 +175,16 @@ class FlightMonitorsMixin:
         if suppress_speech:
             batched_alerts = [a for a in batched_alerts if a[1] >= WARNING_FROM]
         if batched_alerts:
+            if not suppress_speech:
+                consume_dep = getattr(self, '_consume_ship_computer_mining_depletion', None)
+                if callable(consume_dep):
+                    from ..mining_monitor import is_depletion_ship_computer_text
+
+                    dep_texts = [t for t, _p, _k in batched_alerts if is_depletion_ship_computer_text(t)]
+                    if dep_texts and consume_dep(dep_texts):
+                        batched_alerts = [a for a in batched_alerts if not is_depletion_ship_computer_text(a[0])]
+                        if not batched_alerts:
+                            return
             # Merge multiple alerts from the same poll into one message sorted by priority descending
             # so a second priority>=80 alert never interrupts and silences a higher-priority alert.
             # Coalesce redundant heat/fuel_main items per individual alert BEFORE combining so
