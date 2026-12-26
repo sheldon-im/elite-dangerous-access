@@ -19,6 +19,7 @@ from ..ui import UIProvider
 
 SCANNER_PICTURE_S = 2.5
 SAY_BLIND_S = 4.0
+POST_JUMP_SPEECH_QUIET_S = 4.0
 
 
 class EnhancedBeaconSyncMixin:
@@ -477,6 +478,10 @@ class EnhancedBeaconSyncMixin:
             or (now_m - float(getattr(self, '_last_sc_impact_mono', -1e9))) <= 3.5
         )
         recent_jump_now = bool((now_m - float(getattr(self, '_last_fsd_jump_arrival_mono', -1e9))) <= 35.0)
+        post_jump_speech_quiet = bool(
+            supercruise_now
+            and 0.0 <= (now_m - float(getattr(self, '_last_fsd_jump_arrival_mono', -1e9))) < POST_JUMP_SPEECH_QUIET_S
+        )
 
         with enh_lock:
             if stop_ev is not None and stop_ev.is_set():
@@ -663,18 +668,21 @@ class EnhancedBeaconSyncMixin:
             ):
                 countdown = getattr(self, 'turn_countdown', None)
                 if countdown is not None:
-                    cue = countdown.update(
-                        effective_cmp,
-                        detour_active=(False if preserve_escape_vec else solution.detour_active),
-                        detour_kind=(None if preserve_escape_vec else solution.detour_kind),
-                        detour_entered=(False if preserve_escape_vec else solution.detour_entered),
-                        path_just_cleared=cd_path_clear,
-                        verbosity=verbosity,
-                        angular_speed_deg_s=ship_angular_speed_deg_s(ship_physics),
-                    )
-                    eq = getattr(self, '_enhanced_speech_queue', None)
-                    if cue is not None and eq is not None:
-                        eq.put(cue)
+                    if post_jump_speech_quiet and not cd_path_clear:
+                        countdown.reset()
+                    else:
+                        cue = countdown.update(
+                            effective_cmp,
+                            detour_active=(False if preserve_escape_vec else solution.detour_active),
+                            detour_kind=(None if preserve_escape_vec else solution.detour_kind),
+                            detour_entered=(False if preserve_escape_vec else solution.detour_entered),
+                            path_just_cleared=cd_path_clear,
+                            verbosity=verbosity,
+                            angular_speed_deg_s=ship_angular_speed_deg_s(ship_physics),
+                        )
+                        eq = getattr(self, '_enhanced_speech_queue', None)
+                        if cue is not None and eq is not None:
+                            eq.put(cue)
             return solution
 
     def _drain_enhanced_speech(self) -> None:
@@ -720,6 +728,17 @@ class EnhancedBeaconSyncMixin:
                 latest_by_kind.append(item)
         if not latest_by_kind:
             return
+        post_jump_speech_quiet = bool(
+            self._read_valid_state('flight.supercruise') is True
+            and 0.0 <= (time.monotonic() - float(getattr(self, '_last_fsd_jump_arrival_mono', -1e9))) < POST_JUMP_SPEECH_QUIET_S
+        )
+        if post_jump_speech_quiet:
+            latest_by_kind = [
+                item for item in latest_by_kind
+                if item[1] >= 75 or str(item[2]).startswith('beacon:path_clear')
+            ]
+            if not latest_by_kind:
+                return
         best = max(latest_by_kind, key=lambda x: (x[1], latest_by_kind.index(x)))
         text, prio, key = best
         msg = engine.make_message(text, prio, f'{key}:{time.monotonic_ns()}', scope='flight_guidance')

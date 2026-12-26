@@ -2,12 +2,18 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import queue
+import threading
+import time
+from types import SimpleNamespace
 import unittest
 
 from elite_access.accessibility import AccessibilityEngine, FOCUS, INFO
+from elite_access.assistive_controls import AssistiveController
 from elite_access.dashboard import ShipDashboard
 from elite_access.i18n import current_language, use_language
 from elite_access.protocol import Observation
+from elite_access.runtime.enhanced_beacon_sync import EnhancedBeaconSyncMixin, POST_JUMP_SPEECH_QUIET_S
 from elite_access.ship_feedback import ShipOperationFeedback
 from elite_access.system_overview import extract_system_overview_fields, format_system_overview
 
@@ -156,6 +162,198 @@ class SystemOverviewTests(unittest.TestCase):
         items_after = dash._build_category_items('summary')
         loc_after = next(i for i in items_after if i.id == 'sum.location')
         self.assertIsNone(loc_after.detail_text)
+
+    def test_auto_dethrottle_prioritizes_arrival_and_overview_via_controller(self) -> None:
+        ctrl = AssistiveController(self.engine, ship_feedback=True)
+        ctrl._ship_feedback.post_jump_avoidance_enabled = True
+        ctrl._ship_feedback.seamless_post_jump_beacon = True
+
+        self.seq += 1
+        load_obs = Observation('build', 'sess', self.seq, self.now.isoformat(), 'journal', 'LoadGame', {
+            'event': 'LoadGame', 'timestamp': self.now.isoformat(), 'GameMode': 'Solo', 'FuelCapacity': 8.0,
+        })
+        ctrl.consume(load_obs)
+        self.now += timedelta(seconds=1)
+        self.seq += 1
+        jump_obs = Observation('build', 'sess', self.seq, self.now.isoformat(), 'journal', 'FSDJump', {
+            'event': 'FSDJump',
+            'timestamp': self.now.isoformat(),
+            'StarSystem': 'Baker',
+            'StarClass': 'M',
+            'FuelLevel': 6.0,
+            'SystemSecurity': '$SYSTEM_SECURITY_medium;',
+            'SystemSecurity_Localised': 'Medium Security',
+            'SystemAllegiance': 'Independent',
+            'SystemEconomy_Localised': 'Industrial',
+            'Population': 50000,
+        })
+        msgs = ctrl.consume(jump_obs)
+        self.assertEqual([m.key for m in msgs], [
+            'journal:FSDJump',
+            'ship:fsd_system_overview',
+            'ship:fsd_arrival_safety',
+        ])
+        self.assertEqual([m.priority for m in msgs], [FOCUS + 2, FOCUS + 1, FOCUS])
+
+        ctrl.verbosity = 'quiet'
+        self.now += timedelta(seconds=1)
+        self.seq += 1
+        jump_quiet = Observation('build', 'sess', self.seq, self.now.isoformat(), 'journal', 'FSDJump', {
+            'event': 'FSDJump', 'timestamp': self.now.isoformat(), 'StarSystem': 'QuietSys', 'StarClass': 'G', 'Population': 1,
+        })
+        self.assertEqual(ctrl.consume(jump_quiet), [])
+
+        # Manual braking mode (auto-dethrottle OFF) keeps safety alert first.
+        ctrl.verbosity = 'normal'
+        ctrl._ship_feedback.post_jump_avoidance_enabled = False
+        self.now += timedelta(seconds=1)
+        self.seq += 1
+        jump_manual = Observation('build', 'sess', self.seq, self.now.isoformat(), 'journal', 'FSDJump', {
+            'event': 'FSDJump', 'timestamp': self.now.isoformat(), 'StarSystem': 'ManualSys', 'StarClass': 'K', 'Population': 1,
+        })
+        manual_msgs = ctrl.consume(jump_manual)
+        self.assertEqual([m.key for m in manual_msgs], [
+            'ship:fsd_arrival_safety',
+            'journal:FSDJump',
+            'ship:fsd_system_overview',
+        ])
+
+    def test_security_localised_mapped_in_ko_and_preserved_in_en(self) -> None:
+        cases = (
+            ('$SYSTEM_SECURITY_high;', 'High Security', '높은 보안', 'High Security'),
+            ('$SYSTEM_SECURITY_medium;', 'Medium Security', '보통 보안', 'Medium Security'),
+            ('$SYSTEM_SECURITY_low;', 'Low Security', '낮은 보안', 'Low Security'),
+            ('$GAlAXY_MAP_INFO_state_anarchy;', 'Anarchy', '무법 지대', 'Anarchy'),
+            ('$GAlAXY_MAP_INFO_state_lawless;', 'Lawless', '치안 없음', 'Lawless'),
+            ('$GAlAXY_MAP_INFO_state_anarchy;', 'Un-policed', '치안 없음', 'Un-policed'),
+            ('$CUSTOM_SEC;', 'Custom Tier', 'Custom Tier', 'Custom Tier'),
+        )
+        for raw, loc, exp_ko, exp_en in cases:
+            with self.subTest(loc=loc):
+                payload = {'StarClass': 'M', 'SystemSecurity': raw, 'SystemSecurity_Localised': loc, 'Population': 0}
+                with use_language('ko'):
+                    self.assertIn(exp_ko, format_system_overview(payload))
+                with use_language('en'):
+                    self.assertIn(exp_en, format_system_overview(payload))
+
+        self._emit('Location', {
+            'StarSystem': 'SecKo', 'Docked': False, 'StarClass': 'G',
+            'SystemSecurity_Localised': 'High Security', 'Population': 100,
+        })
+        dash = ShipDashboard(self.engine)
+        with use_language('ko'):
+            loc_item = next(i for i in dash._build_category_items('summary') if i.id == 'sum.location')
+            self.assertIn('높은 보안', loc_item.detail_text)
+
+        self.now += timedelta(seconds=1)
+        self._emit('Location', {
+            'StarSystem': 'UnpolKo', 'Docked': False, 'StarClass': 'M',
+            'SystemSecurity': '$GAlAXY_MAP_INFO_state_anarchy;',
+            'SystemSecurity_Localised': 'Un-policed', 'Population': 0,
+        })
+        with use_language('ko'):
+            loc_item2 = next(i for i in dash._build_category_items('summary') if i.id == 'sum.location')
+            self.assertIn('치안 없음', loc_item2.detail_text)
+
+    def test_post_jump_suppresses_charge_off_and_cooldown_on_only(self) -> None:
+        flag_main = 1 << 24
+        flag_sc = 1 << 4
+        flag_chg = 1 << 17
+        flag_cd = 1 << 18
+
+        def _status(flags: int):
+            self.now += timedelta(seconds=1)
+            return self._emit_status(flags)
+
+        self._emit_status(flag_main | flag_sc | flag_chg)
+        self.now += timedelta(seconds=1)
+        self._emit('FSDJump', {'StarSystem': 'Sol', 'FuelLevel': 6.0})
+
+        # First charge-off and cooldown-on after FSDJump are muted.
+        self.assertEqual([m.key for m in _status(flag_main | flag_sc)], [])
+        self.assertEqual([m.key for m in _status(flag_main | flag_sc | flag_cd)], [])
+        # Cooldown completion ALWAYS speaks!
+        done_msgs = _status(flag_main | flag_sc)
+        self.assertEqual([m.key for m in done_msgs], ['ship:fsd_cooldown'])
+
+        # Cancelled charge without FSDJump STILL speaks charge ended.
+        _status(flag_main | flag_sc | flag_chg)
+        cancel_msgs = _status(flag_main | flag_sc)
+        self.assertEqual([m.key for m in cancel_msgs], ['ship:fsd_charging'])
+
+        # Interdicted and SupercruiseExit clear suppression flags symmetrically.
+        self._emit('FSDJump', {'StarSystem': 'Alpha', 'FuelLevel': 6.0})
+        self.assertTrue(self.feedback._suppress_next_fsd_cooldown_on)
+        self._emit('Interdicted', {'Submitted': True})
+        self.assertFalse(self.feedback._suppress_next_fsd_charge_off)
+        self.assertFalse(self.feedback._suppress_next_fsd_cooldown_on)
+
+        self._emit('FSDJump', {'StarSystem': 'Beta', 'FuelLevel': 6.0})
+        self.assertTrue(self.feedback._suppress_next_fsd_cooldown_on)
+        self._emit('SupercruiseExit', {'Body': 'Beta', 'BodyType': 'Star'})
+        self.assertFalse(self.feedback._suppress_next_fsd_charge_off)
+        self.assertFalse(self.feedback._suppress_next_fsd_cooldown_on)
+
+    def _emit_status(self, flags: int):
+        self.seq += 1
+        data = {
+            'event': 'Status', 'timestamp': self.now.isoformat(),
+            'Flags': flags, 'Pips': [4, 4, 4], 'FireGroup': 0,
+        }
+        obs = Observation('build', 'sess', self.seq, self.now.isoformat(), 'status', 'Status', data)
+        self.engine.consume(obs)
+        return self.feedback.on_observation(obs, verbosity='normal')
+
+    def test_enhanced_beacon_quiets_non_urgent_cues_during_post_jump_window(self) -> None:
+        class _Host(EnhancedBeaconSyncMixin):
+            def __init__(self) -> None:
+                self.engine = SimpleNamespace(make_message=lambda text, prio, key, scope='': (text, prio, key))
+                self._enhanced_speech_queue = queue.Queue()
+                self.spatial_beacon = SimpleNamespace(enabled=True)
+                self.dashboard_gate = None
+                self.stop = threading.Event()
+                self._last_beacon_mode_decision = None
+                self._last_fsd_jump_arrival_mono = time.monotonic()
+                self.delivered: list[tuple[str, int, str]] = []
+
+            def _read_valid_state(self, sid: str):
+                return True if sid == 'flight.supercruise' else ('ship' if sid == 'context.vehicle' else 0)
+
+            def _is_in_game_cockpit(self) -> bool:
+                return True
+
+            def _is_game_foreground(self) -> bool:
+                return True
+
+            def deliver(self, msgs) -> None:
+                self.delivered.extend(msgs)
+
+        host = _Host()
+        # Inside 4.0s post-jump lock window: detour_enter/countdown/turn_settle muted.
+        host._enhanced_speech_queue.put(('항성 우회', 66, 'beacon:detour_enter'))
+        host._enhanced_speech_queue.put(('왼쪽으로 60도', 46, 'beacon:countdown:60'))
+        host._drain_enhanced_speech()
+        self.assertEqual(host.delivered, [])
+
+        # Urgent priority >= 75 and path_clear still pass through immediately.
+        host._enhanced_speech_queue.put(('열 위험', 80, 'beacon:heat'))
+        host._drain_enhanced_speech()
+        self.assertEqual(len(host.delivered), 1)
+        self.assertEqual(host.delivered[0][0], '열 위험')
+
+        host.delivered.clear()
+        host._enhanced_speech_queue.put(('경로 개방', 60, 'beacon:path_clear'))
+        host._drain_enhanced_speech()
+        self.assertEqual(len(host.delivered), 1)
+        self.assertEqual(host.delivered[0][0], '경로 개방')
+
+        # After POST_JUMP_SPEECH_QUIET_S elapses, normal countdown cues resume.
+        host.delivered.clear()
+        host._last_fsd_jump_arrival_mono = time.monotonic() - (POST_JUMP_SPEECH_QUIET_S + 0.5)
+        host._enhanced_speech_queue.put(('왼쪽으로 45도', 46, 'beacon:countdown:45'))
+        host._drain_enhanced_speech()
+        self.assertEqual(len(host.delivered), 1)
+        self.assertEqual(host.delivered[0][0], '왼쪽으로 45도')
 
 
 if __name__ == '__main__':

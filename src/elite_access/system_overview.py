@@ -8,11 +8,26 @@ from .i18n import pick, t
 _SCOOPABLE_STAR_CLASSES = frozenset({'K', 'G', 'B', 'F', 'O', 'A', 'M'})
 
 _SECURITY_MAP: dict[str, tuple[str, str]] = {
+    'un-policed': ('치안 없음', 'Un-policed'),
+    'unpoliced': ('치안 없음', 'Un-policed'),
     'high': ('높은 보안', 'High Security'),
     'medium': ('보통 보안', 'Medium Security'),
     'low': ('낮은 보안', 'Low Security'),
     'anarchy': ('무법 지대', 'Anarchy'),
     'lawless': ('치안 없음', 'Lawless'),
+}
+
+_SECURITY_EXACT_KO: dict[str, str] = {
+    'un-policed': '치안 없음',
+    'unpoliced': '치안 없음',
+    'high security': '높은 보안',
+    'medium security': '보통 보안',
+    'low security': '낮은 보안',
+    'anarchy': '무법 지대',
+    'lawless': '치안 없음',
+    'high': '높은 보안',
+    'medium': '보통 보안',
+    'low': '낮은 보안',
 }
 
 _ALLEGIANCE_KO: dict[str, str] = {
@@ -45,11 +60,15 @@ def _clean_verified_str(value: Any) -> str | None:
 def _resolve_security(data: dict[str, Any]) -> str | None:
     loc = _clean_verified_str(data.get('SystemSecurity_Localised'))
     if loc:
-        return loc
+        ko_txt = _SECURITY_EXACT_KO.get(loc.casefold())
+        return pick(ko_txt, loc) if ko_txt else loc
     raw = data.get('SystemSecurity')
     if not isinstance(raw, str):
         return None
     norm = raw.strip().casefold()
+    ko_exact = _SECURITY_EXACT_KO.get(norm)
+    if ko_exact:
+        return pick(ko_exact, _clean_verified_str(raw) or raw.strip())
     for key, (ko_txt, en_txt) in _SECURITY_MAP.items():
         if key in norm:
             return pick(ko_txt, en_txt)

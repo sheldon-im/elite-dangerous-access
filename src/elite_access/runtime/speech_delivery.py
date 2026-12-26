@@ -112,6 +112,7 @@ class SpeechDeliveryMixin:
     # critical", overheated Supercruise entry) describes one condition; speak it once per window.
     HEAT_ALERT_COALESCE_S = 6.0
     SCA_ALERT_COALESCE_S = 2.5
+    FUEL_SCOOP_FULL_COALESCE_S = 8.0
     _COALESCE_OPPOSITES: dict[str, str] = {
         'sca_on': 'sca_off',
         'sca_off': 'sca_on',
@@ -139,6 +140,8 @@ class SpeechDeliveryMixin:
                 return 'sca_off'
             if '활성화' in low or 'active' in low or 'engaged' in low or 'on' in low:
                 return 'sca_on'
+        if key == 'ship:fuel_scoop_full' or key.startswith('flight:fuel_scoop_100'):
+            return 'fuel_scoop_full'
         return None
 
     @staticmethod
@@ -173,9 +176,19 @@ class SpeechDeliveryMixin:
         if not isinstance(last_at, dict):
             last_at = {}
             self._coalesce_last_mono = last_at
+        for msg in pending:
+            if str(getattr(msg, 'key', '') or '') == 'ship:fuel_scoop':
+                txt = str(getattr(msg, 'text', '') or '')
+                if '시작' in txt or 'started' in txt.lower():
+                    last_at.pop('fuel_scoop_full', None)
         chosen: dict[str, object] = {}
-        for family in ('heat', 'fuel_main', 'sca_on', 'sca_off'):
-            window = self.SCA_ALERT_COALESCE_S if family in ('sca_on', 'sca_off') else self.HEAT_ALERT_COALESCE_S
+        for family in ('heat', 'fuel_main', 'sca_on', 'sca_off', 'fuel_scoop_full'):
+            if family in ('sca_on', 'sca_off'):
+                window = self.SCA_ALERT_COALESCE_S
+            elif family == 'fuel_scoop_full':
+                window = self.FUEL_SCOOP_FULL_COALESCE_S
+            else:
+                window = self.HEAT_ALERT_COALESCE_S
             prev = last_at.get(family)
             if prev is not None and (now_m - prev) < window:
                 continue  # Same episode already spoken: drop every member in this batch.
@@ -183,9 +196,9 @@ class SpeechDeliveryMixin:
             if not members:
                 continue
             # Prefer the context-rich item (overheated Supercruise entry / main-tank-empty with
-            # remaining time / localized Status SCA toggle); else highest priority.
+            # remaining time / localized Status SCA toggle / Journal fuel full); else highest priority.
             preferred = [m for m in members
-                         if str(m.key).startswith(('ship:star_escape_supercruise:hot', 'ship:fuel_main_empty', 'ship:sca'))]
+                         if str(m.key).startswith(('ship:star_escape_supercruise:hot', 'ship:fuel_main_empty', 'ship:sca', 'ship:fuel_scoop_full'))]
             chosen[family] = (preferred or members)[0]
             last_at[family] = now_m
             opp = self._COALESCE_OPPOSITES.get(family)
@@ -371,11 +384,13 @@ class SpeechDeliveryMixin:
         for key in discarded:
             self.record('system', 'speech_discarded', {'key': key, 'reason': 'stopped_or_expired'})
         for key in coalesced:
-            reason = (
-                'fuel_alert_coalesced'
-                if str(key).startswith(('ship:fuel_main_empty', 'sc:fuel_drained'))
-                else 'heat_alert_coalesced'
-            )
+            k_str = str(key)
+            if k_str.startswith(('ship:fuel_main_empty', 'sc:fuel_drained')):
+                reason = 'fuel_alert_coalesced'
+            elif k_str.startswith(('ship:fuel_scoop_full', 'flight:fuel_scoop_100')):
+                reason = 'fuel_scoop_coalesced'
+            else:
+                reason = 'heat_alert_coalesced'
             self.record('system', 'speech_discarded', {'key': key, 'reason': reason})
         for key in echo_coalesced:
             self.record('system', 'speech_discarded', {'key': key, 'reason': 'toggle_echo_coalesced'})

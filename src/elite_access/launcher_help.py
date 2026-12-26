@@ -62,8 +62,8 @@ _SHORTCUT_HELP_KO = (
     '- 전투 및 방어: 1차 발사/스캔 Space, 2차 발사 B, 히트싱크 Shift+X, 채프 Shift+C, 실드 셀 Shift+V, ECM Shift+B, '
     '적대 표적 , / ., 함선 순환 G / Shift+G, 하위 모듈 Y / Shift+Y, 화기군 N / Shift+N\n'
     '- 함재기 명령 (NVDA Numpad 충돌 해소): Ctrl+5 도킹, Ctrl+6 방어, Ctrl+7 공격, Ctrl+8 표적 집중, Ctrl+9 사격 중지, Ctrl+0 위치 사수, Ctrl+- 추종\n'
-    '- 탐색 (FSS / DSS): FSS 탐색 스캔 Space 길게 누르기, FSS 주파수 조정 A / D, FSS 확대/축소 E / Q, FSS 카메라 아래 I, 위 K, 왼쪽 J, 오른쪽 L, DSS 조준 I / K / J / L, DSS 행성 면 전환 V\n'
-    '- SRV 지상차량: 주행 W / S / A / D, 공중 피치 위로 K, 아래로 I, 1차/2차 발사 Space / B, 표적 T, 화기군 N / Shift+N, HUD 모드 Shift+M, 수직 스러스터 F, 후진 R, '
+    '- 탐색 (FSS / DSS): FSS 탐색 스캔 Space 길게 누르기, FSS 주파수 조정 A / D, FSS 확대/축소 E / Q, FSS 카메라 위 I, 아래 K, 왼쪽 J, 오른쪽 L, DSS 조준 I / K / J / L, DSS 행성 면 전환 V\n'
+    '- SRV 지상차량: 주행 W / S / A / D, 공중 피치 위로 I, 아래로 K, 1차/2차 발사 Space / B, 표적 T, 화기군 N / Shift+N, HUD 모드 Shift+M, 수직 스러스터 F, 후진 R, '
     '스쿠프 Shift+;, 드라이브 어시스트 Shift+Z, 포탑 전환 Ctrl+U, 함선 호출/귀환 Ctrl+H, 지도 ` / \\, 포탑 조준 I / K / J / L\n'
     '- 안전 보호: 화물 전체 투하·단독 Left Shift·시각 전용 라이트/야간 투시 해제, 마우스 드리프트 축 비활성화'
 )
@@ -129,8 +129,8 @@ _SHORTCUT_HELP_EN = (
     '- Combat and defense: Primary fire/scan Space, Secondary fire B, Heat sink Shift+X, Chaff Shift+C, Shield cell Shift+V, ECM Shift+B, '
     'Hostile targets , / ., Cycle ships G / Shift+G, Subsystems Y / Shift+Y, Fire groups N / Shift+N\n'
     '- Fighter orders (avoids NVDA Numpad): Ctrl+5 Dock, Ctrl+6 Defend, Ctrl+7 Engage, Ctrl+8 Attack target, Ctrl+9 Hold fire, Ctrl+0 Hold position, Ctrl+- Follow\n'
-    '- Exploration (FSS / DSS): FSS discovery scan hold Space, FSS tuning A / D, FSS zoom E / Q, FSS camera down I, up K, left J, right L, DSS aim I / K / J / L, DSS front or back of the planet V\n'
-    '- SRV controls: Drive W / S / A / D, Air pitch up K, down I, Primary/Secondary fire Space / B, Target T, Fire groups N / Shift+N, HUD mode Shift+M, Vertical thrusters F, Reverse R, '
+    '- Exploration (FSS / DSS): FSS discovery scan hold Space, FSS tuning A / D, FSS zoom E / Q, FSS camera up I, down K, left J, right L, DSS aim I / K / J / L, DSS front or back of the planet V\n'
+    '- SRV controls: Drive W / S / A / D, Air pitch up I, down K, Primary/Secondary fire Space / B, Target T, Fire groups N / Shift+N, HUD mode Shift+M, Vertical thrusters F, Reverse R, '
     'Cargo scoop Shift+;, Drive assist Shift+Z, Turret toggle Ctrl+U, Recall/Dismiss ship Ctrl+H, Maps ` / \\, Turret aim I / K / J / L\n'
     '- Safety defaults: Eject All Cargo, bare Left Shift UI Focus, and visual-only lights/night vision unbound; mouse-drift axes cleared'
 )

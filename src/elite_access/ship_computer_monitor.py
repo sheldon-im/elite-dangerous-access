@@ -541,6 +541,7 @@ class ShipComputerMonitor:
         self._prev_missile_alarm = 0
         self._last_spoken_by_key.clear()
         self._last_spoken_raw.clear()
+        self._scanner_echoes = ScannerEchoes()
         self._runtime_faults.clear()
         self._history.clear()
         self._active_objectives = ()
@@ -863,7 +864,7 @@ class ShipComputerMonitor:
                         prox_state=prox_state,
                         proximity_audio_active=proximity_audio_active,
                     )
-                    if spoken and scanner_open:
+                    if spoken:
                         self._scanner_echoes.note(mid_raw, now)
         else:
             self._last_middle_text = None
@@ -887,7 +888,7 @@ class ShipComputerMonitor:
                         prox_state=prox_state,
                         proximity_audio_active=proximity_audio_active,
                     )
-                    if spoken and scanner_open:
+                    if spoken:
                         self._scanner_echoes.note(right_raw, now)
         else:
             self._last_right_text = None
