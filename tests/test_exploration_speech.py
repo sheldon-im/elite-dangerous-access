@@ -48,6 +48,22 @@ class ExplorationSpeechTests(unittest.TestCase):
                 self.assertEqual(self.feedback.exploration.body_count, 12)
                 self.assertEqual(self._say('FSSDiscoveryScan', BodyCount=1, NonBodyCount=0), [one])
 
+    def test_no_body_is_missing_once_all_are_known(self):
+        with self._start('en'):
+            self._say('FSSDiscoveryScan', Progress=1.0, BodyCount=13, NonBodyCount=32)
+            self.assertIsNone(self.feedback.exploration.body_count)
+            self.assertEqual(self.feedback.exploration.last_count[0], 13)
+            self._say('FSSDiscoveryScan', Progress=0.5, BodyCount=13, NonBodyCount=32)
+            self.assertEqual(self.feedback.exploration.body_count, 13)
+            self._say('FSSAllBodiesFound', Count=13)
+            self.assertIsNone(self.feedback.exploration.body_count)
+
+    def test_a_carrier_jump_forgets_the_last_system(self):
+        with self._start('en'):
+            self._say('FSSDiscoveryScan', Progress=0.5, BodyCount=13, NonBodyCount=0)
+            self._say('CarrierJump', StarSystem='Lai', SystemAddress=1)
+            self.assertIsNone(self.feedback.exploration.body_count)
+
     def test_identified_bodies(self):
         for lang, planet, star in (
             ('ko', 'A 2, High metal content body, 테라포밍 가능, 착륙 가능, 최초 발견', 'AY Indi, M형 항성'),

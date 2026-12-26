@@ -11,10 +11,11 @@ from typing import Iterable
 
 from .i18n import pick, t
 
-# Lower end, upper end, English singular and plural, Korean.
+# Lower end, upper end, English singular and plural, Korean. The game's table ends the first two at 0.05 and 0.29, but its
+# scanner goes on naming them up to at least 0.0986 and 0.2937 (seen on 25 December 2026), so they are longer here.
 _TYPES = (
-    (0.0, 0.05, 'transient signal source', 'transient signal sources', '일시적 신호원'),
-    (0.1, 0.29, 'concentrated signal source', 'concentrated signal sources', '집중 신호원'),
+    (0.0, 0.1, 'transient signal source', 'transient signal sources', '일시적 신호원'),
+    (0.1, 0.3, 'concentrated signal source', 'concentrated signal sources', '집중 신호원'),
     (0.32, 0.35, 'asteroid cluster', 'asteroid clusters', '소행성 군집'),
     (0.36, 0.392, 'metal rich body', 'metal rich bodies', '금속 풍부 천체'),
     (0.392, 0.424, 'high metal content world', 'high metal content worlds', '고금속 함량 행성'),
@@ -52,6 +53,12 @@ def same_type(tuner: float, tuning: float) -> bool:
     row = _find(tuner)
     # The gas giants are several types. Which ones is not known here, so only close ones count.
     return row is not None and row is _find(tuning) and (row is not _TYPES[-1] or abs(tuner - tuning) <= 0.03)
+
+
+def none_of_type(tuner: float, tunings: Iterable[float]) -> bool:
+    """Whether nothing is left of the type the tuner is on. False when the type is not certain."""
+    row = _find(tuner)
+    return row is not None and all(_find(tuning) is not row for tuning in tunings)
 
 
 def describe_left(tunings: Iterable[float]) -> str:

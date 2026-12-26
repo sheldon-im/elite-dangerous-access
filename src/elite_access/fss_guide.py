@@ -11,7 +11,7 @@ import math
 import time
 from typing import Any, Callable
 
-from .fss_types import FIRST_BODY_TUNING, describe_left, describe_types, same_type
+from .fss_types import FIRST_BODY_TUNING, describe_left, describe_types, none_of_type, same_type
 from .i18n import pick, plural_en, t
 from .spatial_beacon import ALIGN_ENTER_DEG, ALIGN_EXIT_DEG
 
@@ -197,9 +197,7 @@ class FssGuide:
         if tuned_type is not None and tuned_type != self._type:
             self._type = tuned_type
             if tuned_type:
-                left = sum(same_type(self._tuner, tuning) for tuning in self._tunings.values())
-                said.append(('fss:tuned', t('{type}, {n}개 남음', '{type}, {n} left', type=tuned_type, n=left)
-                             if left else tuned_type))
+                said.append(('fss:tuned', self._tuned_words(tuned_type, view, snapshot)))
         if found is not None:
             # Spoken once two readings agree, so a panel that is still filling in is not read out half done.
             if found == self._found and found != self._found_spoken:
@@ -213,6 +211,19 @@ class FssGuide:
         if text:
             said.append(('fss:aim', text))
         return said
+
+    def _tuned_words(self, tuned_type: str, view: View, snapshot: Any) -> str:
+        """The type with how many are left. Without a number when that is not certain."""
+        # Zoomed in, the game's list was about twice as long and shrank again with the zoom, so it is not counted then.
+        if snapshot.unfound is None or not view.wide:
+            return tuned_type
+        left = sum(same_type(self._tuner, tuning) for tuning in self._tunings.values())
+        if left:
+            return t('{type}, {n}개 남음', '{type}, {n} left', type=tuned_type, n=left)
+        body_missing = self._incomplete[0] and self._tuner >= FIRST_BODY_TUNING
+        if snapshot.unreadable or body_missing or not none_of_type(self._tuner, self._tunings.values()):
+            return tuned_type
+        return t('{type}, 남은 신호 없음', '{type}, none left', type=tuned_type)
 
     def _note_movement(self, now: float, view: View, tuner: float) -> None:
         if self._tuner is None or abs(tuner - self._tuner) >= TUNER_STEP:

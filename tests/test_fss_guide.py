@@ -433,11 +433,37 @@ class GuideTests(unittest.TestCase):
 
     def test_tuned_type_with_how_many_are_left(self):
         crowd, places = {1: view(5, 0).forward, 2: view(9, 0).forward}, {1: 0.47, 2: 0.48}
-        for lang, line in (('en', 'Icy bodies, 2 left'), ('ko', 'Icy bodies, 2개 남음')):
+        for lang, line, none in (
+                ('en', 'Icy bodies, 2 left', 'none left'), ('ko', 'Icy bodies, 2개 남음', '남은 신호 없음')):
             with self.subTest(lang), use_language(lang):
                 self.setUp()
                 self.assertEqual(self._look(view(), crowd, 0.2, 0.46, places, 'Icy bodies'), [line])
-                self.assertEqual(self._look(view(), crowd, 0.1, 0.44, places, 'Rocky bodies'), ['Rocky bodies'])
+                self.assertEqual(self._look(view(), crowd, 0.1, 0.44, places, 'Rocky bodies'), [f'Rocky bodies, {none}'])
+
+    def test_the_number_comes_at_the_place_where_the_game_starts_to_name_the_type(self):
+        # Heard on 25 December 2026: tuning down slowly, the name came at 0.0946 and without the number.
+        signals = {1: view(5, 0).forward, 2: view(9, 0).forward}
+        with use_language('en'):
+            said = self._look(view(), signals, 0.2, 0.0946, {1: 0.0082, 2: 0.0115}, 'Transient signal sources')
+            self.assertEqual(said, ['Transient signal sources, 2 left'])
+
+    def test_none_left_is_said_only_when_it_is_certain(self):
+        signals, places = {1: view(5, 0).forward}, {1: 0.9}
+        def tuned(tuner, body_count=None, **changes):
+            guide = FssGuide(clock=lambda: 100.0)
+            guide.body_count = body_count
+            shot = replace(snap(view(), signals, tuner, places), **changes)
+            return [text for key, text in guide.update(shot, 'Type') if key == 'fss:tuned']
+        with use_language('en'):
+            self.assertEqual(tuned(0.47), ['Type, none left'])
+            self.assertEqual(tuned(0.9), ['Type, 1 left'])
+            self.assertEqual(tuned(0.65), ['Type'])  # another kind of gas giant is left
+            self.assertEqual(tuned(0.355), ['Type'])  # between two types
+            self.assertEqual(tuned(0.47, unfound=None), ['Type'])
+            self.assertEqual(tuned(0.47, unreadable=('5: x',)), ['Type'])
+            self.assertEqual(tuned(0.47, body_count=3, bodies=2), ['Type'])
+            self.assertEqual(tuned(0.33, body_count=3, bodies=2), ['Type, none left'])  # a cluster is no body
+            self.assertEqual(tuned(0.9, zoom=50.0), ['Type'])
 
     def test_types_follow_the_table_of_the_game(self):
         with use_language('en'):
@@ -542,7 +568,7 @@ class WiringTests(unittest.TestCase):
             for tuned in ('Gas giants', 'Rocky ice worlds'):
                 worker._on_fss_sample(snap(view(), {}), fss_bridge.FssText(tuned))
             worker._poll_fss_speech()
-            self.assertIn(('Rocky ice worlds', FOCUS, 'fss:tuned'), worker.said)
+            self.assertIn(('Rocky ice worlds, none left', FOCUS, 'fss:tuned'), worker.said)
             self.assertNotIn('Gas giants', [row[0] for row in worker.said])
             beacon = worker._fss_guide.beacon
             worker._sync_fss(gui_focus=0, in_game=True, dash_open=False, foreground=True)

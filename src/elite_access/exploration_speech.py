@@ -40,7 +40,7 @@ class ExplorationSpeech:
         self.engine = engine
         self._spoken: set[tuple[Any, ...]] = set()
         self.last_body: tuple[str, float] | None = None  # full name of the body spoken last, and when
-        self.body_count: int | None = None  # of this system, from the discovery scan
+        self.body_count: int | None = None  # of this system, or None when all are known
         self.last_count: tuple[int, float] | None = None  # number of bodies spoken for a discovery scan, and when
         # Text, number of bodies and time of an 'all bodies found' in the scanner, where the screen mostly says it too.
         self.held_all_found: tuple[str, int | None, float] | None = None
@@ -50,11 +50,16 @@ class ExplorationSpeech:
         self.body_count = None
 
     def on_journal(self, event: str | None, data: Mapping[str, Any], *, verbosity: str) -> list[SpeechMessage]:
-        if event in ('LoadGame', 'FSDJump'):
+        if event in ('LoadGame', 'FSDJump', 'CarrierJump'):
             self.reset()
             return []
         if event == 'FSSDiscoveryScan':
-            self.body_count = _count(data.get('BodyCount'))
+            # With all bodies known none can be missing, although the scanner's list drops one at times.
+            progress = data.get('Progress')
+            known = type(progress) in (int, float) and progress >= 1
+            self.body_count = None if known else _count(data.get('BodyCount'))
+        elif event == 'FSSAllBodiesFound':
+            self.body_count = None
         if event not in EVENTS or verbosity == 'quiet':
             return []
         if event == 'FSSDiscoveryScan':
