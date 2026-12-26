@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import time
 
+from ..flight_alert_audio import FlightAlertAudio
 from ..flight_monitor import parse_normal_space_speed_ms
 from ..fuel_estimate import format_fuel_runtime
 from ..horizon_beacon import HorizonAudioBeacon
@@ -346,6 +347,39 @@ class FlightMonitorsMixin:
         if coach_alerts:
             alerts = list(alerts) + list(coach_alerts)
         if alerts:
+            flight_audio = getattr(self, 'flight_alert_audio', None)
+            if flight_audio is not None:
+                alert_keys = {k for _t, _p, k in alerts}
+                cue_kind = (
+                    'sc_decel_seven'
+                    if 'flight:eta_seven' in alert_keys
+                    else ('sc_decel_overspeed' if 'flight:eta_overspeed' in alert_keys else None)
+                )
+                if cue_kind is not None:
+                    in_game_fn = getattr(self, '_is_in_game_cockpit', None)
+                    vehicle_val = _val('context.vehicle')
+                    in_game_now = (
+                        (bool(in_game_fn()) and vehicle_val != 'on_foot')
+                        if callable(in_game_fn)
+                        else (vehicle_val in ('ship', 'srv', 'fighter'))
+                    )
+                    landed_now = _val('vehicle.landed') is True
+                    gui_val = _val('navigation.gui_focus')
+                    gui_focus_now = gui_val if type(gui_val) is int else None
+                    dash_gate = getattr(self, 'dashboard_gate', None)
+                    dash_open_now = bool(dash_gate is not None and dash_gate.is_open)
+                    is_fg_fn = getattr(self, '_is_game_foreground', None)
+                    is_fg_now = bool(is_fg_fn()) if callable(is_fg_fn) else True
+                    allowed = FlightAlertAudio.context_allows(
+                        in_game=in_game_now,
+                        supercruise=supercruise_now,
+                        docked=docked_now,
+                        landed=landed_now,
+                        gui_focus=gui_focus_now,
+                        dashboard_open=dash_open_now,
+                        foreground=is_fg_now,
+                    )
+                    flight_audio.play_cue(cue_kind, allowed=allowed)
             msgs = [
                 self.engine.make_message(text, prio, f'{key}:{time.monotonic_ns()}', scope='status')
                 for text, prio, key in alerts

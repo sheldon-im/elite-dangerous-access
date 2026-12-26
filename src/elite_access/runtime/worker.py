@@ -19,6 +19,7 @@ from ..combat_survival_monitor import CombatSurvivalMonitor
 from ..combat_tactical_monitor import CombatTacticalMonitor
 from ..docking_monitor import ManualDockingMonitor
 from ..enhanced_beacon import EnhancedBeaconRouter, TurnCountdownMonitor
+from ..flight_alert_audio import FlightAlertAudio
 from ..flight_monitor import CompassWhisperGate, FlightStateMonitor
 from ..fuel_estimate import FuelBurnEstimator
 from ..galaxy_map_navigator import GalaxyMapNavigator
@@ -157,6 +158,7 @@ class ProductWorker(
         self.docking_beacon = None
         self.proximity_beacon = None
         self.mining_sonar = None
+        self.flight_alert_audio = FlightAlertAudio()
         self._horizon_beacon_enabled = init_settings.horizon_beacon_enabled
         self._mining_sonar_enabled = init_settings.mining_sonar_enabled
         self._audio_volume_percent = init_settings.audio_volume_percent

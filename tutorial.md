@@ -124,7 +124,7 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
      2. **Behind:** Lower-pitched pulsing tone panning toward the turn direction.
      3. **Above or below:** Higher pitch when the target is above your nose, lower pitch when below.
      4. **Aligned straight ahead:** Ascending two-tone lock chime, followed by silence while you stay on target.
-   - Accelerate to 100% (`Shift+4`). Listen to the automatic ETA prompts: at **10 seconds**, get ready to slow down; at **7 seconds**, press **`Shift+3` (75% throttle)** so you never overshoot the station.
+   - Accelerate to 100% (`Shift+4`). Listen to the automatic ETA prompts: at **10 seconds**, get ready to slow down; at **7 seconds**, press **`Shift+3` (75% throttle)** so you never overshoot the station. Both the 7-second deceleration prompt and the overspeed warning also play a distinct descending audio chime that steering or throttle keypresses cannot cut off.
    - When you hear **`SAFE DISENGAGE READY`** (within 1 Mm and under 1 Mm/s), press `Ctrl+J` to drop into normal space near the station.
 6. **Approach & Dock:**
    - Fly toward the station (use `Left Alt + C` or `Left Alt + D` anytime). As soon as you pass within **7.5 km**, the mod announces docking request range.
