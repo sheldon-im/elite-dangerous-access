@@ -42,17 +42,21 @@ class MiningSonarSyncMixin:
     """Mixin coordinating MiningSonarEngine, 20 Hz CollisionSpatial pose updates, and Left Alt+N."""
 
     def _mining_sonar_excluded_ids(self) -> frozenset[tuple[int, int]]:
-        """Read prospected asteroid persist_ids from ShipStateHub without cross-hub imports."""
+        """Read prospected and depleted asteroid persist_ids without cross-hub imports."""
         get_ship = getattr(self, '_latest_ship_state_snapshot', None)
         ship_snap = get_ship() if callable(get_ship) else None
         mining = getattr(ship_snap, 'mining', None) if ship_snap is not None else None
         raw = getattr(mining, 'prospected_ids', None) if mining is not None else None
-        if not raw:
-            return frozenset()
-        out: list[tuple[int, int]] = []
-        for pid in raw:
-            if isinstance(pid, tuple) and len(pid) == 2 and type(pid[0]) is int and type(pid[1]) is int:
-                out.append(pid)
+        out: set[tuple[int, int]] = set()
+        if raw:
+            for pid in raw:
+                if isinstance(pid, tuple) and len(pid) == 2 and type(pid[0]) is int and type(pid[1]) is int:
+                    out.add(pid)
+        get_dep = getattr(self, '_mining_depleted_ids', None)
+        if callable(get_dep):
+            dep = get_dep()
+            if dep:
+                out.update(dep)
         return frozenset(out)
 
     def _mining_in_planetary_ring(self, *, refresh_from_provider: bool = False) -> bool:
@@ -75,9 +79,12 @@ class MiningSonarSyncMixin:
         """True when Mining Sonar is enabled in a live planetary ring so collector scoop skips auto-compass."""
         if not (bool(getattr(self, '_mining_sonar_enabled', False)) and in_game and vehicle_ctx == 'ship' and not docked and not supercruise):
             return False
-        if bool(getattr(self, '_mining_sonar_in_ring', False)):
-            return True
-        return self._mining_in_planetary_ring(refresh_from_provider=True)
+        get_uni = getattr(self, '_latest_universe_snapshot', None)
+        uni_snap = get_uni() if callable(get_uni) else None
+        if uni_snap is not None:
+            local = getattr(uni_snap, 'local', None)
+            return bool(local is not None and getattr(local, 'in_planetary_ring', False))
+        return bool(getattr(self, '_mining_sonar_in_ring', False))
 
     def _evaluate_mining_arbiter_decision(
         self,
@@ -187,6 +194,7 @@ class MiningSonarSyncMixin:
         if not in_ring_now:
             self._last_mining_sonar_uni_gen = -1
             self._last_mining_sonar_excluded = frozenset()
+            self._last_mining_sonar_active_hold = None
         self._mining_sonar_in_ring = in_ring_now
 
         decision = self._evaluate_mining_arbiter_decision(
@@ -327,9 +335,10 @@ class MiningSonarSyncMixin:
                 self._mining_sonar_in_ring = False
                 self._last_mining_sonar_uni_gen = -1
                 self._last_mining_sonar_excluded = frozenset()
+                self._last_mining_sonar_active_hold = None
                 sonar = getattr(self, 'mining_sonar', None)
                 if sonar is not None:
-                    sonar.update_asteroids((), in_ring=False)
+                    sonar.update_asteroids((), in_ring=False, active_mining_persist_id=None)
                     self.state['mining_sonar'] = sonar.status()
                 self._last_dashboard_sync_key = None
             return
@@ -352,13 +361,17 @@ class MiningSonarSyncMixin:
         if uni_gen is None:
             uni_gen = id(uni_snap)
         excluded = self._mining_sonar_excluded_ids()
+        get_hold = getattr(self, '_active_mining_hold_id', None)
+        active_hold = get_hold() if callable(get_hold) else None
         prev_gen = getattr(self, '_last_mining_sonar_uni_gen', -1)
         prev_excl = getattr(self, '_last_mining_sonar_excluded', frozenset())
-        if uni_gen == prev_gen and excluded == prev_excl:
+        prev_hold = getattr(self, '_last_mining_sonar_active_hold', None)
+        if uni_gen == prev_gen and excluded == prev_excl and active_hold == prev_hold:
             return
 
         self._last_mining_sonar_uni_gen = uni_gen
         self._last_mining_sonar_excluded = excluded
+        self._last_mining_sonar_active_hold = active_hold
 
         ref_frame = None
         col_snap = getattr(self, '_latest_collision_snap', None)
@@ -372,6 +385,7 @@ class MiningSonarSyncMixin:
             in_ring=True,
             ref_frame=ref_frame,
             excluded_persist_ids=excluded,
+            active_mining_persist_id=active_hold,
         )
         self.state['mining_sonar'] = sonar.status()
 
@@ -389,7 +403,13 @@ class MiningSonarSyncMixin:
             sonar.update_pose(ref_frame)
             return
         excluded = self._mining_sonar_excluded_ids()
-        sonar.update_pose(ref_frame, excluded_persist_ids=excluded)
+        get_hold = getattr(self, '_active_mining_hold_id', None)
+        active_hold = get_hold() if callable(get_hold) else None
+        sonar.update_pose(
+            ref_frame,
+            excluded_persist_ids=excluded,
+            active_mining_persist_id=active_hold,
+        )
         self.state['mining_sonar'] = sonar.status()
 
     def _persist_mining_sonar_setting(self, enabled: bool) -> None:
@@ -441,7 +461,18 @@ class MiningSonarSyncMixin:
             nearest_m = st.get('primary_surface_m') if isinstance(st, dict) else None
             dist_s = format_distance_m(nearest_m) if nearest_m is not None else ''
             if in_ring:
-                if elig > 0:
+                holding_active = bool(st.get('active_mining_hold', False)) if isinstance(st, dict) else False
+                if holding_active:
+                    base_text = pick(
+                        '채굴 소나 켜짐, 채굴 중인 소행성 조준 유지 중',
+                        'Mining sonar on, holding aim on mining asteroid',
+                    )
+                    text = (
+                        t('{base}, {dist}', '{base}, {dist}', base=base_text, dist=dist_s)
+                        if dist_s
+                        else base_text
+                    )
+                elif elig > 0:
                     base_text = (
                         pick(
                             '채굴 소나 켜짐, 미탐사 소행성 1개',
@@ -554,11 +585,18 @@ class MiningSonarSyncMixin:
             source='compass',
         )
         dist_s = format_distance_m(primary.surface_m)
-        label = (
-            t('미탐사 소행성 {d}', 'Unprospected asteroid {d}', d=dist_s)
-            if dist_s
-            else pick('미탐사 소행성', 'Unprospected asteroid')
-        )
+        if getattr(primary, 'is_active_mining', False):
+            label = (
+                t('채굴 중인 소행성 {d}', 'Mining asteroid {d}', d=dist_s)
+                if dist_s
+                else pick('채굴 중인 소행성', 'Mining asteroid')
+            )
+        else:
+            label = (
+                t('미탐사 소행성 {d}', 'Unprospected asteroid {d}', d=dist_s)
+                if dist_s
+                else pick('미탐사 소행성', 'Unprospected asteroid')
+            )
         text = format_turn_directive(cmp_snap, destination_name=label)
         if in_opt_range:
             text = f"{text}, {pick('적정 채굴 거리', 'optimal mining range')}"
@@ -580,6 +618,7 @@ class MiningSonarSyncMixin:
         self._mining_sonar_in_ring = False
         self._last_mining_sonar_uni_gen = -1
         self._last_mining_sonar_excluded = frozenset()
+        self._last_mining_sonar_active_hold = None
         if getattr(getattr(self, '_last_beacon_mode_decision', None), 'is_mining', False):
             self._last_beacon_mode_decision = None
         if disable:
@@ -595,6 +634,7 @@ class MiningSonarSyncMixin:
         self._mining_sonar_in_ring = False
         self._last_mining_sonar_uni_gen = -1
         self._last_mining_sonar_excluded = frozenset()
+        self._last_mining_sonar_active_hold = None
         self._mining_sonar_error_announced = False
         sonar = getattr(self, 'mining_sonar', None)
         if sonar is not None:

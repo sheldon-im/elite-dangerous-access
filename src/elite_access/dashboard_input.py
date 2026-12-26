@@ -48,6 +48,7 @@ FLIGHT_HOTKEY_MAP: dict[str, str] = {
     'e': 'hostile_status',
     'u': 'universe_status',
     'n': 'mining_sonar',
+    'k': 'mining_status',
 }
 
 # Left Alt + arrows drive the active non-focusable review cursor. Each axis is claimed
