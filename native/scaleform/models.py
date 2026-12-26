@@ -135,6 +135,11 @@ class UISessionCache:
         self.fire_groups: tuple | None = None
         # Last reading of the open mission: details address, time, lines and whether they settled (screens/mission_board.py).
         self.mission_page: tuple | None = None
+        # Commodities Market (screens/market.py): headings of the list, details, buy window, and names of categories.
+        self.market_headings: tuple | None = None
+        self.market_details: tuple | None = None
+        self.market_popup: tuple | None = None
+        self.market_categories: dict[str, str] = {}
         self._root_to_holder: dict[int, int] = {}
         self._trait_holders: dict[int, set[int]] = {}
         self._pending_trait_roots: dict[int, set[int]] = {}
@@ -287,6 +292,8 @@ class UISessionCache:
         self._pending_unscoped_invalidation = False
         self.hud_roots_fast.clear()
         self.fire_groups = self.mission_page = None
+        self.market_headings = self.market_details = self.market_popup = None
+        self.market_categories = {}
         self.invalidate_traits()
         for col in (self.resource_classes, self.resource_roots, self.resource_holders, self._root_to_holder):
             col.clear()

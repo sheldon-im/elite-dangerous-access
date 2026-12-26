@@ -46,6 +46,9 @@ from native.scaleform.screens.navigation import _peek_navigation_row
 from native.scaleform.screens.new_commander import (
     _NEW_COMMANDER_WIZARD_ROOTS, _peek_new_commander_wizard_context,
 )
+from native.scaleform.screens.market import (
+    market_details_lines, market_popup_context, market_row_place, market_row_texts, spoken_details,
+)
 from native.scaleform.screens.mission_board import contact_texts, mission_page_lines, mission_row_texts
 from native.scaleform.screens.missions_and_codex import (
     _MISSION_DETAILS_CLASSES, _collect_mission_details_texts,
@@ -348,10 +351,31 @@ def _extract_focused_node_hit(
             if on_briefing and reader_lines:
                 texts, description = tuple(line.rstrip('.') for line in reader_lines), None
     elif root_class == 'TradeCargoMenu2App':
-        texts, description = _peek_trade_cargo_context(
-            graph, node, short_cls, ancestors, texts, description, cache,
-        )
-        if section_name is None and popup_label is None:
+        market_popup = market_popup_context(graph, node, obj, short_cls, ancestors, texts, cache)
+        market_row = market_row_texts(graph, node, obj, cache) if short_cls == 'MarketItem' else ()
+        market_pane = (market_details_lines(graph, ancestors, cache)
+                       if node_name == 'paneContents' and market_popup is None else ())
+        if market_popup is not None:
+            description = None
+            texts, reader_lines = market_popup['texts'], market_popup['reader_lines']
+            popup_label = market_popup['popup_label'] or popup_label
+            section_name, section_label = market_popup['section_name'], market_popup['section_label']
+        elif market_row:
+            texts, description = market_row, None
+            place = market_row_place(graph, ancestors, focused_index, cache)
+            if place is not None:
+                section_name, section_label, focused_index = f'market:{place[0]}', place[1], place[2]
+            reader_lines = market_details_lines(
+                graph, ancestors, cache, name=market_row[0], token=place[0] if place else None)
+        elif market_pane:
+            texts, description, reader_lines = spoken_details(market_pane), None, market_pane
+        else:
+            if cache is not None:
+                cache.market_details = None  # the tab may change from here, and its details with it
+            texts, description = _peek_trade_cargo_context(
+                graph, node, short_cls, ancestors, texts, description, cache,
+            )
+        if section_name is None and market_popup is None and popup_label is None:
             if node_name == 'paneContents':
                 section_name = 'market_commodity_info'
                 section_label = 'Commodity Details'

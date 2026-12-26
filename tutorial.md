@@ -95,12 +95,26 @@ Opening an entry in the Navigation list reads its facts and description in full.
 1. `Left Alt + Down Arrow`: Next line. A line is one fact, such as "Has Rings: Yes", or one sentence.
 2. `Left Alt + Up Arrow`: Previous line.
 
-At the last or first line, the same line is read again. Focus stays on the pop-up's button, so `Space` still activates it. These two keys also read the open mission on the Mission Board and the summary on the Fire Groups tab, both described next. Everywhere else the game receives them.
+At the last or first line, the same line is read again. Focus stays on the pop-up's button, so `Space` still activates it. These two keys also read the open mission on the Mission Board, the goods in the Commodities Market and the summary on the Fire Groups tab, all described next. Everywhere else the game receives them.
 
 ### Reading a Mission
 In the list of the Mission Board, each mission says its name, destination, and reward. Press `Space` to open one.
 
 On the mission's page, `Left Alt + Down Arrow` and `Left Alt + Up Arrow` read the whole mission one line at a time. You hear the tasks, the threat level, the time left, the place, the cargo, and the reward. This works from every button on the page, including **Accept Mission**. Missions without a reward, such as "Conflict Training Area", have no details panel to move to, so these keys are the only way to read them.
+
+### Buying and Selling Goods
+The Commodities Market has a **Buy** tab with the goods this station sells, and a **Sell** tab with the goods it takes. The mod says the category when it changes, and then the item.
+
+- On the **Buy** tab you hear "Scrap, buy for 111 credits, supply 9,572, profit 160". Supply is how many units the station has. Profit is what you would make on one unit at the galactic average price.
+- On the **Sell** tab you hear "Coffee, sell for 1,743 credits, demand 205, profit 320, mission needs 2". Demand is how many units the station wants. Goods on this tab are not for sale here.
+
+`Left Alt + Down Arrow` and `Left Alt + Up Arrow` read the details of the item one line at a time. Stations that sell it come first, such as "Produced By Matet, 12.58 light years, Coelho Station, costs 1,297 credits". Stations that buy it follow. This is how you find out where to buy goods for a mission.
+
+Press `Space` on an item to open the window for buying or selling it.
+
+1. The focus starts on the amount. `Right Arrow` and `Left Arrow` change it, and you hear the amount and the total, such as "1 of 2, 1,744 credits".
+2. `Down Arrow` moves to **Buy** or **Sell**, and `Space` confirms.
+3. The right side of the window lists stations. "Stations that buy it" says what each one pays, and "Stations that sell it" says what each one charges. `Space` on a station shows it on the galaxy map. You don't need this side to buy or sell.
 
 ### Setting Up Fire Groups
 A fire group decides what your two triggers do. `Space` is primary fire and `B` is secondary fire. You can have up to eight groups, and `N` and `Shift+N` switch between them while you fly.
@@ -218,7 +232,7 @@ Inside any starter station, open **Starport Services** -> **Mission Board** and 
 
 ### Stage 2: Source & Return / Commodity Missions
 - Example: missions asking you to buy and deliver a commodity such as `Basic Medicines`.
-- Open **Commodities Market**, buy the required tons, check your hold in `4` Internal Panel -> **Inventory** -> **Cargo**, fly back, and turn in the mission.
+- Find a station that sells the goods, as described under "Buying and Selling Goods" in Section 4. There, open **Commodities Market**, buy the required tons, check your hold in `4` Internal Panel -> **Inventory** -> **Cargo**, fly back, and turn in the mission.
 
 ### Stage 3: Salvage & Cargo Scoop Missions (e.g., `Encrypted Data Storage`)
 This is the best way to practice normal-space maneuvering and 3D cargo-scoop audio:

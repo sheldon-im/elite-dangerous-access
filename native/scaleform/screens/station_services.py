@@ -482,50 +482,8 @@ def _peek_trade_cargo_context(
     description: str | None,
     cache: UISessionCache | None,
 ) -> tuple[tuple[str, ...], str | None]:
-    """Extract TradeCargoMenu2App BuySellPopup details and sibling GeneralMarketInfo."""
-    # 1. BuySellPopup
-    bsp = _find_ancestor(ancestors, classes=('BuySellPopup',), names=('buySellPopup',))
-    if bsp is not None:
-        bsp_node, _ = bsp
-        bsp_obj = _safe_from_display(graph, bsp_node)
-        bsp_txts = _read_refs_or_child_texts_batch(
-            graph, bsp_obj, bsp_node, ('itemLabel', 'cargoInfo'), cache,
-        )
-        item_lbl = bsp_txts['itemLabel']
-        cargo_info = bsp_txts['cargoInfo']
-        gbs_obj, gbs_node = _read_ref_or_child_node(graph, bsp_obj, bsp_node, 'generalBuySellData', cache, max_depth=3)
-        gbs_txts = _read_refs_or_child_texts_batch(
-            graph, gbs_obj, gbs_node, ('totalValue', 'perItemValue', 'missionNotification'), cache, max_depth=2,
-        )
-        total_v = gbs_txts['totalValue']
-        per_v = gbs_txts['perItemValue']
-        m_notif = gbs_txts['missionNotification']
-        step_txts: tuple[str, ...] = ()
-        if short_cls not in _STEPPER_CLASSES:
-            st_obj, st_node = _read_ref_or_child_node(graph, gbs_obj, gbs_node, 'stockStepper', cache, max_depth=2)
-            step_txts = _read_numeric_stepper_texts(graph, st_node, st_obj, cache) if st_node is not None else ()
-
-        merged = list(texts)
-        merged_compact = {''.join(t.split()).casefold() for t in merged}
-        if item_lbl and ''.join(item_lbl.split()).casefold() not in merged_compact:
-            merged.insert(0, item_lbl)
-            merged_compact.add(''.join(item_lbl.split()).casefold())
-        if short_cls not in _STEPPER_CLASSES:
-            for st in step_txts:
-                st_key = ''.join(st.split()).casefold()
-                if st_key not in merged_compact:
-                    merged.append(st)
-                    merged_compact.add(st_key)
-        if total_v and ''.join(total_v.split()).casefold() not in merged_compact:
-            merged.append(total_v)
-            merged_compact.add(''.join(total_v.split()).casefold())
-        dparts: list[str] = []
-        for dp in (per_v, cargo_info, m_notif):
-            if dp and ''.join(dp.split()).casefold() not in merged_compact and dp not in dparts:
-                dparts.append(dp)
-        return tuple(merged), _merge_desc(description, dparts)
-
-    # 1b. Right-hand scrollable commodity info pane (paneContents VBox):
+    """Fallback for the market's details area and list. screens/market.py reads them when they are as recorded."""
+    # 1. Right-hand scrollable commodity info pane (paneContents VBox):
     # keep concise mission/warning summary in texts and move the long nearby-systems trade table to description.
     if node.get('name') == 'paneContents' and len(texts) >= 4:
         _TABLE_HEADINGS = frozenset({

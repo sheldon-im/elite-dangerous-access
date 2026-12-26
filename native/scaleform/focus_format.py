@@ -402,6 +402,10 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
     ):
         parts.pop(0)
 
+    # A row of the Commodities Market is short. Repeating it on request adds what the details beside it say.
+    if full and obs.root_class == 'TradeCargoMenu2App' and _short_class_name(obs.control_class) == 'MarketItem':
+        parts.extend(obs.reader_lines)
+
     if obs.description:
         skip_same_dialog_body = (
             not full
