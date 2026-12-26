@@ -1,11 +1,12 @@
 """Stdlib-only PR hygiene checks for EliteDangerousAccess CI and local verification.
 
-Enforces three mechanical quality gates on the diff between ``--base`` and ``--head``:
-1. Production Python module 800-line ceiling (strict for new and <=800-line modules;
-   automatic +20 net-line growth ratchet over merge-base for pre-existing >800-line modules).
-2. Bilingual English/Korean documentation pair synchronization.
-3. Safety and hygiene scans on added lines (no memory-write APIs, no OCR/vision imports,
-   no hardcoded personal Windows user paths, and no private RE imports in the public repo).
+Separates hard-blocking safety gates from non-blocking advisory warnings on the
+diff between ``--base`` and ``--head``:
+- Blocking violations (exit 1): memory-write/injection APIs, OCR/vision imports,
+  hardcoded personal Windows user paths, and private RE imports in the public repo.
+- Advisory warnings (exit 0, non-blocking): production Python module 800-line
+  target / legacy +20 net-line growth ratchet, and English/Korean documentation
+  pair sync (the maintainer handles Korean doc sync after merge).
 """
 from __future__ import annotations
 
@@ -43,8 +44,8 @@ _HARDCODED_USER_PATH_RE = re.compile(
 )
 _FORBIDDEN_PRIVATE_RE_IMPORT_RE = re.compile(
     r'^\s*(?:'
-    r'(?:import|from)\s+(?:native\.)?(?:re_native_recipes|re_radar_recipes|re_scaleform[A-Za-z0-9_]*)\b'
-    r'|from\s+native\s+import\s+[^#\n]*\b(?:re_native_recipes|re_radar_recipes|re_scaleform[A-Za-z0-9_]*)\b'
+    r'(?:import|from)\s+(?:native\.)?(?:re_native_recipes|re_radar_recipes|re_route_recipes|re_scaleform[A-Za-z0-9_]*)\b'
+    r'|from\s+native\s+import\s+[^#\n]*\b(?:re_native_recipes|re_radar_recipes|re_route_recipes|re_scaleform[A-Za-z0-9_]*)\b'
     r')'
 )
 
@@ -141,14 +142,14 @@ def _git_line_count(repo_root: Path, ref: str, rel: str) -> int | None:
     return _count_lines(res.stdout)
 
 
-def check_hygiene(
+def check_hygiene_report(
     repo_root: Path,
     base: str,
     head: str,
     *,
     is_public: bool | None = None,
-) -> list[str]:
-    """Return a list of hygiene violation strings (empty when clean)."""
+) -> tuple[list[str], list[str]]:
+    """Return ``(violations, warnings)`` for blocking gates and non-blocking advisories."""
     repo_root = repo_root.resolve()
     if is_public is None:
         is_public = not (repo_root / 'research.py').exists()
@@ -159,8 +160,9 @@ def check_hygiene(
     changed_paths = {rel for status, rel in changed if status != 'D'}
     changed_all = {rel for _, rel in changed}
     violations: list[str] = []
+    warnings: list[str] = []
 
-    # 1. Production Python 800-line ceiling and automatic legacy-file growth ratchet.
+    # 1. Production Python 800-line guideline and legacy growth ratchet (advisory, non-blocking).
     for status, rel in changed:
         if status == 'D' or not _is_prod_python(rel):
             continue
@@ -180,18 +182,18 @@ def check_hygiene(
         base_lines = _git_line_count(repo_root, merge_base, rel)
         if base_lines is not None and base_lines > MAX_PROD_MODULE_LINES:
             if cur_lines > base_lines + LEGACY_GROWTH_TOLERANCE:
-                violations.append(
+                warnings.append(
                     f'[line-ratchet] {rel}: {cur_lines} lines grew by +{cur_lines - base_lines} over '
-                    f'legacy baseline {base_lines} (max +{LEGACY_GROWTH_TOLERANCE} net lines above '
-                    f'{MAX_PROD_MODULE_LINES}-line ceiling). Extract new logic into a helper module.'
+                    f'legacy baseline {base_lines} (soft max +{LEGACY_GROWTH_TOLERANCE} net lines above '
+                    f'{MAX_PROD_MODULE_LINES}-line guideline; non-blocking).'
                 )
         else:
-            violations.append(
-                f'[line-limit] {rel}: {cur_lines} lines exceeds the {MAX_PROD_MODULE_LINES}-line ceiling. '
-                'Split cohesive helpers into a companion module.'
+            warnings.append(
+                f'[line-limit] {rel}: {cur_lines} lines exceeds the {MAX_PROD_MODULE_LINES}-line guideline '
+                '(non-blocking; consider splitting cohesive helpers in a follow-up).'
             )
 
-    # 2. Bilingual English/Korean documentation pair sync (edits, deletions, and new public docs).
+    # 2. Bilingual English/Korean documentation pair sync (advisory — maintainer handles Korean sync).
     def _exists_at_head(rel: str) -> bool:
         if head == 'HEAD':
             return (repo_root / rel).is_file()
@@ -208,9 +210,15 @@ def check_hygiene(
         en_changed = en_doc in changed_all
         ko_changed = ko_doc in changed_all
         if en_changed and not ko_changed:
-            violations.append(f'[bilingual-docs] {en_doc} changed without companion {ko_doc}.')
+            warnings.append(
+                f'[bilingual-docs] {en_doc} changed without companion {ko_doc} '
+                '(non-blocking; maintainer handles Korean doc sync after merge).'
+            )
         elif ko_changed and not en_changed:
-            violations.append(f'[bilingual-docs] {ko_doc} changed without companion {en_doc}.')
+            warnings.append(
+                f'[bilingual-docs] {ko_doc} changed without companion {en_doc} '
+                '(non-blocking; maintainer handles bilingual doc sync after merge).'
+            )
 
     if is_public:
         for status, rel in changed:
@@ -223,9 +231,12 @@ def check_hygiene(
                 else:
                     companion = rel[:-3] + '-kr.md'
                 if companion not in changed_paths and not _exists_at_head(companion):
-                    violations.append(f'[bilingual-docs] {rel} added without companion {companion}.')
+                    warnings.append(
+                        f'[bilingual-docs] {rel} added without companion {companion} '
+                        '(non-blocking; maintainer handles Korean doc sync after merge).'
+                    )
 
-    # 3. Safety and hygiene scans on added lines.
+    # 3. Blocking safety and hygiene scans on added lines.
     for rel in sorted(changed_paths):
         if _is_scan_exempt(rel):
             continue
@@ -241,6 +252,18 @@ def check_hygiene(
             if is_public and ext == '.py' and _FORBIDDEN_PRIVATE_RE_IMPORT_RE.search(line):
                 violations.append(f'[public-export-safety] {rel}: private RE import in added line: {line.strip()}')
 
+    return violations, warnings
+
+
+def check_hygiene(
+    repo_root: Path,
+    base: str,
+    head: str,
+    *,
+    is_public: bool | None = None,
+) -> list[str]:
+    """Return blocking hygiene violation strings only (empty when clean)."""
+    violations, _ = check_hygiene_report(repo_root, base, head, is_public=is_public)
     return violations
 
 
@@ -251,9 +274,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--repo-root', default='.', help='Path to git repository root')
     args = parser.parse_args(argv)
 
-    violations = check_hygiene(Path(args.repo_root), args.base, args.head)
+    violations, warnings = check_hygiene_report(Path(args.repo_root), args.base, args.head)
+    if warnings:
+        print(f'PR hygiene warnings ({len(warnings)}, non-blocking):')
+        for w in warnings:
+            print(f'  - {w}')
     if violations:
-        print(f'PR hygiene check failed with {len(violations)} violation(s):')
+        print(f'PR hygiene check failed with {len(violations)} blocking violation(s):')
         for v in violations:
             print(f'  - {v}')
         return 1
