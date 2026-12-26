@@ -8,6 +8,7 @@ import time
 
 from ..product_provider import ProviderStopProof
 from native.build_support import supported_features
+from native.data_flow import HUB_BACKED_KINDS, native_data_flow_kinds
 
 from .collector_loader import _root_hub_mod
 
@@ -504,13 +505,17 @@ class PollingMixin:
                     if 'scaleform_ui_handler_identity_mismatch' in err_text:
                         reason = 'ui_build_unsupported'
                         # A build without menu offsets fails this check before any memory
-                        # read, on every try. When another memory feature works on the build,
+                        # read, on every try. When another memory reader works on the build,
                         # retry at the cockpit cadence so the docking, radar and collision
-                        # monitors at the top of the loop are not held for 5 s. With nothing
-                        # to monitor, keep the quiet 5 s back-off.
-                        supported = supported_features(getattr(self._context, 'build_id', None))
-                        cockpit_only = 'menus' not in supported and bool(supported - {'live_data'})
-                        retry_delay = self.ABSENT_POLL_SECONDS if cockpit_only else 5.0
+                        # monitors and the DataFlowHub poll at the top of the loop are not
+                        # held for 5 s. With nothing to read, keep the quiet 5 s back-off.
+                        build_id = getattr(self._context, 'build_id', None)
+                        supported = supported_features(build_id)
+                        other_memory = bool(supported - {'menus', 'live_data'}) or bool(
+                            native_data_flow_kinds(build_id) & HUB_BACKED_KINDS
+                        )
+                        fast_retry = 'menus' not in supported and other_memory
+                        retry_delay = self.ABSENT_POLL_SECONDS if fast_retry else 5.0
                     elif isinstance(error, PermissionError) or 'open_process_failed' in err_text:
                         reason = 'ui_access_denied'
                         retry_delay = 5.0

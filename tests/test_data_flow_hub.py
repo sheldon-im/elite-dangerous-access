@@ -984,6 +984,36 @@ class DataFlowHubTests(unittest.TestCase):
         self.assertIsInstance(verified_companions['ModulesInfo'], NativeCompanionFlowReader)
         self.assertFalse(verified_h._bootstrapped_journal)
 
+        # Partial build: each kind follows its own tables.
+        from native.data_flow import KNOWN_ROUTE_POOLS_BY_BUILD
+        from native.data_flow.route_reader import ROUTE_SENTINEL_OFFSET_BY_BUILD
+        from native.ship_state.constants import KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD
+        from native.status_bridge import KNOWN_STATUS_PROFILES_BY_BUILD
+
+        partial_bid = 'f' * 64
+        with (
+            mock.patch.dict(KNOWN_STATUS_PROFILES_BY_BUILD, {partial_bid: KNOWN_STATUS_PROFILES_BY_BUILD[verified_bid]}),
+            mock.patch.dict(
+                KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD,
+                {partial_bid: KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD[verified_bid]},
+            ),
+            mock.patch.dict(KNOWN_ROUTE_POOLS_BY_BUILD, {partial_bid: KNOWN_ROUTE_POOLS_BY_BUILD[verified_bid]}),
+            mock.patch.dict(
+                ROUTE_SENTINEL_OFFSET_BY_BUILD,
+                {partial_bid: ROUTE_SENTINEL_OFFSET_BY_BUILD[verified_bid]},
+            ),
+        ):
+            partial_h = _run_bootstrap_for_build(partial_bid)
+        partial_readers = dict(partial_h.readers)
+        partial_companions = dict(partial_h.companion_readers)
+        self.assertIsInstance(partial_readers['journal'], JournalTailer)
+        self.assertIsInstance(partial_readers['status'], NativeStatusFlowReader)
+        self.assertIsInstance(partial_companions['Cargo'], CompanionJsonReader)
+        self.assertIsInstance(partial_companions['NavRoute'], NativeCompanionFlowReader)
+        self.assertIsInstance(partial_companions['ModulesInfo'], CompanionJsonReader)
+        # No RAM Loadout snapshot on this build, so the ship comes from the Journal.
+        self.assertTrue(partial_h._bootstrapped_journal)
+
     def test_hybrid_event_flow_reader_preserves_docking_and_lifecycle_events_without_duplicates(self):
         from datetime import timedelta
         import json

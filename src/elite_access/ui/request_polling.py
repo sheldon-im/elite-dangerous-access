@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import time
 
-from native.data_flow import is_native_data_flow_build_supported
+from native.data_flow import HUB_BACKED_KINDS, native_data_flow_kinds
 from native.ship_state.constants import KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD
 
 _WIN_PATH_RE = re.compile(
@@ -80,7 +80,9 @@ class RequestPollingMixin:
             cur_press_seen = getattr(self, '_ui_press_epoch_seen', None)
         df_interval = (1.5 if active_scaleform_ui else 0.75) if fg_ns else 2.0
         ctx_build = getattr(self._context, 'build_id', None)
-        df_build_ok = is_native_data_flow_build_supported(ctx_build)
+        # DataFlowHub is worth a packet when at least one kind it backs is native on this build.
+        df_kinds = native_data_flow_kinds(ctx_build)
+        df_build_ok = bool(df_kinds & HUB_BACKED_KINDS)
         elapsed_df = now_ns_poll - loop_state.last_data_flow_poll
         input_busy = False
         gate = self._input_gate
@@ -130,9 +132,13 @@ class RequestPollingMixin:
                     docked_or_landed = bool(st_flags & 3)
                     ship_interval = 5.0 if docked_or_landed else 2.0
                     ship_elapsed = now_ns_poll - loop_state.last_ship_state_poll
-                    need_ship_refresh = (
+                    # Without ship pools, ShipStateHub fails its identity check and
+                    # invalidate() wipes the radar, docking and collision caches.
+                    need_ship_refresh = bool(KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD.get(ctx_build)) and (
                         (cur_ship is None and (in_ship_now or ship_elapsed >= 5.0))
                         or (in_ship_now and ship_elapsed >= ship_interval)
+                        # Without native status there are no flags to tell "in ship".
+                        or ('status' not in df_kinds and ship_elapsed >= 5.0)
                     )
                     ship_fn = getattr(reader, 'read_ship_state_snapshot', None) if need_ship_refresh else None
                     if callable(ship_fn):
