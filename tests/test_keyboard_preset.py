@@ -587,6 +587,35 @@ class KeyboardPresetTests(unittest.TestCase):
             self.assertIn('Ctrl+U', txt)
             self.assertIn('Shift+V', txt)
 
+    def test_fss_and_srv_vertical_pitch_labels_and_docs_match_uninverted_bindings(self) -> None:
+        from elite_access.launcher_controller import shortcut_help_text
+
+        specs = {s.action: s for s in KEYBOARD_PRESET_SPECS}
+        self.assertEqual(specs['ExplorationFSSCameraPitchIncreaseButton'].key, 'Key_I')
+        self.assertIn('위로', specs['ExplorationFSSCameraPitchIncreaseButton'].label_kr)
+        self.assertEqual(specs['ExplorationFSSCameraPitchIncreaseButton'].label_en, 'FSS Camera Look Up')
+        self.assertEqual(specs['ExplorationFSSCameraPitchDecreaseButton'].key, 'Key_K')
+        self.assertIn('아래로', specs['ExplorationFSSCameraPitchDecreaseButton'].label_kr)
+        self.assertEqual(specs['ExplorationFSSCameraPitchDecreaseButton'].label_en, 'FSS Camera Look Down')
+
+        self.assertEqual(specs['BuggyPitchUpButton'].key, 'Key_I')
+        self.assertIn('위로', specs['BuggyPitchUpButton'].label_kr)
+        self.assertIn('Up', specs['BuggyPitchUpButton'].label_en)
+        self.assertEqual(specs['BuggyPitchDownButton'].key, 'Key_K')
+        self.assertIn('아래로', specs['BuggyPitchDownButton'].label_kr)
+        self.assertIn('Down', specs['BuggyPitchDownButton'].label_en)
+
+        ko_help = shortcut_help_text(lang='ko')
+        self.assertIn('FSS 카메라 위 I, 아래 K', ko_help)
+        self.assertIn('공중 피치 위로 I, 아래로 K', ko_help)
+        en_help = shortcut_help_text(lang='en')
+        self.assertIn('FSS camera up I, down K', en_help)
+        self.assertIn('Air pitch up I, down K', en_help)
+
+        root = Path(__file__).resolve().parents[1]
+        self.assertIn('`J` (left), `L` (right), `I` (up), and `K` (down)', (root / 'tutorial.md').read_text(encoding='utf-8'))
+        self.assertIn('`J`(왼쪽), `L`(오른쪽), `I`(위), `K`(아래)', (root / 'tutorial-kr.md').read_text(encoding='utf-8'))
+
 
 if __name__ == '__main__':
     unittest.main()

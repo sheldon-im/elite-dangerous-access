@@ -347,14 +347,14 @@ KEYBOARD_PRESET_SPECS: tuple[PresetBindingSpec, ...] = (
         label_en='FSS Zoom Out (replaces Mouse 2)',
     ),
     PresetBindingSpec(
-        'ExplorationFSSCameraPitchIncreaseButton', 'Key_I', 'FSS 카메라 아래로', 'I',
-        context='general',
-        label_en='FSS Camera Look Down',
-    ),
-    PresetBindingSpec(
-        'ExplorationFSSCameraPitchDecreaseButton', 'Key_K', 'FSS 카메라 위로', 'K',
+        'ExplorationFSSCameraPitchIncreaseButton', 'Key_I', 'FSS 카메라 위로', 'I',
         context='general',
         label_en='FSS Camera Look Up',
+    ),
+    PresetBindingSpec(
+        'ExplorationFSSCameraPitchDecreaseButton', 'Key_K', 'FSS 카메라 아래로', 'K',
+        context='general',
+        label_en='FSS Camera Look Down',
     ),
     PresetBindingSpec(
         'ExplorationFSSCameraYawDecreaseButton', 'Key_J', 'FSS 카메라 왼쪽', 'J',
