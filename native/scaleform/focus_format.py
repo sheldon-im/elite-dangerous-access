@@ -212,6 +212,31 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
             parts.append(val_display)
         return ', '.join(part for part in parts if part)
 
+    # Companion stepper/slider tick fast-path: when focus stays locked on the same button
+    # (e.g. Cancel/Confirm) and only companion_texts updated, speak only the updated values.
+    cur_comp = tuple(getattr(obs, 'companion_texts', ()) or ())
+    prev_comp = tuple(getattr(prev_obs, 'companion_texts', ()) or ()) if prev_obs is not None else ()
+    if (
+        not full
+        and cur_comp
+        and prev_obs is not None
+        and cur_comp != prev_comp
+        and same_root
+        and same_section
+        and same_popup
+        and prev_obs.control_name == obs.control_name
+        and prev_obs.control_class == obs.control_class
+        and prev_obs.texts == obs.texts
+        and prev_obs.enabled == obs.enabled
+        and prev_obs.focused_index == obs.focused_index
+        and prev_obs.toggled == obs.toggled
+        and prev_obs.expanded == obs.expanded
+    ):
+        prev_comp_keys = {''.join(t.split()).casefold() for t in prev_comp}
+        delta_comp = [t for t in cur_comp if ''.join(t.split()).casefold() not in prev_comp_keys]
+        spoken = delta_comp if delta_comp else list(cur_comp)
+        return ', '.join(t for t in spoken if t)
+
     if (
         not full
         and same_root
@@ -318,6 +343,14 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
         )
         if fb_lbl:
             parts.append(fb_lbl)
+
+    if cur_comp:
+        existing_keys = {''.join(p.split()).casefold() for p in parts if isinstance(p, str)}
+        for ctok in cur_comp:
+            ck = ''.join(ctok.split()).casefold()
+            if ctok and ck not in existing_keys:
+                existing_keys.add(ck)
+                parts.append(ctok)
 
     if obs.expanded is not None:
         parts.append(_pick('펼쳐짐', 'expanded') if obs.expanded else _pick('접힘', 'collapsed'))

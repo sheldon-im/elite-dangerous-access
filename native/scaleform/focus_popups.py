@@ -249,6 +249,8 @@ def _check_hud_popup_focus(
     focused_index: int | None = None,
     hud_popup_seen: list[dict[str, Any]] | None = None,
     _nest_depth: int = 0,
+    focus_locked: bool = False,
+    focus_locked_above: int | None = None,
 ) -> dict[str, Any] | None:
     """Resolve focused item inside ListLinearFocusInputHandler containers.
 
@@ -357,6 +359,7 @@ def _check_hud_popup_focus(
                     handler_field=_LINEAR_FOCUS_HANDLER_FIELDS[short_icls],
                     short_cls=short_icls, root_class=root_class,
                     ancestors=ianc, focused_index=eff_idx, _nest_depth=_nest_depth + 1,
+                    focus_locked=focus_locked, focus_locked_above=focus_locked_above,
                 )
                 if nested_hit is not None:
                     return nested_hit
@@ -368,6 +371,7 @@ def _check_hud_popup_focus(
                     section_name=section_name, section_label=section_label,
                     popup_label=next_popup_label, focused_index=eff_idx,
                     ancestors=ianc,
+                    focus_locked=focus_locked, focus_locked_above=focus_locked_above,
                 )
                 if nested_hit is not None:
                     return nested_hit
@@ -378,6 +382,7 @@ def _check_hud_popup_focus(
             section_name=section_name, section_label=section_label,
             popup_label=next_popup_label, focused_index=eff_idx,
             ancestors=ianc,
+            focus_locked=focus_locked, focus_locked_above=focus_locked_above,
         )
         if hit is not None:
             texts = hit['texts']

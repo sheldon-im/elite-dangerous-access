@@ -66,33 +66,38 @@ class PRHygieneTests(unittest.TestCase):
             _git(root, 'commit', '-m', 'add legacy and near-limit')
             base = _git(root, 'rev-parse', 'HEAD')
 
-            # Shrinking legacy passes; new >800 module and <=800 crossing 800 fail [line-limit].
+            # Size limits are non-blocking advisory warnings (never in violations).
             legacy.write_text('a = 1\n' * 845, encoding='utf-8')
             crossed.write_text('c = 1\n' * 805, encoding='utf-8')
             (root / 'src' / 'pkg' / 'too_big.py').write_text('x = 1\n' * 805, encoding='utf-8')
             _git(root, 'add', '.')
             _git(root, 'commit', '-m', 'shrink legacy and cross limit')
             head = _git(root, 'rev-parse', 'HEAD')
-            viols = check_pr_hygiene.check_hygiene(root, base, head)
-            self.assertTrue(any('[line-limit]' in v and 'too_big.py' in v for v in viols), viols)
-            self.assertTrue(any('[line-limit]' in v and 'crossed.py' in v for v in viols), viols)
-            self.assertFalse(any('legacy_big.py' in v for v in viols), viols)
+            viols, warns = check_pr_hygiene.check_hygiene_report(root, base, head)
+            self.assertEqual(viols, [])
+            self.assertEqual(check_pr_hygiene.check_hygiene(root, base, head), [])
+            self.assertTrue(any('[line-limit]' in w and 'too_big.py' in w for w in warns), warns)
+            self.assertTrue(any('[line-limit]' in w and 'crossed.py' in w for w in warns), warns)
+            self.assertFalse(any('legacy_big.py' in w for w in warns), warns)
 
-            # Small edit within +20 tolerance on legacy >800 file passes.
+            # Small edit within +20 tolerance on legacy >800 file emits no warning.
             legacy.write_text('a = 1\n' * 860, encoding='utf-8')
             _git(root, 'add', 'src/pkg/legacy_big.py')
             _git(root, 'commit', '-m', 'small legacy edit')
             head_ok = _git(root, 'rev-parse', 'HEAD')
-            viols_ok = check_pr_hygiene.check_hygiene(root, base, head_ok)
-            self.assertFalse(any('legacy_big.py' in v for v in viols_ok), viols_ok)
+            viols_ok, warns_ok = check_pr_hygiene.check_hygiene_report(root, base, head_ok)
+            self.assertEqual(viols_ok, [])
+            self.assertFalse(any('legacy_big.py' in w for w in warns_ok), warns_ok)
 
-            # Growth exceeding +20 tolerance on legacy >800 file fails [line-ratchet].
+            # Growth exceeding +20 tolerance emits non-blocking [line-ratchet] warning.
             legacy.write_text('a = 1\n' * 875, encoding='utf-8')
             _git(root, 'add', 'src/pkg/legacy_big.py')
             _git(root, 'commit', '-m', 'grow legacy beyond tolerance')
             head_bad = _git(root, 'rev-parse', 'HEAD')
-            viols_bad = check_pr_hygiene.check_hygiene(root, base, head_bad)
-            self.assertTrue(any('[line-ratchet]' in v and 'legacy_big.py' in v for v in viols_bad), viols_bad)
+            viols_bad, warns_bad = check_pr_hygiene.check_hygiene_report(root, base, head_bad)
+            self.assertEqual(viols_bad, [])
+            self.assertTrue(any('[line-ratchet]' in w and 'legacy_big.py' in w for w in warns_bad), warns_bad)
+            self.assertEqual(check_pr_hygiene.main(['--repo-root', str(root), '--base', base, '--head', head_bad]), 0)
 
     def test_bilingual_doc_drift_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,10 +107,13 @@ class PRHygieneTests(unittest.TestCase):
             _git(root, 'add', 'README.md')
             _git(root, 'commit', '-m', 'en only')
             head = _git(root, 'rev-parse', 'HEAD')
-            viols = check_pr_hygiene.check_hygiene(root, base, head)
-            self.assertEqual(len(viols), 1)
-            self.assertIn('[bilingual-docs]', viols[0])
-            self.assertIn('README-kr.md', viols[0])
+            viols, warns = check_pr_hygiene.check_hygiene_report(root, base, head)
+            self.assertEqual(viols, [])
+            self.assertEqual(check_pr_hygiene.check_hygiene(root, base, head), [])
+            self.assertEqual(len(warns), 1)
+            self.assertIn('[bilingual-docs]', warns[0])
+            self.assertIn('README-kr.md', warns[0])
+            self.assertEqual(check_pr_hygiene.main(['--repo-root', str(root), '--base', base, '--head', head]), 0)
 
     def test_bilingual_doc_deletion_and_new_unpaired_docs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -115,8 +123,9 @@ class PRHygieneTests(unittest.TestCase):
             _git(root, 'rm', 'README-kr.md')
             _git(root, 'commit', '-m', 'delete kr readme only')
             head_del = _git(root, 'rev-parse', 'HEAD')
-            viols_del = check_pr_hygiene.check_hygiene(root, base, head_del)
-            self.assertTrue(any('[bilingual-docs]' in v and 'README-kr.md' in v for v in viols_del), viols_del)
+            viols_del, warns_del = check_pr_hygiene.check_hygiene_report(root, base, head_del)
+            self.assertEqual(viols_del, [])
+            self.assertTrue(any('[bilingual-docs]' in w and 'README-kr.md' in w for w in warns_del), warns_del)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -127,11 +136,13 @@ class PRHygieneTests(unittest.TestCase):
             _git(root, 'add', '.')
             _git(root, 'commit', '-m', 'add unpaired docs')
             head_add = _git(root, 'rev-parse', 'HEAD')
-            pub_viols = check_pr_hygiene.check_hygiene(root, base, head_add, is_public=True)
-            self.assertTrue(any('docs/GUIDE-kr.md' in v for v in pub_viols), pub_viols)
-            self.assertTrue(any('NEWTOP-kr.md' in v for v in pub_viols), pub_viols)
-            int_viols = check_pr_hygiene.check_hygiene(root, base, head_add, is_public=False)
-            self.assertFalse(any('[bilingual-docs]' in v for v in int_viols), int_viols)
+            pub_viols, pub_warns = check_pr_hygiene.check_hygiene_report(root, base, head_add, is_public=True)
+            self.assertEqual(pub_viols, [])
+            self.assertTrue(any('docs/GUIDE-kr.md' in w for w in pub_warns), pub_warns)
+            self.assertTrue(any('NEWTOP-kr.md' in w for w in pub_warns), pub_warns)
+            int_viols, int_warns = check_pr_hygiene.check_hygiene_report(root, base, head_add, is_public=False)
+            self.assertEqual(int_viols, [])
+            self.assertFalse(any('[bilingual-docs]' in w for w in int_warns), int_warns)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -142,7 +153,7 @@ class PRHygieneTests(unittest.TestCase):
             _git(root, 'add', '.')
             _git(root, 'commit', '-m', 'add paired docs')
             head_pair = _git(root, 'rev-parse', 'HEAD')
-            self.assertEqual(check_pr_hygiene.check_hygiene(root, base, head_pair, is_public=True), [])
+            self.assertEqual(check_pr_hygiene.check_hygiene_report(root, base, head_pair, is_public=True), ([], []))
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -151,16 +162,19 @@ class PRHygieneTests(unittest.TestCase):
             _git(root, 'add', 'CODE-QA.md')
             _git(root, 'commit', '-m', 'add listed pair en only')
             head_single = _git(root, 'rev-parse', 'HEAD')
-            pub_viols = check_pr_hygiene.check_hygiene(root, base, head_single, is_public=True)
-            self.assertTrue(any('CODE-QA-kr.md' in v for v in pub_viols), pub_viols)
-            int_viols = check_pr_hygiene.check_hygiene(root, base, head_single, is_public=False)
-            self.assertFalse(any('[bilingual-docs]' in v for v in int_viols), int_viols)
-            # Adding the companion in a later commit must not hide the violation at head_single.
+            pub_viols, pub_warns = check_pr_hygiene.check_hygiene_report(root, base, head_single, is_public=True)
+            self.assertEqual(pub_viols, [])
+            self.assertTrue(any('CODE-QA-kr.md' in w for w in pub_warns), pub_warns)
+            int_viols, int_warns = check_pr_hygiene.check_hygiene_report(root, base, head_single, is_public=False)
+            self.assertEqual(int_viols, [])
+            self.assertFalse(any('[bilingual-docs]' in w for w in int_warns), int_warns)
+            # Adding the companion in a later commit must not hide the warning at head_single.
             (root / 'CODE-QA-kr.md').write_text('# 코드 QA\n', encoding='utf-8')
             _git(root, 'add', 'CODE-QA-kr.md')
             _git(root, 'commit', '-m', 'add listed pair ko later')
-            older_ref_viols = check_pr_hygiene.check_hygiene(root, base, head_single, is_public=True)
-            self.assertTrue(any('CODE-QA-kr.md' in v for v in older_ref_viols), older_ref_viols)
+            older_viols, older_warns = check_pr_hygiene.check_hygiene_report(root, base, head_single, is_public=True)
+            self.assertEqual(older_viols, [])
+            self.assertTrue(any('CODE-QA-kr.md' in w for w in older_warns), older_warns)
 
     def test_forbidden_patterns_and_public_private_re_import(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -185,6 +199,7 @@ class PRHygieneTests(unittest.TestCase):
             self.assertIn('[personal-path]', joined)
             self.assertIn('[read-only-violation]', joined)
             self.assertNotIn('<user>', joined)
+            self.assertEqual(check_pr_hygiene.main(['--repo-root', str(root), '--base', base, '--head', head]), 1)
 
             int_viols = check_pr_hygiene.check_hygiene(root, base, head, is_public=False)
             self.assertFalse(any('[public-export-safety]' in v for v in int_viols))

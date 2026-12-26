@@ -1,6 +1,7 @@
 """Deterministic regression tests for UIProvider polling hotpath optimizations (H6-H9, H22)."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 import threading
 import time
@@ -22,7 +23,9 @@ from elite_access.ui import (
     transitions,
 )
 from elite_access.ui.polling import _PollLoopState
-from native.data_flow import KNOWN_DATA_FLOW_POOLS_BY_BUILD
+from native.data_flow import KNOWN_DATA_FLOW_POOLS_BY_BUILD, KNOWN_ROUTE_POOLS_BY_BUILD
+from native.data_flow.route_reader import ROUTE_SENTINEL_OFFSET_BY_BUILD
+from native.ship_state.constants import KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD
 from native.scaleform.models import HudTelemetrySnapshot, UIFocusSnapshot
 from native.ui_root import (
     MissionBoardRootView,
@@ -723,6 +726,19 @@ class RequestAndMonitorPollingTests(unittest.TestCase):
             h4._poll_native_status_and_requests(r4, _ls(2.5), False)
             self.assertEqual(r4.df_calls, 1)
 
+            # A build with one hub-backed table is polled; a build with none is not.
+            fake_build = 'f' * 64
+            route_tables = (KNOWN_ROUTE_POOLS_BY_BUILD, ROUTE_SENTINEL_OFFSET_BY_BUILD)
+            for tables, calls in ((route_tables, 1), ((), 0)):
+                with ExitStack() as stack:
+                    for table in tables:
+                        stack.enter_context(patch.dict(table, {fake_build: table[VERIFIED_DF_BUILD]}))
+                    h5 = _make_request_harness(gate=None)
+                    h5._context = SimpleNamespace(build_id=fake_build)
+                    r5 = _Reader()
+                    h5._poll_native_status_and_requests(r5, _ls(5.0), False)
+                    self.assertEqual(r5.df_calls, calls)
+
     def test_live_status_is_read_only_on_builds_with_ship_pools(self) -> None:
         # Without ship pools, ShipStateHub.read_status fails its identity check, and
         # invalidate() wipes the radar, docking and collision caches.
@@ -803,6 +819,36 @@ class RequestAndMonitorPollingTests(unittest.TestCase):
             ls_init.last_ship_state_poll = clock.now_s - 0.5
             h_init._poll_native_status_and_requests(r_init, ls_init, True)
             self.assertEqual(r_init.ship_calls, 1)
+
+            # No status flags. A build with ship pools but no native status still refreshes ship
+            # telemetry every 5.0s. A build without ship pools never calls ShipStateHub, whose
+            # identity check would wipe the cockpit caches. A full build is unchanged.
+            fake_build = 'f' * 64
+            route = {fake_build: KNOWN_ROUTE_POOLS_BY_BUILD[VERIFIED_DF_BUILD]}
+            sentinel = {fake_build: ROUTE_SENTINEL_OFFSET_BY_BUILD[VERIFIED_DF_BUILD]}
+            pools = {fake_build: KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD[VERIFIED_DF_BUILD]}
+            cached = SimpleNamespace()
+            for build, ship_pools, last_ship, elapsed, calls in (
+                (fake_build, pools, cached, 3.0, 0),
+                (fake_build, pools, cached, 5.0, 1),
+                (fake_build, {}, cached, 5.0, 0),
+                (fake_build, {}, None, 5.0, 0),
+                (VERIFIED_DF_BUILD, {}, cached, 5.0, 0),
+            ):
+                with patch.dict(KNOWN_ROUTE_POOLS_BY_BUILD, route), \
+                        patch.dict(ROUTE_SENTINEL_OFFSET_BY_BUILD, sentinel), \
+                        patch.dict(KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD, ship_pools):
+                    h_ns = _make_request_harness(active_ui=False, last_status=None, last_ship=last_ship)
+                    h_ns._context = SimpleNamespace(build_id=build)
+                    r_ns = _Reader()
+                    ls_ns = _PollLoopState()
+                    ls_ns.last_native_status_poll = clock.now_s
+                    ls_ns.last_data_flow_poll = clock.now_s - 2.0
+                    ls_ns.last_ship_state_poll = clock.now_s - elapsed
+                    h_ns._poll_native_status_and_requests(r_ns, ls_ns, True)
+                    self.assertEqual(
+                        (r_ns.ship_calls, r_ns.df_calls), (calls, 1), (build[:4], bool(ship_pools), elapsed)
+                    )
 
             # Post-stamping on slow calls (and on exception).
             for fail in (False, True):

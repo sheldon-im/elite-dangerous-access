@@ -4,6 +4,7 @@ from __future__ import annotations
 from elite_access.native_client import NativeReadError
 from native.menu_discovery import DiscoveryPacket
 from native.menu_watch_probe import PacketAnchorChanged
+from native.scaleform.as3_data import read_control_data_context
 from native.scaleform.dom import (
     _collect_named_texts,
     _collect_structured_texts,
@@ -440,6 +441,13 @@ def _peek_mission_board_context(
                         if t0 not in merged:
                             merged.append(t0)
                     texts = tuple(merged)
+        if not texts:
+            dc = read_control_data_context(graph, _safe_from_display(graph, node), cache)
+            for dk in ('label', 'title', 'tooltip'):
+                dv = _clean_text_token(dc.get(dk))
+                if dv:
+                    texts = (dv,)
+                    break
         return texts, description
 
     # 2. Side panels with icon-only buttonBox + buttonToolTip
@@ -455,6 +463,13 @@ def _peek_mission_board_context(
             tip_texts = _read_tooltip_item_texts(graph, tip_obj, tip_node, cache)
             if tip_texts:
                 texts = tip_texts
+        if not texts:
+            dc = read_control_data_context(graph, _safe_from_display(graph, node), cache)
+            for dk in ('label', 'title', 'tooltip'):
+                dv = _clean_text_token(dc.get(dk))
+                if dv:
+                    texts = (dv,)
+                    break
         side_flds = ('errorTitle', 'errorDescription', 'allocationLabel', 'VIPNotification', 'autoFillNotification')
         side_txts = _read_refs_or_child_texts_batch(graph, s_obj, s_node, side_flds, cache, max_depth=2)
         sparts: list[str] = []

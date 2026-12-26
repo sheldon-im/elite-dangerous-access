@@ -21,6 +21,8 @@ from elite_access.runtime.poll_loop import PollLoopMixin
 from elite_access.ui import UIProvider
 from native.as3_catalog import BUILD_ID
 from native.build_support import FEATURES, supported_features
+from native.data_flow import KNOWN_ROUTE_POOLS_BY_BUILD
+from native.data_flow.route_reader import ROUTE_SENTINEL_OFFSET_BY_BUILD
 from native.radar_models import RADAR_VISIBLE_OFFSET_BY_BUILD
 from native.sensor_recipes import KNOWN_SENSOR_RECIPES_BY_BUILD
 from native.ship_state.constants import KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD
@@ -216,7 +218,7 @@ class AnnounceAccessLimitsTests(unittest.TestCase):
 class MenuRetryCadenceTests(unittest.TestCase):
     """Without menu offsets, the identity check fails on every try before any
     memory read. The provider must not wait 5 s between tries, because the
-    radar and collision monitors run at the top of the same loop."""
+    cockpit monitors and the DataFlowHub poll run at the top of the same loop."""
 
     def _attempts_in(self, build_id, seconds):
         attempts = 0
@@ -252,6 +254,13 @@ class MenuRetryCadenceTests(unittest.TestCase):
     def test_unported_menus_retry_at_cockpit_cadence(self):
         # Docking, collision and live status work, so the cockpit monitors need the loop.
         with _partial():
+            self.assertGreaterEqual(self._attempts_in(FAKE_BUILD, 0.8), 2)
+
+    def test_partial_data_flow_build_retries_at_cockpit_cadence(self):
+        # Only the route table is ported: no cockpit feature, but DataFlowHub polls NavRoute.
+        with patch.dict(KNOWN_ROUTE_POOLS_BY_BUILD, {FAKE_BUILD: KNOWN_ROUTE_POOLS_BY_BUILD[BUILD_ID]}), \
+                patch.dict(ROUTE_SENTINEL_OFFSET_BY_BUILD, {FAKE_BUILD: ROUTE_SENTINEL_OFFSET_BY_BUILD[BUILD_ID]}):
+            self.assertEqual(supported_features(FAKE_BUILD), frozenset())
             self.assertGreaterEqual(self._attempts_in(FAKE_BUILD, 0.8), 2)
 
     def test_fully_unsupported_build_keeps_five_second_backoff(self):

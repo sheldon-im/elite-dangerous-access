@@ -84,6 +84,8 @@ def _walk_focus_tree(
     section_seen: list[tuple[dict, str, str]] | None = None,
     hud_popup_seen: list[dict[str, Any]] | None = None,
     start_node: dict | None = None,
+    focus_locked: bool = False,
+    focus_locked_above: int | None = None,
 ) -> dict[str, Any] | None:
     """Walk visible display branches to the active focused control.
 
@@ -211,6 +213,8 @@ def _walk_focus_tree(
             ancestors=ancestors,
             focused_index=focused_index,
             hud_popup_seen=hud_popup_seen,
+            focus_locked=focus_locked,
+            focus_locked_above=focus_locked_above,
         )
         if hp_hit is not None:
             return hp_hit
@@ -231,6 +235,8 @@ def _walk_focus_tree(
             popup_label=popup_label, focused_index=focused_index,
             ancestors=ancestors,
             start_node=start_node if root_class == 'MapUIApp' else None,
+            focus_locked=focus_locked,
+            focus_locked_above=focus_locked_above,
         )
         if hit is not None:
             return hit
@@ -254,6 +260,8 @@ def _walk_focus_tree(
                         ancestors=next_ancestors, visited=visited, section_seen=section_seen,
                         hud_popup_seen=hud_popup_seen,
                         start_node=start_node,
+                        focus_locked=focus_locked,
+                        focus_locked_above=focus_locked_above,
                     )
                     if hit is not None:
                         return hit
@@ -279,6 +287,8 @@ def _walk_focus_tree(
                         ancestors=next_ancestors, visited=visited, section_seen=section_seen,
                         hud_popup_seen=hud_popup_seen,
                         start_node=start_node,
+                        focus_locked=focus_locked,
+                        focus_locked_above=focus_locked_above,
                     )
                     if hit is not None:
                         return hit
@@ -310,6 +320,8 @@ def _walk_focus_tree(
                 ancestors=next_ancestors, visited=visited, section_seen=section_seen,
                 hud_popup_seen=hud_popup_seen,
                 start_node=start_node,
+                focus_locked=focus_locked,
+                focus_locked_above=focus_locked_above,
             )
             if hit is not None:
                 return hit
