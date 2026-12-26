@@ -60,6 +60,13 @@ def language_label(code: str, *, lang: str | None = None) -> str:
     return i18n.pick(pair[0], pair[1], lang=lang) if pair is not None else code
 
 
+def audio_volume_label(percent: int, *, lang: str | None = None) -> str:
+    val = int(percent)
+    if val == 100:
+        return i18n.pick('100% (기본값)', '100% (Default)', lang=lang)
+    return f'{val}%'
+
+
 def shortcut_help_text(*, lang: str | None = None) -> str:
     return i18n.pick(_SHORTCUT_HELP_KO, _SHORTCUT_HELP_EN, lang=lang)
 
@@ -303,6 +310,11 @@ def render_launcher_status_text(
             language=language_label(settings.language),
         ),
         i18n.t(
+            '오디오 비콘 음량: {volume}',
+            'Audio beacon volume: {volume}',
+            volume=audio_volume_label(settings.audio_volume_percent),
+        ),
+        i18n.t(
             'EDDN 커뮤니티 기여: {eddn}',
             'EDDN community sharing: {eddn}',
             eddn=(
@@ -349,10 +361,11 @@ def format_settings_saved_log(settings: LauncherSettings) -> str:
     eddn_txt = i18n.pick('켜짐', 'on') if settings.eddn_enabled else i18n.pick('꺼짐', 'off')
     update_txt = i18n.pick('켜짐', 'on') if settings.auto_check_updates else i18n.pick('꺼짐', 'off')
     return i18n.t(
-        '설정을 저장했습니다 (안내량={verbosity}, 언어={language}, 수평 유도음={horizon}, 근접 오디오 알림={proximity}, 항성 자동 회피={post_jump}, 채굴 소나={mining_sonar}, EDDN 기여={eddn}, 자동 업데이트 확인={auto_update}).',
-        'Settings saved (verbosity={verbosity}, language={language}, horizon beacon={horizon}, proximity audio={proximity}, post-jump avoidance={post_jump}, mining sonar={mining_sonar}, EDDN={eddn}, auto-update check={auto_update}).',
+        '설정을 저장했습니다 (안내량={verbosity}, 언어={language}, 오디오 음량={volume}%, 수평 유도음={horizon}, 근접 오디오 알림={proximity}, 항성 자동 회피={post_jump}, 채굴 소나={mining_sonar}, EDDN 기여={eddn}, 자동 업데이트 확인={auto_update}).',
+        'Settings saved (verbosity={verbosity}, language={language}, audio volume={volume}%, horizon beacon={horizon}, proximity audio={proximity}, post-jump avoidance={post_jump}, mining sonar={mining_sonar}, EDDN={eddn}, auto-update check={auto_update}).',
         verbosity=settings.verbosity,
         language=language_label(settings.language),
+        volume=settings.audio_volume_percent,
         horizon=horizon_txt,
         proximity=proximity_txt,
         post_jump=avoid_txt,

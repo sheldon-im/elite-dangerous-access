@@ -10,6 +10,8 @@ from . import runtime_common as common
 
 VALID_VERBOSITIES: tuple[str, ...] = ('quiet', 'normal', 'verbose')
 VALID_LANGUAGES: tuple[str, ...] = ('auto', 'ko', 'en')
+DEFAULT_AUDIO_VOLUME_PERCENT: int = 100
+VALID_AUDIO_VOLUMES: tuple[int, ...] = (5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100)
 SETTINGS_RELATIVE = Path('runtime') / 'launcher-settings.json'
 
 
@@ -26,6 +28,7 @@ class LauncherSettings:
     eddn_enabled: bool = False
     auto_check_updates: bool = True
     mining_sonar_enabled: bool = False
+    audio_volume_percent: int = DEFAULT_AUDIO_VOLUME_PERCENT
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any] | None) -> LauncherSettings:
@@ -45,6 +48,12 @@ class LauncherSettings:
         eddn = raw.get('eddn_enabled')
         auto_check = raw.get('auto_check_updates')
         mining_sonar = raw.get('mining_sonar_enabled')
+        raw_vol = raw.get('audio_volume_percent')
+        audio_volume = (
+            raw_vol
+            if type(raw_vol) is int and raw_vol in VALID_AUDIO_VOLUMES
+            else DEFAULT_AUDIO_VOLUME_PERCENT
+        )
         return cls(
             verbosity=verbosity,
             horizon_beacon_enabled=horizon if isinstance(horizon, bool) else True,
@@ -57,6 +66,7 @@ class LauncherSettings:
             eddn_enabled=eddn if isinstance(eddn, bool) else False,
             auto_check_updates=auto_check if isinstance(auto_check, bool) else True,
             mining_sonar_enabled=mining_sonar if isinstance(mining_sonar, bool) else False,
+            audio_volume_percent=audio_volume,
         )
 
     def to_dict(self) -> dict[str, Any]:

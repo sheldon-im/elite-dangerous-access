@@ -29,6 +29,7 @@ from ..planetary_monitor import PlanetaryFlightMonitor
 from ..product_menu_acquisition import create_menu_acquisition
 from ..product_provider import ProviderStopProof, UnavailableMenuProvider
 from ..ship_computer_monitor import ShipComputerMonitor
+from ..spatial_beacon import audio_volume_percent_to_gain, set_synthizer_master_gain
 from ..star_avoidance import StarAvoidanceAdvisor
 from ..trace import FileLease
 from ..windows import HotkeyConflictError, process_identity
@@ -158,6 +159,8 @@ class ProductWorker(
         self.mining_sonar = None
         self._horizon_beacon_enabled = init_settings.horizon_beacon_enabled
         self._mining_sonar_enabled = init_settings.mining_sonar_enabled
+        self._audio_volume_percent = init_settings.audio_volume_percent
+        set_synthizer_master_gain(audio_volume_percent_to_gain(self._audio_volume_percent))
         self._mining_sonar_in_ring = False
         self._mining_sonar_error_announced = False
         self._last_mining_sonar_uni_gen = -1

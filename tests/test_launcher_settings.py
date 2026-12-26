@@ -7,7 +7,9 @@ import tempfile
 import unittest
 
 from elite_access.launcher_settings import (
+    DEFAULT_AUDIO_VOLUME_PERCENT,
     LauncherSettings,
+    VALID_AUDIO_VOLUMES,
     VALID_LANGUAGES,
     load_launcher_settings,
     save_launcher_settings,
@@ -145,6 +147,28 @@ class LauncherSettingsTests(unittest.TestCase):
                 with self.subTest(bad_auto_check=bad):
                     norm = LauncherSettings.from_mapping({'auto_check_updates': bad})
                     self.assertTrue(norm.auto_check_updates)
+
+    def test_audio_volume_percent_default_roundtrip_and_normalization(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td)
+            self.assertEqual(LauncherSettings().audio_volume_percent, DEFAULT_AUDIO_VOLUME_PERCENT)
+            self.assertEqual(load_launcher_settings(project).audio_volume_percent, 100)
+
+            for vol in VALID_AUDIO_VOLUMES:
+                with self.subTest(audio_volume_percent=vol):
+                    saved = save_launcher_settings(project, LauncherSettings(audio_volume_percent=vol))
+                    self.assertEqual(saved.audio_volume_percent, vol)
+                    self.assertEqual(load_launcher_settings(project).audio_volume_percent, vol)
+
+            for bad in (0, -10, 150, 35, 50.0, '50', True, False, None, [], {}):
+                with self.subTest(bad_audio_volume=bad):
+                    norm = LauncherSettings.from_mapping({'audio_volume_percent': bad})
+                    self.assertEqual(norm.audio_volume_percent, 100)
+
+            path = settings_path(project)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({'verbosity': 'normal'}), encoding='utf-8')
+            self.assertEqual(load_launcher_settings(project).audio_volume_percent, 100)
 
 
 if __name__ == '__main__':
