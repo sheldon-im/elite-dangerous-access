@@ -31,8 +31,8 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
      - **Right-Hand 3-Axis Rotation (no mouse drift):** `I` Pitch Up, `K` Pitch Down, `J` Yaw Left, `L` Yaw Right, `U` Roll Left, `O` Roll Right.
      - **Left-Hand 3-Axis Thrust & Throttle:** `W`/`S` throttle up/down, `A`/`D` lateral thrust left/right, `R`/`F` vertical thrust up/down, `X` 0% Stop, `Tab` Engine Boost; throttle presets on `Shift+1` (25%), `Shift+2` (50%), `Shift+3` (75% Supercruise 7-second deceleration), `Shift+4` (100%).
      - **Weapons, Targeting & Defense:** `Space` Primary Fire / Scan, `B` Secondary Fire, `T` Target Ahead, `H` Highest Threat, `,` / `.` Cycle Hostiles, `G` / `Shift+G` Cycle Ships, `Y` / `Shift+Y` Subsystems, `N` / `Shift+N` Fire Groups; defense keys on `Shift+X` Heat Sink, `Shift+C` Chaff, `Shift+V` Shield Cell, `Shift+B` ECM, `Ctrl+B` Scan Neutraliser.
-     - **Navigation & Ship Toggles (right-hand toggles on `Left Ctrl` to avoid combat `Shift` conflicts):** `Ctrl+J` Frame Shift Drive (Jump / Supercruise), `Ctrl+H` Supercruise only (and SRV Recall/Dismiss Ship), `Ctrl+K` Target Next System in Route, `Ctrl+L` Landing Gear, `Ctrl+U` Hardpoints (and SRV Turret), `Ctrl+O` Codex; left-hand toggles `Shift+;` Cargo Scoop, `Shift+M` Combat/Analysis HUD Mode, `Shift+Z` Flight/Drive Assist, `Shift+Delete` Silent Running; maps on `` ` `` (grave) Galaxy Map and `\` System Map; `Z` Previous Page.
-     - **Safety, SRV & NVDA Protection:** Unbinds **Jettison All Cargo**, bare `Left Shift`, and visual-only lights/night-vision keys that conflict with NVDA (`Insert` and Numpad), disables mouse drift, aligns SRV driving to `W`/`S`/`A`/`D` with `I`/`K` air pitch, `F` vertical thrusters, `R` reverse, `N` / `Shift+N` fire groups, `Shift+M` Combat/Analysis HUD Mode, and `I`/`K`/`J`/`L` turret aim, sets FSS keys (`Space` scan, `E`/`Q` zoom, `I`/`K`/`J`/`L` camera) and DSS keys (`Space` fires a probe, `I`/`K`/`J`/`L` aim, `V` switches between the front and back of the planet), and moves fighter orders onto `Ctrl+5` through `Ctrl+-`.
+     - **Navigation & Ship Toggles (right-hand toggles on `Left Ctrl` to avoid combat `Shift` conflicts):** `Ctrl+J` Frame Shift Drive (Jump / Supercruise), `Ctrl+H` Supercruise only (and SRV Recall/Dismiss Ship), `Ctrl+K` Target Next System in Route, `Ctrl+L` Landing Gear, `Ctrl+U` Hardpoints (and SRV Turret), `Ctrl+O` new Codex discovery (only while its message is on the screen); left-hand toggles `Shift+;` Cargo Scoop, `Shift+M` Combat/Analysis HUD Mode, `Shift+Z` Flight/Drive Assist, `Shift+Delete` Silent Running; maps on `` ` `` (grave) Galaxy Map and `\` System Map; `Z` Previous Page.
+     - **Safety, SRV & NVDA Protection:** Unbinds **Jettison All Cargo**, bare `Left Shift`, and visual-only lights/night-vision keys that conflict with NVDA (`Insert` and Numpad), disables mouse drift, aligns SRV driving to `W`/`S`/`A`/`D` with `K`/`I` air pitch up/down, `F` vertical thrusters, `R` reverse, `N` / `Shift+N` fire groups, `Shift+M` Combat/Analysis HUD Mode, and `I`/`K`/`J`/`L` turret aim, sets FSS keys (`Space` scan, `E`/`Q` zoom, camera down `I`, up `K`, left `J`, right `L`) and DSS keys (`Space` fires a probe, `I`/`K`/`J`/`L` aim, `V` switches between the front and back of the planet), and moves fighter orders onto `Ctrl+5` through `Ctrl+-`.
 
 ### Keeping the Mod Up to Date
 
@@ -253,6 +253,20 @@ This is the best way to practice normal-space maneuvering and 3D cargo-scoop aud
 1. Lock the surface settlement from Navigation and approach in Supercruise.
 2. In **Orbital Cruise**, fly level using `Left Alt + P` (attitude, altitude, gravity) and `Left Alt + A` (horizon audio beacon) until the mod announces the **32°–48° descent corridor** below the horizon, then pitch down to descend while keeping pitch gentler than **-52°** (and steeper than **-7°** during Glide).
 3. Follow the **Glide** callouts down to normal space, approach within 7.5 km, request docking in `1` Contacts, and let the Docking Computer land you on the surface pad.
+
+### Finding Every Body in a System (Full Spectrum Scanner)
+
+The Full Spectrum Scanner (FSS) finds the planets, belts, and signal sources of a system from where you are. The keys below are those of the `EliteAccessKeyboard` preset. Tuning and aiming guidance needs game build 4.5.0.2.
+
+1. In supercruise, set the throttle to zero (`X`) and switch the HUD to Analysis mode (`Shift+M`). Open the scanner with `'` (apostrophe).
+2. If this system has not been scanned yet, the mod reads the game's prompt for the discovery scan. Hold `Space` until you hear "Discovery scan complete" with the number of bodies.
+3. The mod says what is left, for example "Left to find: 1 icy body, 12 asteroid clusters".
+4. Tune with `D` (up) and `A` (down). Short tones rise and fall with the tuner, and the mod says the type you are on and how many are left.
+5. The mod leads you to the nearest signal of that type, for example "Signal 1, icy body, 14 left, 23 up". Turn with `J` (left), `L` (right), `I` (down), and `K` (up). The beacon ticks come from the signal's direction. The mod says the direction again when you stop turning, in tenths of a degree when you are close.
+6. At "Centred", you also hear "matches", or whether to tune higher or lower. When it matches, press `E` to zoom in.
+7. One zoom is often not enough. After "Zoomed in", the angles are larger, so center the signal again and press `E` again until the mod names what you found. If you hear "Adaptive zoom failed", center it more closely and try again. `Q` zooms out. "Outside the view, zoom out" means that the next signal is too far away to reach at this zoom.
+8. Go on with the next signal. If you hear "5 more bodies not in the scanner's list yet", the game counts more bodies than it shows here. Small ones can show up only after you zoom in near them. In the wide view, "3 more here" means that other signals lie on top of this one.
+9. Close the scanner with `Backspace`.
 
 ---
 

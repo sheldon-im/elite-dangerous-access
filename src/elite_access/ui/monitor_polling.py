@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import time
 
+from .fss_polling import FSS_GUI_FOCUS
+
 
 class MonitorPollingMixin:
     def _poll_cockpit_monitors(self, reader, loop_state, cfg: dict, fg_ns: bool) -> bool:
@@ -70,7 +72,7 @@ class MonitorPollingMixin:
                             pass
                         finally:
                             loop_state.last_ship_state_poll = time.monotonic()
-        if sc_monitor and cockpit_monitors_allowed:
+        if sc_monitor and (cockpit_monitors_allowed or gui_focus == FSS_GUI_FOCUS):
             fg_sc = (
                 True
                 if self._input_gate is None

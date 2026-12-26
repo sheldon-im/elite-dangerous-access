@@ -41,6 +41,7 @@ from .constants import PRODUCT_ACTIVE, PRODUCT_RECOVERY, PRODUCT_STOPPED
 from .dashboard_helpers import DashboardHelpersMixin
 from .dashboard_sync import DashboardSyncMixin
 from .dashboard_tactical_sync import DashboardTacticalSyncMixin
+from .fss_sync import FssSyncMixin
 from .enhanced_beacon_sync import EnhancedBeaconSyncMixin
 from .game_attach import GameAttachMixin
 from .galaxy_map_mixin import GalaxyMapRuntimeMixin
@@ -72,6 +73,7 @@ class ProductWorker(
     SpeechDeliveryMixin,
     FlightMonitorsMixin,
     TacticalMonitorsMixin,
+    FssSyncMixin,
 ):
     JOURNAL_POLL_INTERVAL_S = 0.15
     STATUS_POLL_INTERVAL_S = 0.05
@@ -218,6 +220,7 @@ class ProductWorker(
         self._flight_hud_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._ship_computer_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._orbital_samples: queue.SimpleQueue = queue.SimpleQueue()
+        self._fss_speech: queue.SimpleQueue = queue.SimpleQueue()
         self._docking_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._combat_survival_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._collision_samples: queue.SimpleQueue = queue.SimpleQueue()

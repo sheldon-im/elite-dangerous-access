@@ -13,6 +13,7 @@ from ..post_jump_avoidance import parse_heat_percent
 from ..proximity_beacon import ProximityAudioBeacon
 from ..scoop_target_filter import REFERENCE_MAX_AGE_S, ScoopAlarmFilter, fresh_scoop_reference
 from ..ui import UIProvider
+from ..ui.fss_polling import FSS_GUI_FOCUS
 
 WARNING_FROM = 75  # "Slow down" and everything more urgent
 
@@ -155,10 +156,17 @@ class FlightMonitorsMixin:
                 suppress_impact_speech=suppress_bare_impact,
                 suppress_flight_alarms=suppress_flight_alarms,
                 nearby_ship_confirmed=nearby_ship_confirmed,
+                scanner_open=gui_focus_now == FSS_GUI_FOCUS,
             )
             if alerts:
                 if docking_comp_now:
                     alerts = [a for a in alerts if a[2] != 'sc:proximity']
+                if gui_focus_now == FSS_GUI_FOCUS:
+                    alerts = [a for a in alerts if not self._only_names_found_signal(a[0])
+                              and not (a[2] == 'sc:right' and self._only_repeats_count(a[0]))]
+                    screen = [a[0] for a in alerts if a[2] == 'sc:middle']
+                    if screen and not suppress_speech:
+                        self._fss_screen_said = ' '.join(screen), time.monotonic()
                 batched_alerts.extend(alerts)
         prox_after = self.ship_computer_monitor.proximity_active() or self.ship_computer_monitor.recent_impact()
         if prox_after != prox_before:

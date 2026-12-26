@@ -134,9 +134,10 @@ KEYBOARD_PRESET_SPECS: tuple[PresetBindingSpec, ...] = (
         modifiers=('Key_LeftControl',), label_en='Deploy / Retract Hardpoints',
     ),
     PresetBindingSpec(
-        'OpenCodexGoToDiscovery', 'Key_O', '코덱스 열기', 'Ctrl+O',
+        # The game takes this key only while its message about a new discovery is on the screen.
+        'OpenCodexGoToDiscovery', 'Key_O', '새 코덱스 발견 열기', 'Ctrl+O',
         context='general',
-        modifiers=('Key_LeftControl',), label_en='Open Codex',
+        modifiers=('Key_LeftControl',), label_en='Open New Codex Discovery',
     ),
     # --- Left-hand system toggles & safety locks (Left Shift) ---
     PresetBindingSpec(
@@ -326,7 +327,7 @@ KEYBOARD_PRESET_SPECS: tuple[PresetBindingSpec, ...] = (
         unbind=True,
         label_en='Unbind SRV Eject All Cargo (safety guard)',
     ),
-    # --- General FSS / DSS mouse-only blocker fixes (IJKL camera matches ship rotation) ---
+    # --- General FSS / DSS mouse-only blocker fixes (IJKL camera; in the FSS, I looks down and K up, like the ship's nose) ---
     PresetBindingSpec(
         'ExplorationFSSDiscoveryScan', 'Key_Space', 'FSS 탐색 스캔 (마우스3 대체)', 'Space',
         preserve_primary_as_secondary=True,
@@ -346,14 +347,14 @@ KEYBOARD_PRESET_SPECS: tuple[PresetBindingSpec, ...] = (
         label_en='FSS Zoom Out (replaces Mouse 2)',
     ),
     PresetBindingSpec(
-        'ExplorationFSSCameraPitchIncreaseButton', 'Key_I', 'FSS 카메라 위로', 'I',
+        'ExplorationFSSCameraPitchIncreaseButton', 'Key_I', 'FSS 카메라 아래로', 'I',
         context='general',
-        label_en='FSS Camera Pitch Up',
+        label_en='FSS Camera Look Down',
     ),
     PresetBindingSpec(
-        'ExplorationFSSCameraPitchDecreaseButton', 'Key_K', 'FSS 카메라 아래로', 'K',
+        'ExplorationFSSCameraPitchDecreaseButton', 'Key_K', 'FSS 카메라 위로', 'K',
         context='general',
-        label_en='FSS Camera Pitch Down',
+        label_en='FSS Camera Look Up',
     ),
     PresetBindingSpec(
         'ExplorationFSSCameraYawDecreaseButton', 'Key_J', 'FSS 카메라 왼쪽', 'J',

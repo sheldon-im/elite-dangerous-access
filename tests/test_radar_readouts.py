@@ -578,6 +578,9 @@ class RadarReadoutsTests(unittest.TestCase):
             def _poll_docking_monitor(self, **kwargs) -> None:
                 pass
 
+            def _poll_fss_speech(self, **kwargs) -> None:
+                pass
+
             def _poll_combat_survival_monitor(self, **kwargs) -> None:
                 pass
 

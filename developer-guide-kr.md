@@ -68,6 +68,7 @@ uv run python -m compileall -q native src tests scripts access.py access_gui.py
    - `radar_bridge.py` 및 `sensor_bridge.py`: `RadarRenderSystem` 함선 기준 3D 블립과 `SensorSystem` 일반 우주 실거리(m) 접촉·변환 행렬을 읽습니다.
    - `collision_bridge.py`: `CollisionWarning` 전방 충돌·근접 상태, 충돌 거리·법선, 함선 4x4 월드 변환을 읽습니다.
    - `docking_bridge.py`: `DockingHudCtrl` -> `ShipDockingComponent`로 수동 도킹 패드 정렬(`pad_x/y/z`, 요 오차, 도킹 단계)을 읽습니다.
+   - `fss_bridge.py`: 전체 스펙트럼 스캐너의 `FSSCtrl`, 스캐너 카메라, 성계에서 아직 찾지 못한 모든 신호, `FssHUDApp` 텍스트를 읽습니다.
    - `datastore_bridge.py` 및 `status_bridge.py`: 네이티브 C++ `DataStore`와 `StatusManager` 풀을 읽습니다.
 4. **공식 파일 텔레메트리 (`src/elite_access/state_catalog.py`, `official_data.py`, `ship_feedback.py`, `accessibility.py`):**
    - `Journal.*.log`와 `Status.json`, `Cargo.json`, `NavRoute.json`, `ModulesInfo.json`을 UTC 시계 오차 보정(`OfficialClockSync`) 및 0바이트 재시도와 함께 안전하게 읽습니다.
@@ -75,6 +76,7 @@ uv run python -m compileall -q native src tests scripts access.py access_gui.py
 5. **런타임 코디네이터, 모니터, 공간 오디오 및 UI (`src/elite_access/`):**
    - `src/elite_access/runtime/`: 폴링, 단축키(`DashboardKeyGate` 및 비행축 OS 키 반복 억제), 음성 전달, 게임 무중단 연결·해제를 조율하는 모듈형 `ProductWorker`.
    - 비행·전술 모니터: `flight_monitor.py`, `planetary_monitor.py`, `attitude_monitor.py`, `docking_monitor.py`, `ship_computer_monitor.py`, `post_jump_avoidance.py`, `obstacle_avoidance.py`, `combat_arbiter.py`, `combat_tactical_monitor.py`, `combat_survival_monitor.py`.
+   - 탐사: `fss_guide.py`(음성 내용과 비콘 방향), `fss_types.py`(주파수 막대 위치로 신호 종류 판별), `fss_tone.py`, `runtime/fss_sync.py`(화면에 맞춘 켜기·끄기, 발견마다 한 번만 안내), `exploration_speech.py`(게임 빌드와 무관한 저널 스캔 음성).
    - 오디오·음성: `speech_service.py`(`prismatoid` -> NVDA)와 단일 공유 `synthizer` HRTF 컨텍스트(`enhanced_beacon/`, `spatial_beacon.py`, `horizon_beacon.py`, `combat_audio.py`, `combat_sfx.py`).
    - 사용자 제어 및 커뮤니티 기여: `dashboard.py`(`/` 모달 대시보드 + 23개 함선 제어: 게임 바인딩 22개 + 도약 후 항성 안전 토글 1개), `keyboard_preset.py`(`EliteAccessKeyboard` v2), `launcher_window.py`·`launcher_tabs.py`(통합 엘리트 런처 탭 포함 `wxPython` GUI), `eddn_contributor.py`·`eddn_schemas.py`(기본 꺼짐 Live 4.x EDDN 업로더), `i18n.py`(한/영).
 

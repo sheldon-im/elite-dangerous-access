@@ -25,6 +25,7 @@ Everything below is available now in the Live ship game (**Elite Dangerous: Hori
    - Main Menu, Options and key bindings, New Commander setup, all four Cockpit Panels, Station Services (**Mission Board**, **Commodities Market**, **Outfitting**, **Shipyard**, **Contacts**, **Livery**, **Codex**), **Galaxy Map** and **System Map** (system search, route plotting, filters, system cards), and the Insurance / Redeploy screen.
 2. **Flight, Hyperspace & Supercruise:**
    - 3D directional audio beacon for destinations and cargo scooping, 3D proximity and obstacle soundscapes, Supercruise 7-second deceleration coaching, `SAFE DISENGAGE READY` alerts, route and fuel checks, and automatic post-jump star safety (0% arrival dethrottle + automatic 3D beacon).
+   - Full Spectrum System Scanner (`FSS`): speech, beacon ticks, and tones for tuning, aiming, and identifying the signals of a system.
 3. **Docking & Planetary Surface Ports:**
    - 7.5 km docking-range callouts, smooth **Advanced Docking Computer** use, manual landing-pad alignment (`Left Alt + L`) inside stations and on exterior pads once docking is granted, and planetary **Orbital Cruise**, **Glide**, altitude/gravity, and horizon audio cues for surface starports.
 4. **Manual Space Combat & Emergencies:**
@@ -53,8 +54,8 @@ Everything below is available now in the Live ship game (**Elite Dangerous: Hori
 
 ## 4. Planned Gameplay Activities
 
-1. **Deep Exploration (FSS & DSS):**
-   - Audio and speech guidance for Full Spectrum System Scanner (`FSS`) frequency tuning, signal discovery, body identification, and Detailed Surface Scanner (`DSS`) probe aiming and mapping coverage.
+1. **Surface Mapping (DSS):**
+   - Audio and speech guidance for Detailed Surface Scanner (`DSS`) probe aiming and mapping coverage.
 2. **Surface Recon Vehicle (SRV):**
    - SRV cockpit instruments, Wave Scanner sound and speech guidance, slope/roll warnings, turret aiming, and surface material scooping.
 3. **Asteroid Mining & Refining:**

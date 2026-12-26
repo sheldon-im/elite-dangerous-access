@@ -12,6 +12,7 @@ from typing import Any, Mapping
 
 from .accessibility import AccessibilityEngine, FOCUS, INFO, WARNING
 from .dashboard import SCOOPABLE_STAR_CLASSES, find_module_issues, format_module_label
+from .exploration_speech import ExplorationSpeech
 from .i18n import format_credits, format_tons, pick, plural_en, t
 from .post_jump_avoidance_helpers import format_post_jump_arrival_lead
 from .protocol import Observation, SpeechMessage
@@ -163,6 +164,7 @@ class ShipOperationFeedback:
 
     def __init__(self, engine: AccessibilityEngine) -> None:
         self.engine = engine
+        self.exploration = ExplorationSpeech(engine)
         self._seeded_status = False
         self._prev_bools: dict[str, bool] = {}
         self._prev_pips: tuple[float, float, float] | None = None
@@ -480,7 +482,7 @@ class ShipOperationFeedback:
         return messages
 
     def _on_journal(self, event: str | None, data: Mapping[str, Any], *, verbosity: str) -> list[SpeechMessage]:
-        messages: list[SpeechMessage] = []
+        messages = self.exploration.on_journal(event, data, verbosity=verbosity)
         if event == 'LoadGame':
             self._post_interdiction_escape_armed = False
             self._after_star_emergency_exit = False
