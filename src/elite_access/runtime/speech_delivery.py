@@ -556,6 +556,9 @@ class SpeechDeliveryMixin:
                 pass
             self.compass_align = None
         self._drain_queue(self._escape_aligned_queue)
+        close_fss = getattr(self, '_close_fss', None)
+        if callable(close_fss):
+            close_fss()
         if self.docking_beacon is not None:
             try:
                 self.docking_beacon.close()

@@ -519,6 +519,7 @@ class PollLoopMixin:
         self._poll_flight_monitor()
         self._poll_attitude_monitor()
         self._poll_docking_monitor()
+        self._poll_fss_speech()
         self._poll_combat_survival_monitor()
         self._poll_combat_tactical_monitor()
         self._poll_escape_aligned()

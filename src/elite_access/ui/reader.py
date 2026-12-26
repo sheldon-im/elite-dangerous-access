@@ -32,6 +32,7 @@ class _DefaultScaleformReader:
         self._kept_radar = None  # where the radar was, for when only the collector restarts
         self._data_hub = None
         self._universe_hub = None
+        self._fss_screen = self._fss_signals = None
         self._collector_sha: str | None = None
         self._ds_context_cache: dict[tuple[str | None, str], tuple[tuple[str, ...], float | None]] = {}
         self._ds_context_root_class: str | None = None
@@ -86,6 +87,7 @@ class _DefaultScaleformReader:
                 self._data_hub.invalidate()
             if self._universe_hub is not None:
                 self._universe_hub.invalidate()
+            self._fss_screen = self._fss_signals = None
         return self._session, self._cache
 
     def read_focus(self, context: ProductContext, *, gui_focus: int | None, should_abort=None):
@@ -281,6 +283,10 @@ class _DefaultScaleformReader:
             if snapshot is not None:
                 return snapshot, time.monotonic_ns()
         return None
+
+    def read_fss(self, context: ProductContext, *, with_text: bool = True):
+        from .fss_polling import read_fss_from_reader
+        return read_fss_from_reader(self, context, with_text=with_text)
 
     def _ensure_ship_hub(self):
         if self._ship_hub is None:
@@ -771,6 +777,7 @@ class _DefaultScaleformReader:
         if self._universe_hub is not None:
             self._universe_hub.invalidate()
             self._universe_hub = None
+        self._fss_screen = self._fss_signals = None
         if session is None:
             self._close_pending = False
             return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='ui_provider_collector_not_opened')
