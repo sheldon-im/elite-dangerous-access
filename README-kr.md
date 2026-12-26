@@ -55,7 +55,7 @@ Python이나 개발 도구를 따로 설치할 필요가 없습니다.
 
 1. [GitHub Releases](https://github.com/sheldon-im/elite-dangerous-access/releases)에서 최신 `EliteDangerousAccess-v<버전>-win64-portable.zip`을 내려받습니다.
 2. Windows 10/11(64비트)의 원하는 폴더에 압축을 풉니다.
-3. **NVDA**를 켠 상태에서 폴더 안의 `EliteDangerousAccess.bat`를 실행합니다. **엘리트 런처** 탭에서 Steam으로 Frontier 런처를 열어 원하는 게임 버전(Odyssey 보유 시 **Elite Dangerous: Horizons** 권장)을 선택한 뒤 실행하거나, 이미 실행 중인 게임에 바로 연결할 수 있습니다.
+3. **NVDA**를 켠 상태에서 폴더 안의 `EliteDangerousAccess.bat`를 실행합니다. **엘리트 런처** 탭에서 Steam으로 Frontier 런처를 열어 원하는 게임 버전(Odyssey 보유 시 **Elite Dangerous: Horizons** 권장)을 선택한 뒤 실행하거나, 이미 실행 중인 게임에 바로 연결할 수 있습니다. Steam 사용자는 `Shift+Tab`으로 키보드 포커스가 잠기지 않도록 Steam 게임 속성에서 **Steam 오버레이**를 먼저 꺼 주세요.
 
 플레이를 마친 뒤 `Ctrl + Alt + F12`를 누르거나 실행기 창을 닫으면(`Alt + F4`) 접근성 모드만 안전하게 종료되며 게임은 그대로 유지됩니다.
 

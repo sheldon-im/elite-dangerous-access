@@ -55,7 +55,7 @@ No extra software or programming tools are required:
 
 1. Download the latest `EliteDangerousAccess-v<version>-win64-portable.zip` from [GitHub Releases](https://github.com/sheldon-im/elite-dangerous-access/releases).
 2. Extract the ZIP to any folder on Windows 10/11 (64-bit).
-3. Start **NVDA** and double-click `EliteDangerousAccess.bat`. From the **Elite Launcher** tab, open Frontier Launcher via Steam, choose your game version (select **Elite Dangerous: Horizons** if your account owns Odyssey), and press Play—or let the mod attach automatically if Elite Dangerous is already running.
+3. Start **NVDA** and double-click `EliteDangerousAccess.bat`. From the **Elite Launcher** tab, open Frontier Launcher via Steam, choose your game version (select **Elite Dangerous: Horizons** if your account owns Odyssey), and press Play—or let the mod attach automatically if Elite Dangerous is already running. Steam players should disable the **Steam Overlay** in Steam game properties first so `Shift+Tab` cannot trap keyboard focus.
 
 When you are finished, press `Ctrl + Alt + F12` or close the launcher window (`Alt + F4`). Elite Dangerous stays open and untouched.
 
