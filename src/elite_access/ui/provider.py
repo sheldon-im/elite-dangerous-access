@@ -255,11 +255,11 @@ class UIProvider(
         kind = getattr(snapshot, 'screen_kind', None)
         snap_gf = getattr(snapshot, 'gui_focus', None)
         if gui_focus is None:
-            return kind not in ('cockpit_panel', 'station_service', 'map_ui', 'codex')
+            return kind not in ('cockpit_panel', 'station_service', 'map_ui', 'codex') and snap_gf in (None, 0)
         if gui_focus in (1, 2, 3, 4):
             return kind == 'cockpit_panel' and snap_gf == gui_focus
         if gui_focus == 5:
-            return kind == 'station_service'
+            return kind == 'station_service' or (kind == 'generic_ui' and snap_gf == 5)
         if gui_focus in (6, 7, 8):
             return kind == 'map_ui'
         if gui_focus == 11:

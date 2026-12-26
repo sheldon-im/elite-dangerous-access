@@ -13,14 +13,19 @@ from native.scaleform.focus_format import _resolve_section_or_popup
 from native.scaleform.focus_popups import (
     _LINEAR_FOCUS_HANDLER_FIELDS,
     _check_hud_popup_focus,
+    _detect_linear_focus_handler_field,
 )
 from native.scaleform.focus_walk import _walk_focus_tree
-from native.scaleform.labels import _short_class_name
+from native.scaleform.labels import (
+    ROOT_PRIORITY,
+    _is_interactive_control_class,
+    _is_list_container_class,
+    _short_class_name,
+)
 from native.scaleform.memory import (
     _cached_class_name,
     _display_node_with_name,
     _io_read_many,
-    _read_field_fast,
     _read_fields_fast,
     _resolve_slot_offset,
 )
@@ -35,6 +40,7 @@ _resolve_focus_manager_for_root = _ORIG_RESOLVE_FM
 from native.scaleform.screens._batch import _batch_menu_strings
 from native.scaleform.screens.fire_groups import check_fire_group_row_focus
 from native.scaleform.screens.text_input import _is_text_input_control
+from native.scaleform.screens.widgets import _is_outer_layout_wrapper
 
 
 _DISPLAY_AS3_VTABLES = (0x04ec3fe0, 0x04ec3e78)
@@ -518,7 +524,7 @@ def _read_focus_via_focus_manager(
         graph, foc_obj,
         (('_isFocused', 'boolean'), ('_focused', 'boolean'),
          ('_isCurrentFocus', 'boolean'),
-         ('_infocus', 'boolean'), ('_editing', 'boolean'),
+         ('_infocus', 'boolean'), ('_inFocus', 'boolean'), ('_editing', 'boolean'),
          ('_isChildFocused', 'boolean'), ('_focusedIndex', 'int32')),
         cache,
     )
@@ -529,8 +535,8 @@ def _read_focus_via_focus_manager(
         f_self = fvals['_isCurrentFocus']
     if f_self is None:
         f_self = fvals['_infocus']
-    if f_self is None and _short_class_name(foc_cls) == 'RefineryButton':
-        f_self = _read_field_fast(graph, foc_obj, '_inFocus', 'boolean', cache)
+    if f_self is None:
+        f_self = fvals['_inFocus']
     if f_self is not True and fvals['_editing'] is True:
         f_self = True
     if f_self is None and _is_text_input_control(graph, foc_node, foc_obj, foc_cls, cache):
@@ -558,16 +564,18 @@ def _read_focus_via_focus_manager(
         return res_hit
 
     short_cls = _short_class_name(foc_cls)
-    if short_cls in _LINEAR_FOCUS_HANDLER_FIELDS:
+    lh_field, lh_known = _detect_linear_focus_handler_field(graph, foc_obj, short_cls, cache)
+    if lh_field is not None and (lh_known or f_self is not True):
         hp_hit = _check_hud_popup_focus(
             graph, foc_node, foc_obj, cache=cache,
             section_name=section_name, section_label=section_label, popup_label=popup_label,
-            handler_field=_LINEAR_FOCUS_HANDLER_FIELDS[short_cls],
+            handler_field=lh_field,
             short_cls=short_cls, root_class=root_class,
             ancestors=ancestors, focused_index=focused_index,
-            hud_popup_seen=hud_popup_seen,
+            hud_popup_seen=(hud_popup_seen if lh_known else None),
             focus_locked=gate_state['focus_locked'],
             focus_locked_above=gate_state['focus_locked_above'],
+            allow_fallback=lh_known,
         )
         if hp_hit is not None:
             return _attach_gate(hp_hit)
@@ -583,6 +591,36 @@ def _read_focus_via_focus_manager(
             section_name=section_name, section_label=section_label,
             popup_label=popup_label, focused_index=focused_index,
         ))
+    fg_row = next(
+        ((idx, a_node) for idx in range(len(ancestors) - 1, -1, -1)
+         for a_node, a_cls in (ancestors[idx],)
+         if _short_class_name(a_cls) == 'FireGroupRow'),
+        None,
+    )
+    if fg_row is not None:
+        fg_idx, fg_node = fg_row
+        return _attach_gate(check_fire_group_row_focus(
+            graph, fg_node, cache=cache, ancestors=ancestors[:fg_idx],
+            section_name=section_name, section_label=section_label,
+            popup_label=popup_label, focused_index=focused_index,
+        ))
+    if short_cls == 'FireGroupSelector':
+        return None
+
+    is_list_container = _is_list_container_class(short_cls)
+    if is_list_container:
+        walk_hit = _walk_focus_tree(
+            graph, foc_node, cache=cache, root_class=root_class,
+            in_focus_scope=True,
+            section_name=section_name, section_label=section_label,
+            popup_label=popup_label, focused_index=focused_index,
+            ancestors=ancestors, section_seen=section_seen,
+            hud_popup_seen=hud_popup_seen,
+            focus_locked=gate_state['focus_locked'],
+            focus_locked_above=gate_state['focus_locked_above'],
+        )
+        if walk_hit is not None:
+            return _attach_gate(walk_hit)
 
     if f_self is True:
         hit = _extract_focused_node_hit(
@@ -598,11 +636,10 @@ def _read_focus_via_focus_manager(
         if hit is not None:
             return _attach_gate(hit)
 
-    if f_child is True or short_cls in (
-        'VerticleScrollingList', 'ScrollingList', 'HorizontalScrollingList',
-        'HMenu', 'VMenu', 'List', 'PopUp', 'ModuleManagementPopup', 'RefineryBinsPanel',
-    ):
-        return _attach_gate(_walk_focus_tree(
+    if (not is_list_container) and (f_child is True or short_cls in (
+        'PopUp', 'ModuleManagementPopup', 'RefineryBinsPanel',
+    )):
+        walk_hit = _walk_focus_tree(
             graph, foc_node, cache=cache, root_class=root_class,
             in_focus_scope=True,
             section_name=section_name, section_label=section_label,
@@ -611,5 +648,31 @@ def _read_focus_via_focus_manager(
             hud_popup_seen=hud_popup_seen,
             focus_locked=gate_state['focus_locked'],
             focus_locked_above=gate_state['focus_locked_above'],
-        ))
+        )
+        if walk_hit is not None:
+            return _attach_gate(walk_hit)
+    # Fail-closed fallback for unregistered generic_ui roots only: FocusManager._currentFocus is
+    # Scaleform's authoritative focus target. Registered screens rely on verified _walk_focus_tree
+    # / parent-delegated handlers when FocusManager lands on a slotless child (f_self is None).
+    has_parent_focus_handler = any(
+        _short_class_name(a_cls) in _LINEAR_FOCUS_HANDLER_FIELDS
+        for _a, a_cls in ancestors
+    )
+    if (f_self is None
+            and (not root_class or root_class not in ROOT_PRIORITY)
+            and not has_parent_focus_handler
+            and not _is_outer_layout_wrapper(foc_cls)
+            and _is_interactive_control_class(short_cls)):
+        hit = _extract_focused_node_hit(
+            graph, foc_node, foc_obj, foc_cls,
+            cache=cache, root_class=root_class,
+            section_name=section_name, section_label=section_label,
+            popup_label=popup_label, focused_index=focused_index,
+            ancestors=ancestors,
+            start_node=(ancestors[0][0] if (root_class == 'MapUIApp' and ancestors) else None),
+            focus_locked=gate_state['focus_locked'],
+            focus_locked_above=gate_state['focus_locked_above'],
+        )
+        if hit is not None:
+            return _attach_gate(hit)
     return None

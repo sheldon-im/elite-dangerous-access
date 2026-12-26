@@ -296,10 +296,10 @@ _NAMED_TEXT_SKIP_NAMES = frozenset({
 })
 
 
-def _collect_named_texts(graph: DiscoveryPacket, node: dict, *, max_nodes: int = 48) -> list[tuple[str, str]]:
-    out: list[tuple[str, str]] = []
-    queue = [node]
-    seen: set[int] = set()
+def _collect_named_texts(
+    graph: DiscoveryPacket, node: dict, *, max_nodes: int = 48, truncated_out: list[bool] | None = None,
+) -> list[tuple[str, str]]:
+    out, queue, seen, clipped = [], [node], set(), False
     while queue and len(seen) < max_nodes:
         cur = queue.pop(0)
         addr = cur['address']
@@ -327,11 +327,16 @@ def _collect_named_texts(graph: DiscoveryPacket, node: dict, *, max_nodes: int =
                 children = ()
             added = 0
             for ch in children[:96]:
-                if ch['address'] not in seen and ch.get('name') not in _NAMED_TEXT_SKIP_NAMES:
+                if (ch['address'] not in seen and ch.get('own_visible') is not False
+                        and ch.get('kind') in ('text', 'container')
+                        and ch.get('name') not in _NAMED_TEXT_SKIP_NAMES):
+                    if added >= 32:
+                        clipped = True
+                        break
                     queue.append(ch)
                     added += 1
-                    if added >= 32:
-                        break
+    if truncated_out is not None and (clipped or (queue and len(seen) >= max_nodes)):
+        truncated_out.append(True)
     return out
 
 

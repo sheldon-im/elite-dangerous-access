@@ -225,13 +225,13 @@ class TransitionsMixin:
         wait_s: float | None = None
         root_cls = getattr(snapshot, 'root_class', None)
         ctl_cls = (getattr(snapshot, 'control_class', None) or '').rsplit('::', 1)[-1]
-        if root_cls in (
+        if (root_cls in (
             'ShipShop2App',
             'StationContactApp',
             'Outfitting3App',
             'MissionBoardApp',
             'Squadrons2App',
-        ):
+        ) or getattr(snapshot, 'screen_kind', None) == 'generic_ui'):
             entered_root = prev_obs is None or getattr(prev_obs, 'root_class', None) != root_cls
             if entered_root:
                 ctl_name = getattr(snapshot, 'control_name', None)

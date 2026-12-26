@@ -217,10 +217,15 @@ def _read_active_ui_focus_once(
     aborted = False
     failed = False
     anchor_raced = False
+    fast_hit = False
     try:
         chosen = _select_active_root(io, session.module_base, gui_focus=gui_focus, cache=cache)
         if chosen is not None:
             _prio, cls, screen_kind, screen_label, graph, chain, root = chosen
+            pre_hit = getattr(io, '_pre_extracted_focus_hit', None)
+            if isinstance(pre_hit, dict):
+                hit = pre_hit
+            fast_hit = bool(getattr(io, '_active_root_fast_hit', False))
             resolved_screen_label = screen_label
             map_is_system = False
             if cls == 'MapUIApp':
@@ -435,7 +440,7 @@ def _read_active_ui_focus_once(
                 control_class=cls,
                 texts=status_texts,
                 description=dialog_extra_desc,
-                gui_focus=gui_focus if screen_kind in ('cockpit_panel', 'station_service', 'map_ui', 'codex') else None,
+                gui_focus=gui_focus if screen_kind in ('cockpit_panel', 'station_service', 'map_ui', 'codex', 'generic_ui') else None,
                 validated=True,
                 elapsed_ms=packet_end.get('elapsed_ms', 0),
                 request_count=io.count,
@@ -475,6 +480,8 @@ def _read_active_ui_focus_once(
                 elapsed_ms=packet_end.get('elapsed_ms', 0),
                 request_count=io.count,
             ), False
+        if fast_hit and cache is not None:
+            cache.active_root_fast = None
         return None, False
 
     texts = hit['texts']
@@ -517,10 +524,11 @@ def _read_active_ui_focus_once(
         texts=texts,
         description=description,
         focused_index=hit['focused_index'],
+        list_count=hit.get('list_count'),
         enabled=hit['enabled'],
         toggled=hit['toggled'],
         expanded=hit['expanded'],
-        gui_focus=gui_focus if screen_kind in ('cockpit_panel', 'station_service', 'map_ui', 'codex') else None,
+        gui_focus=gui_focus if screen_kind in ('cockpit_panel', 'station_service', 'map_ui', 'codex', 'generic_ui') else None,
         validated=True,
         elapsed_ms=packet_end.get('elapsed_ms', 0),
         request_count=io.count,

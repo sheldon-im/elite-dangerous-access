@@ -23,8 +23,9 @@ from native.scaleform.focus_format import (
 )
 from native.scaleform.focus_list import _resolve_scrolling_list_index
 from native.scaleform.labels import (
-    POPUP_LABELS, _ROW_CLASS_HINTS, _STEPPER_CLASSES,
-    _control_fallback_label, _is_interactive_control_class, _short_class_name,
+    POPUP_LABELS, ROOT_PRIORITY, _ROW_CLASS_HINTS,
+    _control_fallback_label, _is_interactive_control_class, _is_slider_class,
+    _is_stepper_class, _short_class_name,
 )
 from native.scaleform.memory import _read_field_fast, _read_fields_fast
 from native.scaleform.models import UIReadAborted, UISessionCache
@@ -38,6 +39,7 @@ from native.scaleform.screens.cockpit_panels import (
     _peek_landing_popup_context, _peek_role_panel_screen_title,
 )
 from native.scaleform.screens.death_rebuy import _peek_death_insurance_context
+from native.scaleform.screens.generic_layout import enrich_generic_ui_layout
 from native.scaleform.screens.location_details import _peek_location_details_focus
 from native.scaleform.screens.map_focus_zones import extract_map_focus_context
 from native.scaleform.screens.map_panels import _peek_map_button_details, _peek_map_rhs_summary
@@ -67,7 +69,7 @@ from native.scaleform.screens.station_services import (
 )
 from native.scaleform.screens.text_input import _extract_text_input_context, _is_text_input_control
 from native.scaleform.screens.widgets import (
-    _LOCATION_BTN_TO_LABEL, _SLIDER_CLASSES, _peek_location_panel_button_label,
+    _LOCATION_BTN_TO_LABEL, _peek_location_panel_button_label,
     _peek_subpanel_active_title, _peek_subpanel_empty_notice,
     _read_numeric_stepper_texts, _read_slider_texts,
 )
@@ -200,14 +202,14 @@ def _extract_focused_node_hit(
                     pass
                 break
         texts, description = _order_and_clean_texts(named_texts)
-    elif short_cls in _STEPPER_CLASSES:
+    elif _is_stepper_class(short_cls):
         step_texts = _read_numeric_stepper_texts(graph, node, obj, cache)
         if step_texts:
             texts, description = step_texts, None
         else:
             named_texts = _collect_named_texts(graph, node, max_nodes=48)
             texts, description = _order_and_clean_texts(named_texts)
-    elif short_cls in _SLIDER_CLASSES:
+    elif _is_slider_class(short_cls):
         slider_texts = _read_slider_texts(graph, node, obj, ancestors, cache)
         if slider_texts:
             texts, description = slider_texts, None
@@ -217,8 +219,11 @@ def _extract_focused_node_hit(
     elif short_cls in _TABULAR_CONTAINER_CLASSES:
         texts, description = _collect_structured_texts(graph, node, max_nodes=160)
     else:
-        named_texts = _collect_named_texts(graph, node, max_nodes=48)
+        trunc: list[bool] = []
+        named_texts = _collect_named_texts(graph, node, max_nodes=48, truncated_out=trunc)
         texts, description = _order_and_clean_texts(named_texts)
+        if not texts and not description and trunc:
+            texts, description = _collect_structured_texts(graph, node, max_nodes=160)
 
     # Fix 1a-outfitting: Outfitting3App ShopItem / ButtonWithDescription / ShopGroupButton / ShopCategoryItem / ItemSlot / SortOnComboBox / Popups.
     outfitting_slot_enabled: bool | None = None
@@ -516,13 +521,13 @@ def _extract_focused_node_hit(
     if not texts and not has_ctrl_fallback and _is_interactive_control_class(short_cls):
         dc = read_control_data_context(graph, obj, cache)
         if dc:
-            for dk in ('label', 'title', 'tooltip'):
+            for dk in ('label', 'title', 'name', 'displayName', 'header', 'heading', 'text', 'tooltip'):
                 dv = _clean_text_token(dc.get(dk))
                 if dv:
                     texts = (dv,)
                     break
             if not description:
-                for dk in ('tooltipDescription', 'description'):
+                for dk in ('tooltipDescription', 'description', 'subtitle', 'subTitle'):
                     dv = _clean_text_token(dc.get(dk))
                     if dv and dv not in texts:
                         description = dv
@@ -672,6 +677,22 @@ def _extract_focused_node_hit(
     if focused_index is None and ancestors:
         focused_index = _resolve_scrolling_list_index(graph, node, short_cls, ancestors, cache)
 
+    list_count: int | None = None
+    if root_class and root_class not in ROOT_PRIORITY and ancestors:
+        gen_ctx = enrich_generic_ui_layout(
+            graph, node, short_cls, ancestors,
+            section_name=section_name, section_label=section_label, popup_label=popup_label,
+            texts=texts, description=description, focused_index=focused_index,
+            reader_lines=reader_lines, cache=cache,
+        )
+        section_name = gen_ctx['section_name']
+        section_label = gen_ctx['section_label']
+        popup_label = gen_ctx.get('popup_label', popup_label)
+        texts = gen_ctx['texts']
+        description = gen_ctx['description']
+        reader_lines = gen_ctx['reader_lines']
+        list_count = gen_ctx['list_count']
+
     companion_desc, companion_texts = resolve_companion_input_context(
         graph, node, short_cls, ancestors, cache,
         focus_locked=focus_locked, focus_locked_above=focus_locked_above,
@@ -752,6 +773,7 @@ def _extract_focused_node_hit(
             'texts': texts,
             'description': description,
             'focused_index': focused_index,
+            'list_count': list_count,
             'enabled': enabled,
             'toggled': toggled,
             'expanded': expanded,

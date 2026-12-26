@@ -23,6 +23,7 @@ from native.scaleform.focus_format import _clean_text_token, _order_and_clean_te
 from native.scaleform.labels import (
     _CONTAINER_CLASS_HINTS,
     _NON_INTERACTIVE_CHROME_HINTS,
+    _SLIDER_CLASSES,
     _short_class_name,
 )
 from native.scaleform.memory import (
@@ -422,17 +423,6 @@ def _read_numeric_stepper_texts(
     if val_str:
         out.append(val_str)
     return tuple(out)
-
-
-_SLIDER_CLASSES = frozenset({
-    'SliderBase',
-    'HSlider',
-    'VSlider',
-    'Slider',
-    'SliderItemRenderer',
-    'NavSlider',
-    'SliderOption',
-})
 
 
 def _read_slider_texts(

@@ -24,6 +24,7 @@ from native.scaleform.memory import (
     _read_field_fast,
     _read_fields_fast,
     _read_plain_ref_ptr,
+    _resolve_slot_offset,
 )
 from native.scaleform.models import UIReadAborted, UISessionCache
 from native.scaleform.screens._batch import _batch_from_display, _read_refs_or_child_texts_batch
@@ -48,6 +49,7 @@ def _read_hud_popup_focused_ref(
             return None, None
     ih_res = _read_plain_ref_ptr(
         graph, popup_obj['as3'], popup_obj['owner_slot'], popup_obj['traits'], handler_field, cache,
+        storage_kinds=('reference_wrapper', 'object_pointer'),
     )
     if ih_res is None:
         return None, None
@@ -75,7 +77,8 @@ def _read_hud_popup_focused_ref(
             else:
                 for cont in cat.get('containers', ()):
                     for slot in cont.get('slots', ()):
-                        if slot.get('name') == '_focusedItem' and slot.get('storage') == 'reference_wrapper':
+                        if (slot.get('name') == '_focusedItem'
+                                and slot.get('storage') in ('reference_wrapper', 'object_pointer')):
                             fi_off = slot.get('offset_or_index')
                             break
                     if fi_off is not None:
@@ -113,6 +116,49 @@ _LINEAR_FOCUS_HANDLER_FIELDS: dict[str, str] = {
     'RefineryBinsPanel': '_focusInputHandler',
     'HorizontalScrollingList': '_ListLinearFocusInputHandler',
 }
+_GENERIC_LINEAR_FOCUS_HANDLER_SLOTS: tuple[str, ...] = (
+    '_focusInputHandler',
+    '_inputHandler',
+    'inputHandler',
+    '_ListLinearFocusInputHandler',
+    'focusInputHandler',
+)
+_HANDLER_STORAGE_KINDS: tuple[str, ...] = ('reference_wrapper', 'object_pointer')
+
+
+def _detect_linear_focus_handler_field(
+    graph: DiscoveryPacket,
+    obj: dict | None,
+    short_cls: str | None,
+    cache: UISessionCache | None,
+) -> tuple[str | None, bool]:
+    """Return (handler_field_name, is_known_class) for ListLinearFocusInputHandler containers."""
+    if short_cls and short_cls in _LINEAR_FOCUS_HANDLER_FIELDS:
+        return _LINEAR_FOCUS_HANDLER_FIELDS[short_cls], True
+    if obj is None:
+        return None, False
+    if hasattr(graph, 'ensure_catalog'):
+        traits = obj.get('traits')
+        if type(traits) is not int:
+            return None, False
+        if cache is not None and traits in cache.cataloged_traits:
+            for fld in _GENERIC_LINEAR_FOCUS_HANDLER_SLOTS:
+                for kind in _HANDLER_STORAGE_KINDS:
+                    if (traits, fld, kind) in cache.field_offsets:
+                        return fld, False
+            return None, False
+        for fld in _GENERIC_LINEAR_FOCUS_HANDLER_SLOTS:
+            for kind in _HANDLER_STORAGE_KINDS:
+                if _resolve_slot_offset(graph, obj, fld, kind, cache) is not None:
+                    return fld, False
+        return None, False
+    refs_map = getattr(graph, '_refs', None)
+    as3_ptr = obj.get('as3')
+    if isinstance(refs_map, dict) and as3_ptr is not None:
+        for fld in _GENERIC_LINEAR_FOCUS_HANDLER_SLOTS:
+            if (as3_ptr, fld) in refs_map:
+                return fld, False
+    return None, False
 
 
 def _read_module_management_popup_title(
@@ -250,6 +296,7 @@ def _check_hud_popup_focus(
     _nest_depth: int = 0,
     focus_locked: bool = False,
     focus_locked_above: int | None = None,
+    allow_fallback: bool = True,
 ) -> dict[str, Any] | None:
     """Resolve focused item inside ListLinearFocusInputHandler containers.
 
@@ -530,6 +577,8 @@ def _check_hud_popup_focus(
         dnode, dobj, dcls = direct_focused_match
         matched = (None, dnode, dobj, dcls)
     if matched is None:
+        if not allow_fallback:
+            return None
         if hud_popup_seen is not None:
             fb_hit = _build_hp_hit(0, items[0][0], items[0][2]) if items else None
             hud_popup_seen.append({'popup_label': title_label, 'fallback_hit': fb_hit})

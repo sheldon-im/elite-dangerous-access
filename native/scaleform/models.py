@@ -18,6 +18,7 @@ class UIFocusSnapshot:
     texts: tuple[str, ...]
     description: str | None = None
     focused_index: int | None = None
+    list_count: int | None = None
     enabled: bool | None = None
     toggled: bool | None = None
     expanded: bool | None = None
@@ -79,6 +80,7 @@ class UIFocusSnapshot:
             'texts': list(self.texts),
             'description': self.description,
             'focused_index': self.focused_index,
+            'list_count': self.list_count,
             'enabled': self.enabled,
             'toggled': self.toggled,
             'expanded': self.expanded,
@@ -130,6 +132,7 @@ class UISessionCache:
         self.focus_managers: dict[int, dict[str, Any] | None] = {}
         self.root_managers: dict[int, dict[str, Any] | None] = {}
         self.ancestor_chains: dict[tuple[int, int], dict[str, Any]] = {}
+        self.generic_sections: dict[tuple[int, int], tuple[float, Any]] = {}
         self.hud_roots_fast: dict[str, dict[str, Any]] = {}
         # Last reading of all Fire Groups rows: key, time, rows and summary lines (screens/fire_groups.py).
         self.fire_groups: tuple | None = None
@@ -172,6 +175,8 @@ class UISessionCache:
         if old_root is not None and old_root not in self.resource_roots.values():
             self._root_to_holder.pop(old_root, None)
             self._discard_pending_root(old_root)
+            for k in [key for key in self.generic_sections if key[0] == old_root]:
+                self.generic_sections.pop(k, None)
 
     def _drop_hud_roots_for(self, *, resource: int | None = None, holder: int | None = None) -> None:
         for k in [
@@ -250,7 +255,8 @@ class UISessionCache:
             if unscoped or not pending_holders:
                 self.hud_roots_fast.clear()
                 for col in (self.class_names, self.unqualified_traits, self.field_offsets, self.cataloged_traits,
-                            self.focus_managers, self.root_managers, self.ancestor_chains, self._trait_holders, self._pending_trait_roots):
+                            self.focus_managers, self.root_managers, self.ancestor_chains, self.generic_sections,
+                            self._trait_holders, self._pending_trait_roots):
                     col.clear()
                 return
             target_holders = pending_holders
