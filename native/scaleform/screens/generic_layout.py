@@ -21,21 +21,25 @@ from elite_access.native_client import NativeReadError
 from native.menu_discovery import DiscoveryPacket
 from native.menu_watch_probe import PacketAnchorChanged
 from native.scaleform._i18n import _pick
-from native.scaleform.dom import _collect_structured_texts, _safe_from_display
+from native.scaleform.dom import _collect_structured_texts, _read_ref_or_child_text, _safe_from_display
 from native.scaleform.focus_format import _clean_text_token, _looks_like_description_sentence
-from native.scaleform.labels import _is_interactive_control_class, _short_class_name
+from native.scaleform.labels import (
+    POPUP_LABELS,
+    _is_interactive_control_class,
+    _is_list_container_class,
+    _short_class_name,
+)
 from native.scaleform.memory import _cached_class_name
 from native.scaleform.models import UIReadAborted, UISessionCache
 
-_LIST_CONTAINER_CLASSES = frozenset({
-    'VMenu', 'HMenu', 'ScrollingList', 'VerticleScrollingList',
-    'HorizontalScrollingList', 'List',
-})
-_INTERACTIVE_HEADER_REJECT_CLASSES = _LIST_CONTAINER_CLASSES | frozenset({
+_INTERACTIVE_HEADER_REJECT_CLASSES = frozenset({
     'Button', 'ToggleButton', 'CheckBox', 'RadioButton', 'ComboBox',
     'InputField', 'SearchInputField', 'Slider', 'NumericStepper',
     'RightPanel', 'LeftPanel', 'VDataPane', 'HWrapDataPane', 'ScrollPane',
 })
+_POPUP_SUFFIXES = ('Popup', 'PopUp', 'Dialog', 'Modal')
+_POPUP_TITLE_FIELDS = ('titleField', 'title', 'headerLabel', 'popupHeader', 'header')
+_POPUP_SUFFIX_RE = re.compile(r'(?:Popup|PopUp|Dialog|Modal)$')
 _CHROME_CLASS_SUFFIXES = (
     'Skin', 'Shape', 'Spacer', 'Rule', 'Asset', 'Image',
     'ScrollBar', 'Spinner', 'Gradient', 'Divider', 'StripedBox',
@@ -137,6 +141,7 @@ def _contains_interactive_descendant(
         if short:
             if (
                 short in _INTERACTIVE_HEADER_REJECT_CLASSES
+                or _is_list_container_class(short)
                 or short.endswith('ItemRenderer')
                 or short.endswith('Button')
             ):
@@ -201,7 +206,8 @@ def _resolve_generic_section_context(
     if not ancestors:
         return None, None, None, ()
     root_addr = ancestors[0][0]['address']
-    anchor_addr = ancestors[-1][0]['address']
+    parent_short_top = _short_class_name(ancestors[-1][1])
+    anchor_addr = ancestors[-1][0]['address'] if _is_list_container_class(parent_short_top) else node['address']
     now = time.monotonic()
     sec_cache = getattr(cache, 'generic_sections', None) if cache is not None else None
     cache_key = (root_addr, anchor_addr)
@@ -216,7 +222,7 @@ def _resolve_generic_section_context(
         parent_node, parent_cls = ancestors[idx]
         parent_short = _short_class_name(parent_cls)
         branch_addr = ancestors[idx + 1][0]['address'] if idx + 1 < len(ancestors) else node['address']
-        if parent_short in _LIST_CONTAINER_CLASSES:
+        if _is_list_container_class(parent_short):
             continue
 
         # Detect horizontal container directly OR via Scaleform's anonymous inner content Sprite under HBox.
@@ -322,11 +328,11 @@ def _is_companion_action_bar(graph: DiscoveryPacket, node: dict, cache: UISessio
     if 'button' in low_name or low_name.endswith('btns'):
         return True
     short = _node_short_class(graph, node, cache)
-    if short in _LIST_CONTAINER_CLASSES or short.endswith('Button'):
+    if _is_list_container_class(short) or short.endswith('Button'):
         return True
     for ch in _visible_content_children(graph, node, cache, limit=8):
         cshort = _node_short_class(graph, ch, cache)
-        if cshort in _LIST_CONTAINER_CLASSES or cshort.endswith('Button'):
+        if _is_list_container_class(cshort) or cshort.endswith('Button'):
             return True
     return False
 
@@ -340,7 +346,7 @@ def _peek_generic_companion_panel(
     """Read matching sibling split-pane details -> (prefix_titles, suffix_facts, reader_lines)."""
     if not item_texts or not ancestors:
         return (), (), ()
-    in_list = any(_short_class_name(cls) in _LIST_CONTAINER_CLASSES for _n, cls in ancestors[-4:])
+    in_list = any(_is_list_container_class(_short_class_name(cls)) for _n, cls in ancestors[-4:])
     if not in_list:
         return (), (), ()
 
@@ -367,8 +373,9 @@ def _peek_generic_companion_panel(
 
     # Unwrap Scaleform's anonymous skin/content wrappers on the companion pane so Skin chrome
     # never consumes the structured-text node/depth budget, and exclude action-button bars.
+    raw_comp_children = _visible_content_children(graph, comp_node, cache, limit=12)
     content_targets = [
-        tgt for tgt in _visible_content_children(graph, comp_node, cache, limit=12)
+        tgt for tgt in raw_comp_children
         if not _is_companion_action_bar(graph, tgt, cache)
     ]
     comp_rows_list: list[str] = []
@@ -381,11 +388,13 @@ def _peek_generic_companion_panel(
                     comp_rows_list.append(r)
             if t_desc and t_desc not in comp_desc_parts:
                 comp_desc_parts.append(t_desc)
-    else:
+    elif not raw_comp_children:
         t_rows, t_desc = _collect_structured_texts(graph, comp_node, max_nodes=96)
         comp_rows_list.extend(t_rows)
         if t_desc:
             comp_desc_parts.append(t_desc)
+    else:
+        return (), (), ()
     comp_rows = tuple(comp_rows_list)
     comp_desc = ' '.join(comp_desc_parts) if comp_desc_parts else None
     if not _companion_matches_focus(item_texts, comp_rows):
@@ -423,7 +432,7 @@ def _count_generic_list_items(
 ) -> int | None:
     if focused_index is None or focused_index < 0 or not ancestors:
         return None
-    if not any(_short_class_name(cls) in _LIST_CONTAINER_CLASSES for _n, cls in ancestors[-3:]):
+    if not any(_is_list_container_class(_short_class_name(cls)) for _n, cls in ancestors[-3:]):
         return None
     parent_node = ancestors[-1][0]
     kids = _visible_content_children(graph, parent_node, cache, limit=32)
@@ -441,6 +450,67 @@ def _count_generic_list_items(
     return total if (total >= 1 and focused_index < total) else None
 
 
+def _humanize_popup_name(raw_name: str) -> str:
+    stem = _POPUP_SUFFIX_RE.sub('', raw_name).strip('_ ')
+    if not stem or stem.casefold() in ('popup', 'dialog', 'modal'):
+        return POPUP_LABELS['popup']
+    spaced = re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', stem)
+    spaced = re.sub(r'(?<=[A-Z])(?=[A-Z][a-z])', ' ', spaced)
+    spaced = spaced.replace('_', ' ').strip()
+    return spaced or POPUP_LABELS['popup']
+
+
+def _resolve_generic_popup_context(
+    graph: DiscoveryPacket,
+    ancestors: tuple[tuple[dict, str | None], ...],
+    cache: UISessionCache | None,
+) -> tuple[str | None, str | None, tuple[str, ...]]:
+    """Detect unregistered Popup/Dialog/Modal ancestors and extract (title, body, lines)."""
+    pop_node: dict | None = None
+    pop_token: str | None = None
+    for anc_node, anc_cls in reversed(ancestors[1:]):
+        short = _short_class_name(anc_cls)
+        name = anc_node.get('name') or ''
+        if short and short.endswith(_POPUP_SUFFIXES):
+            pop_node, pop_token = anc_node, short
+            break
+        if name and name.endswith(_POPUP_SUFFIXES):
+            pop_node, pop_token = anc_node, name
+            break
+    if pop_node is None or pop_token is None:
+        return None, None, ()
+
+    pop_obj = _safe_from_display(graph, pop_node)
+    title: str | None = None
+    for fld in _POPUP_TITLE_FIELDS:
+        cand = _read_ref_or_child_text(graph, pop_obj, pop_node, fld, cache, max_depth=3)
+        cleaned = _clean_text_token(cand)
+        if cleaned:
+            title = cleaned
+            break
+    if not title:
+        title = _humanize_popup_name(pop_token)
+
+    title_key = title.casefold()
+    body_lines: list[str] = []
+    for ch in _visible_content_children(graph, pop_node, cache, limit=12):
+        if _is_companion_action_bar(graph, ch, cache):
+            continue
+        if ch.get('kind') == 'container' and _contains_interactive_descendant(graph, ch, cache):
+            continue
+        rows, desc = _collect_structured_texts(graph, ch, max_nodes=48)
+        for raw in rows:
+            cleaned = _clean_text_token(raw)
+            if cleaned and cleaned.casefold() != title_key and cleaned not in body_lines:
+                body_lines.append(cleaned)
+        if desc:
+            cleaned_desc = _clean_text_token(desc)
+            if cleaned_desc and cleaned_desc.casefold() != title_key and cleaned_desc not in body_lines:
+                body_lines.append(cleaned_desc)
+    body = ' '.join(body_lines) if body_lines else None
+    return title, body, tuple(body_lines)
+
+
 def enrich_generic_ui_layout(
     graph: DiscoveryPacket,
     node: dict,
@@ -456,9 +526,15 @@ def enrich_generic_ui_layout(
     reader_lines: tuple[str, ...],
     cache: UISessionCache | None,
 ) -> dict[str, Any]:
-    """Enrich an unregistered ``generic_ui`` hit with section headings, companion details, and list count."""
+    """Enrich an unregistered ``generic_ui`` hit with popups, section headings, companion details, and list count."""
     sec_sub: str | None = None
     sec_extras: tuple[str, ...] = ()
+    pop_body: str | None = None
+    pop_lines: tuple[str, ...] = ()
+    if popup_label is None:
+        p_lbl, pop_body, pop_lines = _resolve_generic_popup_context(graph, ancestors, cache)
+        if p_lbl is not None:
+            popup_label = p_lbl
     if section_name is None and popup_label is None:
         s_name, s_lbl, sec_sub, sec_extras = _resolve_generic_section_context(
             graph, node, ancestors, cache,
@@ -473,6 +549,9 @@ def enrich_generic_ui_layout(
         texts = comp_prefix + texts + comp_suffix
 
     merged_rlines: list[str] = list(reader_lines)
+    for ln in pop_lines:
+        if ln and ln not in merged_rlines:
+            merged_rlines.append(ln)
     for ln in comp_rlines:
         if ln and ln not in merged_rlines:
             merged_rlines.append(ln)
@@ -484,13 +563,17 @@ def enrich_generic_ui_layout(
     if not merged_rlines and len(texts) >= 2 and short_cls in ('Box', 'VBox', 'HBox', 'ScrollPane', 'VDataPane'):
         merged_rlines.extend(texts)
 
-    if not description and not comp_rlines and sec_sub:
-        description = sec_sub
+    if not description:
+        if pop_body:
+            description = pop_body
+        elif not comp_rlines and sec_sub:
+            description = sec_sub
 
     list_count = _count_generic_list_items(graph, short_cls, ancestors, focused_index, cache)
     return {
         'section_name': section_name,
         'section_label': section_label,
+        'popup_label': popup_label,
         'texts': texts,
         'description': description,
         'reader_lines': tuple(merged_rlines),

@@ -504,6 +504,169 @@ class GenericSplitScreenLayoutTests(unittest.TestCase):
             )
         self.assertIsNone(hit)
 
+    def test_section_cache_does_not_collide_for_siblings_under_shared_vbox_or_hbox(self):
+        # Round 2 MUST regression: non-list VBox/HBox sibling controls navigated within the
+        # 1.5s section cache TTL must keep distinct section_name/section_label values so
+        # format_ui_focus announces each section transition instead of suppressing it.
+        b = _TreeBuilder()
+        root = b.container(None, 'root1', 'UnregisteredSplitApp')
+        vbox = b.container(root, 'mainVBox', 'core.components::VBox')
+        hdr_a = b.container(vbox, 'headerA', 'core.components::Box')
+        b.label(hdr_a, 'Standby')
+        btn_a = b.container(vbox, 'btnA', 'core.components::Button', values={'_isFocused': True})
+        b.label(btn_a, 'Slot A')
+        hdr_b = b.container(vbox, 'headerB', 'core.components::Box')
+        b.label(hdr_b, 'Active')
+        btn_b = b.container(vbox, 'btnB', 'core.components::Button', values={'_isFocused': True})
+        b.label(btn_b, 'Slot B')
+
+        # Multi-column HBox with aligned header/body rows.
+        hdr_row = b.container(root, 'hdrRow', 'core.components::HBox')
+        hc0 = b.container(hdr_row, None, 'core.components::Box')
+        b.label(hc0, 'Left Column')
+        hc1 = b.container(hdr_row, None, 'core.components::Box')
+        b.label(hc1, 'Right Column')
+        body_row = b.container(root, 'bodyRow', 'core.components::HBox')
+        bc0 = b.container(body_row, 'colBtn0', 'core.components::Button', values={'_isFocused': True})
+        b.label(bc0, 'Item L')
+        bc1 = b.container(body_row, 'colBtn1', 'core.components::Button', values={'_isFocused': True})
+        b.label(bc1, 'Item R')
+
+        graph = b.build()
+        cache = UISessionCache()
+        vbox_ancs = ((b.nodes[root], 'UnregisteredSplitApp'), (b.nodes[vbox], 'core.components::VBox'))
+        hbox_ancs = ((b.nodes[root], 'UnregisteredSplitApp'), (b.nodes[body_row], 'core.components::HBox'))
+
+        hit_a = _extract_focused_node_hit(
+            graph, b.nodes[btn_a], b.objs[btn_a], 'core.components::Button',
+            cache=cache, root_class='UnregisteredSplitApp', ancestors=vbox_ancs,
+        )
+        hit_b = _extract_focused_node_hit(
+            graph, b.nodes[btn_b], b.objs[btn_b], 'core.components::Button',
+            cache=cache, root_class='UnregisteredSplitApp', ancestors=vbox_ancs,
+        )
+        self.assertEqual(hit_a['section_label'], 'Standby')
+        self.assertEqual(hit_b['section_label'], 'Active')
+        self.assertNotEqual(hit_a['section_name'], hit_b['section_name'])
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                snap_a = UIFocusSnapshot(
+                    screen_kind='generic_ui', root_class='UnregisteredSplitApp',
+                    screen_label='Unregistered Split',
+                    section_name=hit_a['section_name'], section_label=hit_a['section_label'],
+                    popup_label=None, control_name='btnA', control_class='core.components::Button',
+                    texts=hit_a['texts'],
+                )
+                snap_b = UIFocusSnapshot(
+                    screen_kind='generic_ui', root_class='UnregisteredSplitApp',
+                    screen_label='Unregistered Split',
+                    section_name=hit_b['section_name'], section_label=hit_b['section_label'],
+                    popup_label=None, control_name='btnB', control_class='core.components::Button',
+                    texts=hit_b['texts'],
+                )
+                self.assertIn('Active', format_ui_focus(snap_b, prev_obs=snap_a))
+
+        hit_l = _extract_focused_node_hit(
+            graph, b.nodes[bc0], b.objs[bc0], 'core.components::Button',
+            cache=cache, root_class='UnregisteredSplitApp', ancestors=hbox_ancs,
+        )
+        hit_r = _extract_focused_node_hit(
+            graph, b.nodes[bc1], b.objs[bc1], 'core.components::Button',
+            cache=cache, root_class='UnregisteredSplitApp', ancestors=hbox_ancs,
+        )
+        self.assertEqual(hit_l['section_label'], 'Left Column')
+        self.assertEqual(hit_r['section_label'], 'Right Column')
+        self.assertNotEqual(hit_l['section_name'], hit_r['section_name'])
+
+    def test_companion_panel_rejects_action_bar_only_pane(self):
+        # Round 2 FOLLOW-UP regression: a companion pane whose only visible children are
+        # action-button bars must return no companion texts instead of falling back to comp_node.
+        b = _TreeBuilder()
+        root = b.container(None, 'root1', 'UnregisteredSplitApp')
+        hbox = b.container(root, 'split', 'core.components::HBox')
+        vlist = b.container(hbox, 'items', 'core.components::VMenu')
+        row0 = b.container(vlist, 'row0', 'components::RosterItemRenderer', values={'_isFocused': True})
+        b.label(row0, 'Hire')
+        comp = b.container(hbox, 'rightPanel', 'components::RightPanel')
+        bar = b.container(comp, 'buttonBar', 'core.components::HBox')
+        hire_btn = b.container(bar, 'hireBtn', 'core.components::Button')
+        b.label(hire_btn, 'Hire')
+
+        graph = b.build()
+        ancs = (
+            (b.nodes[root], 'UnregisteredSplitApp'),
+            (b.nodes[hbox], 'core.components::HBox'),
+            (b.nodes[vlist], 'core.components::VMenu'),
+        )
+        hit = _extract_focused_node_hit(
+            graph, b.nodes[row0], b.objs[row0], 'components::RosterItemRenderer',
+            cache=UISessionCache(), root_class='UnregisteredSplitApp', ancestors=ancs,
+        )
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit['texts'], ('Hire',))
+        self.assertEqual(hit['reader_lines'], ())
+
+    def test_unregistered_popup_extracts_title_and_body_without_bleeding_section(self):
+        b = _TreeBuilder()
+        root = b.container(None, 'root1', 'UnregisteredStationSubApp')
+        bg_hdr = b.container(root, 'bgHdr', 'core.components::Box')
+        b.label(bg_hdr, 'Background Section')
+        popup = b.container(root, 'hirePopup', 'components.popups::HireConfirmationPopup')
+        b.label(popup, 'Confirm Hire', 'titleField')
+        body_box = b.container(popup, 'bodyBox', 'core.components::VBox')
+        b.label(body_box, 'This pilot will join your active crew roster.')
+        actions = b.container(popup, 'buttonBar', 'core.components::HBox')
+        ok_btn = b.container(actions, 'okBtn', 'core.components::Button', values={'_isFocused': True})
+        b.label(ok_btn, 'Confirm')
+
+        graph = b.build()
+        ancs = (
+            (b.nodes[root], 'UnregisteredStationSubApp'),
+            (b.nodes[popup], 'components.popups::HireConfirmationPopup'),
+            (b.nodes[actions], 'core.components::HBox'),
+        )
+        hit = _extract_focused_node_hit(
+            graph, b.nodes[ok_btn], b.objs[ok_btn], 'core.components::Button',
+            cache=UISessionCache(), root_class='UnregisteredStationSubApp', ancestors=ancs,
+        )
+        self.assertEqual(hit['popup_label'], 'Confirm Hire')
+        self.assertIsNone(hit['section_label'])
+        self.assertEqual(hit['description'], 'This pilot will join your active crew roster.')
+        self.assertIn('This pilot will join your active crew roster.', hit['reader_lines'])
+
+        # Fallback title humanization when popup has no named title field.
+        b2 = _TreeBuilder()
+        r2 = b2.container(None, 'r2', 'UnregisteredStationSubApp')
+        p2 = b2.container(r2, 'p2', 'components.popups::HireConfirmationPopup')
+        ok2 = b2.container(p2, 'ok2', 'core.components::Button', values={'_isFocused': True})
+        b2.label(ok2, 'Accept')
+        hit2 = _extract_focused_node_hit(
+            b2.build(), b2.nodes[ok2], b2.objs[ok2], 'core.components::Button',
+            cache=UISessionCache(), root_class='UnregisteredStationSubApp',
+            ancestors=((b2.nodes[r2], 'UnregisteredStationSubApp'), (b2.nodes[p2], 'components.popups::HireConfirmationPopup')),
+        )
+        self.assertEqual(hit2['popup_label'], 'Hire Confirmation')
+
+        for lang, expected_desc in (
+            ('ko', '설명: This pilot will join your active crew roster.'),
+            ('en', 'Description: This pilot will join your active crew roster.'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                snap = UIFocusSnapshot(
+                    screen_kind='generic_ui', root_class='UnregisteredStationSubApp',
+                    screen_label='Unregistered Station Sub',
+                    section_name=hit['section_name'], section_label=hit['section_label'],
+                    popup_label=hit['popup_label'], control_name='okBtn',
+                    control_class='core.components::Button',
+                    texts=hit['texts'], description=hit['description'],
+                    reader_lines=hit['reader_lines'],
+                )
+                spoken = format_ui_focus(snap)
+                self.assertIn('Confirm Hire', spoken)
+                self.assertNotIn('Background Section', spoken)
+                self.assertIn(expected_desc, spoken)
+
 
 if __name__ == '__main__':
     unittest.main()
