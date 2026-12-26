@@ -30,6 +30,10 @@ class UIFocusSnapshot:
     is_editing: bool = False
     slot_id: int | None = None
     is_wait_state: bool = False
+    # Never-silent fallback: True when the control had no readable text and `texts` holds only
+    # its spoken role. class_path (root -> control short class names) is kept for the log.
+    unlabelled: bool = False
+    class_path: tuple[str, ...] = ()
     map_focus_meta: dict[str, Any] | None = None
     companion_texts: tuple[str, ...] = ()
     focus_locked: bool = False
@@ -86,6 +90,8 @@ class UIFocusSnapshot:
             'is_editing': self.is_editing,
             'slot_id': self.slot_id,
             'is_wait_state': self.is_wait_state,
+            'unlabelled': self.unlabelled,
+            'class_path': list(self.class_path),
             'map_focus_meta': self.map_focus_meta,
             'companion_texts': list(self.companion_texts),
             'focus_locked': self.focus_locked,

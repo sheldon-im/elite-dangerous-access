@@ -725,6 +725,9 @@ def _extract_focused_node_hit(
             'is_editing': is_editing,
             'slot_id': outfitting_slot_id,
             'is_wait_state': is_wait_state,
+            'class_path': tuple(
+                c for c in (_short_class_name(a_cls) for _a, a_cls in ancestors) if c
+            ) + ((short_cls,) if short_cls else ()),
             'map_focus_meta': map_focus_meta,
             'companion_texts': companion_texts,
             'focus_locked': bool(focus_locked),

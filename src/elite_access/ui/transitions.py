@@ -535,6 +535,16 @@ class TransitionsMixin:
             self._current_message = message
             self._pending = message
             self._record('ui_focus_verified', snapshot=snapshot.to_record(), text=text)
+            if getattr(snapshot, 'unlabelled', False):
+                # Never-silent fallback fired: log where the textless control sits so gaps are findable.
+                self._record(
+                    'ui_focus_unlabelled',
+                    root_class=snapshot.root_class,
+                    control_name=snapshot.control_name,
+                    control_class=snapshot.control_class,
+                    class_path=list(getattr(snapshot, 'class_path', ()) or ()),
+                    text=text,
+                )
             self.publication_ready.set()
             return True
 
