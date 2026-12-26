@@ -524,6 +524,7 @@ def _read_active_ui_focus_once(
         texts=texts,
         description=description,
         focused_index=hit['focused_index'],
+        list_count=hit.get('list_count'),
         enabled=hit['enabled'],
         toggled=hit['toggled'],
         expanded=hit['expanded'],

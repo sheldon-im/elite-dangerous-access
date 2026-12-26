@@ -23,7 +23,7 @@ from native.scaleform.focus_format import (
 )
 from native.scaleform.focus_list import _resolve_scrolling_list_index
 from native.scaleform.labels import (
-    POPUP_LABELS, _ROW_CLASS_HINTS, _STEPPER_CLASSES,
+    POPUP_LABELS, ROOT_PRIORITY, _ROW_CLASS_HINTS, _STEPPER_CLASSES,
     _control_fallback_label, _is_interactive_control_class, _short_class_name,
 )
 from native.scaleform.memory import _read_field_fast, _read_fields_fast
@@ -38,6 +38,7 @@ from native.scaleform.screens.cockpit_panels import (
     _peek_landing_popup_context, _peek_role_panel_screen_title,
 )
 from native.scaleform.screens.death_rebuy import _peek_death_insurance_context
+from native.scaleform.screens.generic_layout import enrich_generic_ui_layout
 from native.scaleform.screens.location_details import _peek_location_details_focus
 from native.scaleform.screens.map_focus_zones import extract_map_focus_context
 from native.scaleform.screens.map_panels import _peek_map_button_details, _peek_map_rhs_summary
@@ -675,6 +676,21 @@ def _extract_focused_node_hit(
     if focused_index is None and ancestors:
         focused_index = _resolve_scrolling_list_index(graph, node, short_cls, ancestors, cache)
 
+    list_count: int | None = None
+    if root_class and root_class not in ROOT_PRIORITY and ancestors:
+        gen_ctx = enrich_generic_ui_layout(
+            graph, node, short_cls, ancestors,
+            section_name=section_name, section_label=section_label, popup_label=popup_label,
+            texts=texts, description=description, focused_index=focused_index,
+            reader_lines=reader_lines, cache=cache,
+        )
+        section_name = gen_ctx['section_name']
+        section_label = gen_ctx['section_label']
+        texts = gen_ctx['texts']
+        description = gen_ctx['description']
+        reader_lines = gen_ctx['reader_lines']
+        list_count = gen_ctx['list_count']
+
     companion_desc, companion_texts = resolve_companion_input_context(
         graph, node, short_cls, ancestors, cache,
         focus_locked=focus_locked, focus_locked_above=focus_locked_above,
@@ -755,6 +771,7 @@ def _extract_focused_node_hit(
             'texts': texts,
             'description': description,
             'focused_index': focused_index,
+            'list_count': list_count,
             'enabled': enabled,
             'toggled': toggled,
             'expanded': expanded,

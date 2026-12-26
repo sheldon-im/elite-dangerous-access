@@ -225,8 +225,16 @@ def _walk_focus_tree(
                 popup_label = mm_title
 
     next_in_scope = in_focus_scope or (f_child is True)
+    defer_list_self = (
+        f_self is True
+        and obj is not None
+        and short_cls_walk in (
+            'VerticleScrollingList', 'ScrollingList', 'HorizontalScrollingList',
+            'HMenu', 'VMenu', 'List',
+        )
+    )
 
-    if f_self is True and obj is not None:
+    if f_self is True and obj is not None and not defer_list_self:
         hit = _extract_focused_node_hit(
             graph, node, obj, cls,
             cache=cache, root_class=root_class,
@@ -324,4 +332,15 @@ def _walk_focus_tree(
             )
             if hit is not None:
                 return hit
+    if defer_list_self:
+        return _extract_focused_node_hit(
+            graph, node, obj, cls,
+            cache=cache, root_class=root_class,
+            section_name=section_name, section_label=section_label,
+            popup_label=popup_label, focused_index=focused_index,
+            ancestors=ancestors,
+            start_node=start_node if root_class == 'MapUIApp' else None,
+            focus_locked=focus_locked,
+            focus_locked_above=focus_locked_above,
+        )
     return None

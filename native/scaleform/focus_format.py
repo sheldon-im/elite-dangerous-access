@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from native.frontier_tokens import clean_frontier_text
-from native.scaleform._i18n import _ordinal_text, _pick, _t
+from native.scaleform._i18n import _ordinal_text, _pick, _position_text, _t
 from native.scaleform.labels import (
     POPUP_LABELS,
     SECTION_LABELS,
@@ -380,7 +380,11 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
     if obs.enabled is False:
         parts.append(_pick('사용할 수 없음', 'unavailable'))
     if type(obs.focused_index) is int and obs.focused_index >= 0 and not is_fire_group:
-        parts.append(_ordinal_text(obs.focused_index + 1))
+        list_count = getattr(obs, 'list_count', None)
+        if type(list_count) is int and list_count >= 1 and obs.focused_index < list_count:
+            parts.append(_position_text(obs.focused_index + 1, list_count))
+        else:
+            parts.append(_ordinal_text(obs.focused_index + 1))
 
     # TradeCargoMenu2App BuySellPopup stockStepper: while stepping quantity (0 -> 1 -> ... -> N),
     # omit the unchanged commodity title on subsequent ticks so counting stays responsive.
@@ -403,18 +407,29 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
         parts.pop(0)
 
     # A row of the Commodities Market is short. Repeating it on request adds what the details beside it say.
+    generic_desc_in_reader = False
     if full and obs.root_class == 'TradeCargoMenu2App' and _short_class_name(obs.control_class) == 'MarketItem':
         parts.extend(obs.reader_lines)
+    elif full and obs.screen_kind == 'generic_ui' and obs.reader_lines:
+        existing_low = {''.join(p.split()).casefold() for p in parts if isinstance(p, str)}
+        desc_key = ''.join(obs.description.split()).casefold() if obs.description else None
+        for rline in obs.reader_lines:
+            rkey = ''.join(rline.split()).casefold()
+            if rline and rkey not in existing_low:
+                existing_low.add(rkey)
+                parts.append(rline)
+                if desc_key and rkey == desc_key:
+                    generic_desc_in_reader = True
 
-    if obs.description:
+    if obs.description and not generic_desc_in_reader:
         skip_same_dialog_body = (
             not full
             and (
                 obs.screen_kind == 'dialog'
                 or rebuy_repeat
-                # New Commander wizard: a step's summary (package details, licence card)
-                # is spoken once per step, not again when arrowing between its buttons.
-                or (obs.screen_kind == 'commander_creation' and same_section)
+                # New Commander wizard & generic split sections: a section's shared summary is
+                # spoken once per section, not repeated on every item inside that section.
+                or (obs.screen_kind in ('commander_creation', 'generic_ui') and same_section)
             )
             and same_root
             and same_popup

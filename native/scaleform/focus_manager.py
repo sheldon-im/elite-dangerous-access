@@ -584,6 +584,24 @@ def _read_focus_via_focus_manager(
             popup_label=popup_label, focused_index=focused_index,
         ))
 
+    is_list_container = short_cls in (
+        'VerticleScrollingList', 'ScrollingList', 'HorizontalScrollingList',
+        'HMenu', 'VMenu', 'List',
+    )
+    if is_list_container:
+        walk_hit = _walk_focus_tree(
+            graph, foc_node, cache=cache, root_class=root_class,
+            in_focus_scope=True,
+            section_name=section_name, section_label=section_label,
+            popup_label=popup_label, focused_index=focused_index,
+            ancestors=ancestors, section_seen=section_seen,
+            hud_popup_seen=hud_popup_seen,
+            focus_locked=gate_state['focus_locked'],
+            focus_locked_above=gate_state['focus_locked_above'],
+        )
+        if walk_hit is not None:
+            return _attach_gate(walk_hit)
+
     if f_self is True:
         hit = _extract_focused_node_hit(
             graph, foc_node, foc_obj, foc_cls,
@@ -598,10 +616,9 @@ def _read_focus_via_focus_manager(
         if hit is not None:
             return _attach_gate(hit)
 
-    if f_child is True or short_cls in (
-        'VerticleScrollingList', 'ScrollingList', 'HorizontalScrollingList',
-        'HMenu', 'VMenu', 'List', 'PopUp', 'ModuleManagementPopup', 'RefineryBinsPanel',
-    ):
+    if (not is_list_container) and (f_child is True or short_cls in (
+        'PopUp', 'ModuleManagementPopup', 'RefineryBinsPanel',
+    )):
         walk_hit = _walk_focus_tree(
             graph, foc_node, cache=cache, root_class=root_class,
             in_focus_scope=True,
@@ -619,7 +636,7 @@ def _read_focus_via_focus_manager(
     # extract directly once child traversal yields nothing.
     if (f_self is None
             and not _is_outer_layout_wrapper(foc_cls)
-            and _is_interactive_control_class(foc_cls)):
+            and _is_interactive_control_class(short_cls)):
         hit = _extract_focused_node_hit(
             graph, foc_node, foc_obj, foc_cls,
             cache=cache, root_class=root_class,
