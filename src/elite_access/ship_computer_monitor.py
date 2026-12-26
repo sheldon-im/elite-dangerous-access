@@ -169,6 +169,7 @@ _DUPLICATE_STATUS_PREFIXES = (
 )
 _CHATTER_TEXTS = frozenset({
     'discovered new signal source',
+    'fragment processed',
 })
 # Flight-only proximity/impact/nav alerts that are invalid while docked or before cockpit load settles.
 _FLIGHT_ALARM_KEYS = frozenset({
