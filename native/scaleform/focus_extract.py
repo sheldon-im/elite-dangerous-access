@@ -217,8 +217,11 @@ def _extract_focused_node_hit(
     elif short_cls in _TABULAR_CONTAINER_CLASSES:
         texts, description = _collect_structured_texts(graph, node, max_nodes=160)
     else:
-        named_texts = _collect_named_texts(graph, node, max_nodes=48)
+        trunc: list[bool] = []
+        named_texts = _collect_named_texts(graph, node, max_nodes=48, truncated_out=trunc)
         texts, description = _order_and_clean_texts(named_texts)
+        if not texts and not description and trunc:
+            texts, description = _collect_structured_texts(graph, node, max_nodes=160)
 
     # Fix 1a-outfitting: Outfitting3App ShopItem / ButtonWithDescription / ShopGroupButton / ShopCategoryItem / ItemSlot / SortOnComboBox / Popups.
     outfitting_slot_enabled: bool | None = None

@@ -17,7 +17,6 @@ from native.scaleform.labels import _short_class_name
 from native.scaleform.memory import (
     _cached_class_name,
     _display_node_with_name,
-    _read_field_fast,
     _read_fields_fast,
     _read_reference_fast,
 )
@@ -120,7 +119,7 @@ def _walk_focus_tree(
             graph, obj,
             (('_isFocused', 'boolean'), ('_focused', 'boolean'),
              ('_isCurrentFocus', 'boolean'),
-             ('_infocus', 'boolean'), ('_editing', 'boolean'),
+             ('_infocus', 'boolean'), ('_inFocus', 'boolean'), ('_editing', 'boolean'),
              ('_isChildFocused', 'boolean'), ('_focusedIndex', 'int32')),
             cache,
         )
@@ -131,8 +130,8 @@ def _walk_focus_tree(
             f_self = fvals['_isCurrentFocus']
         if f_self is None:
             f_self = fvals['_infocus']
-        if f_self is None and _short_class_name(cls) == 'RefineryButton':
-            f_self = _read_field_fast(graph, obj, '_inFocus', 'boolean', cache)
+        if f_self is None:
+            f_self = fvals['_inFocus']
         if f_self is not True and fvals['_editing'] is True:
             f_self = True
         f_child = fvals['_isChildFocused']

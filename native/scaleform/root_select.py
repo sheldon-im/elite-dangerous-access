@@ -272,8 +272,17 @@ def _try_select_active_root_fast(
 def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                         gui_focus: int | None, cache: UISessionCache | None):
     """Discover registered UI roots and pick the highest-priority open root."""
+    try:
+        io._pre_extracted_focus_hit = None
+        io._active_root_fast_hit = False
+    except Exception:
+        pass
     fast_chosen = _try_select_active_root_fast(io, module_base, gui_focus=gui_focus, cache=cache)
     if fast_chosen is not None:
+        try:
+            io._active_root_fast_hit = True
+        except Exception:
+            pass
         return fast_chosen
 
     io.phase = 'registry_collection'
@@ -322,19 +331,20 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
         )
 
     checked_closed_roots: dict[int, dict[str, Any]] = {}
+    implicit_hits: dict[int, dict[str, Any]] = {}
 
-    def _generic_root_has_live_focus(
+    def _probe_root_live_focus(
         graph: DiscoveryPacket,
         chain: dict[str, Any],
         root: dict,
         cls: str,
-    ) -> bool:
-        """Fail-closed live focus probe for an unregistered generic_ui Scaleform root."""
+    ) -> dict[str, Any] | None:
+        """Fail-closed live focus probe returning the extracted focus hit (or None)."""
         fm_hit = _read_focus_via_focus_manager(
             graph, chain=chain, root=root, root_class=cls, cache=cache,
         )
         if fm_hit is not None:
-            return True
+            return fm_hit
         start_node = None
         crefs = _batch_refs(graph, root, ('_content', 'content'), cache, single_fn=_read_reference_fast)
         for fld in ('_content', 'content'):
@@ -347,8 +357,8 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
             if rdisp in graph.nodes:
                 start_node = _display_node_with_name(graph, rdisp, path=[])
         if start_node is None:
-            return False
-        return _walk_focus_tree(graph, start_node, cache=cache, root_class=cls) is not None
+            return None
+        return _walk_focus_tree(graph, start_node, cache=cache, root_class=cls)
 
     def _scan(
         rows: list[tuple[int, int, int]],
@@ -356,7 +366,7 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
         stop_on_cockpit: bool = False,
         fallback_frontend: bool = False,
     ):
-        allow_generic_ui = (not stop_on_cockpit) and (gui_focus in (None, 0))
+        allow_generic_ui = (not stop_on_cockpit) and (gui_focus in (None, 0, 5))
         if cache is not None and len(rows) > 1:
             if stop_on_cockpit and target_cockpit is not None:
                 # Check resources previously seen as target_cockpit first, then unseen,
@@ -378,7 +388,9 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                     spec0 = ROOT_PRIORITY.get(cached)
                     if spec0 is None:
                         if allow_generic_ui and cached not in NON_UI_HUD_APPS:
-                            return 4  # Unknown non-HUD app: check before ambient HUDs when gui_focus in (None, 0).
+                            if cached == last_cls:
+                                return 2  # Previously active unregistered interactive app.
+                            return 4  # Unknown non-HUD app: check before ambient HUDs.
                         return 5  # Known non-UI app (HUD/radar/reticle): check last.
                     if spec0[0] <= 1:
                         return 0  # DialogBoxApp / MainMenuApp always checked first.
@@ -399,7 +411,7 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                 return False
             rem_spec = ROOT_PRIORITY.get(rem_cls)
             if rem_spec is None:
-                return True
+                return rem_cls in NON_UI_HUD_APPS or not allow_generic_ui
             return rem_spec[0] > 1 and rem_spec[1] not in (
                 'options', 'insurance_menu', 'dialog_overlay', 'overlay_panel',
                 'commander_creation', 'avatar_editor', 'menu',
@@ -478,15 +490,22 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
             fvals = _read_fields_fast(graph, root, (('isOpen', 'boolean'), ('isClosing', 'boolean')), cache)
             is_open = fvals['isOpen']
             is_closing = fvals['isClosing']
-            implicit_open = (
-                is_open is None
-                and is_closing is not True
-                and root.get('own_visible') is True
-                and screen_kind in ('commander_creation', 'avatar_editor', 'generic_ui')
-                and _generic_root_has_live_focus(graph, chain, root, cls)
-            )
+            implicit_open = False
+            if (is_open is None
+                    and is_closing is not True
+                    and root.get('own_visible') is True
+                    and screen_kind in ('commander_creation', 'avatar_editor', 'generic_ui')):
+                imp_hit = _probe_root_live_focus(graph, chain, root, cls)
+                if imp_hit is not None:
+                    implicit_open = True
+                    implicit_hits[resource] = imp_hit
             if (is_open is not True and not implicit_open) or is_closing is True:
-                if is_open is False and holder_addr is not None and cache is not None and screen_kind != 'generic_ui':
+                fm_absent = (
+                    isinstance(cache.focus_managers.get(holder_addr), dict)
+                    and cache.focus_managers[holder_addr].get('absent') is True
+                ) if (cache is not None and holder_addr is not None) else False
+                if (is_open is False and holder_addr is not None and cache is not None
+                        and not (screen_kind == 'generic_ui' and fm_absent)):
                     open_off = _resolve_slot_offset(graph, root, 'isOpen', 'boolean', cache)
                     if open_off is not None:
                         checked_closed_roots[resource] = {
@@ -517,14 +536,25 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
         if not candidates:
             return None
         candidates.sort(key=lambda item: (item[0], 0 if item[2] != 'station_service' else 1))
-        if candidates[0][2] != 'generic_ui':
+        has_generic = any(item[2] == 'generic_ui' for item in candidates)
+        if not has_generic or candidates[0][0] <= 1:
             return candidates[0]
-        # Fail-closed probe for unregistered generic_ui roots: only accept a root with live focus.
+        # Fail-closed live-focus ordering when an unregistered generic_ui root competes with
+        # background prio>=2 roots (e.g. Elite4CockpitServicesPanelApp open behind a station app).
+        first_registered = candidates[0] if candidates[0][2] != 'generic_ui' else None
         for cand in candidates:
             _cp, c_cls, _ck, _cl, c_graph, c_chain, c_root = cand
-            if _generic_root_has_live_focus(c_graph, c_chain, c_root, c_cls):
+            c_res = number(c_chain['resource']) if 'resource' in c_chain else None
+            probed_hit = implicit_hits.get(c_res) if c_res is not None else None
+            if probed_hit is None:
+                probed_hit = _probe_root_live_focus(c_graph, c_chain, c_root, c_cls)
+            if probed_hit is not None:
+                try:
+                    io._pre_extracted_focus_hit = probed_hit
+                except Exception:
+                    pass
                 return cand
-        return None
+        return first_registered
 
     chosen = _scan(primary_rows)
     if chosen is None and target_cockpit is not None:
@@ -554,7 +584,7 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                     open_off is not None
                     and close_off is not None
                     and isinstance(rnode, dict)
-                    and c_kind not in ('chat_overlay', 'generic_ui')
+                    and c_kind != 'chat_overlay'
                 )
                 if can_cache:
                     for p_res, _p_slot, _p_mgr in primary_rows:
@@ -566,6 +596,10 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                             break
                         p_spec = ROOT_PRIORITY.get(p_cls)
                         if p_spec is None:
+                            if p_cls not in NON_UI_HUD_APPS and c_prio > 1 and gui_focus in (None, 0, 5):
+                                hc = checked_closed_roots.get(p_res)
+                                if hc is not None:
+                                    higher_checks.append(hc)
                             continue
                         p_prio, p_kind, _p_lbl = p_spec
                         if p_kind == 'cockpit_panel' and p_cls != target_cockpit:
@@ -580,6 +614,8 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                             if (p_kind == 'station_service' and c_kind == 'station_service'
                                     and c_prio == 2 and p_prio == 2
                                     and gui_focus in (5, 6, 7, 8, 11)):
+                                continue
+                            if c_kind == 'generic_ui' and p_kind == 'station_menu' and gui_focus == 5:
                                 continue
                             if p_kind == 'chat_overlay':
                                 if gui_focus in (1, 2, 4, 5, 6, 7, 8, 11):

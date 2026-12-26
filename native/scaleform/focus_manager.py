@@ -15,12 +15,11 @@ from native.scaleform.focus_popups import (
     _check_hud_popup_focus,
 )
 from native.scaleform.focus_walk import _walk_focus_tree
-from native.scaleform.labels import _short_class_name
+from native.scaleform.labels import _is_interactive_control_class, _short_class_name
 from native.scaleform.memory import (
     _cached_class_name,
     _display_node_with_name,
     _io_read_many,
-    _read_field_fast,
     _read_fields_fast,
     _resolve_slot_offset,
 )
@@ -35,6 +34,7 @@ _resolve_focus_manager_for_root = _ORIG_RESOLVE_FM
 from native.scaleform.screens._batch import _batch_menu_strings
 from native.scaleform.screens.fire_groups import check_fire_group_row_focus
 from native.scaleform.screens.text_input import _is_text_input_control
+from native.scaleform.screens.widgets import _is_outer_layout_wrapper
 
 
 _DISPLAY_AS3_VTABLES = (0x04ec3fe0, 0x04ec3e78)
@@ -518,7 +518,7 @@ def _read_focus_via_focus_manager(
         graph, foc_obj,
         (('_isFocused', 'boolean'), ('_focused', 'boolean'),
          ('_isCurrentFocus', 'boolean'),
-         ('_infocus', 'boolean'), ('_editing', 'boolean'),
+         ('_infocus', 'boolean'), ('_inFocus', 'boolean'), ('_editing', 'boolean'),
          ('_isChildFocused', 'boolean'), ('_focusedIndex', 'int32')),
         cache,
     )
@@ -529,8 +529,8 @@ def _read_focus_via_focus_manager(
         f_self = fvals['_isCurrentFocus']
     if f_self is None:
         f_self = fvals['_infocus']
-    if f_self is None and _short_class_name(foc_cls) == 'RefineryButton':
-        f_self = _read_field_fast(graph, foc_obj, '_inFocus', 'boolean', cache)
+    if f_self is None:
+        f_self = fvals['_inFocus']
     if f_self is not True and fvals['_editing'] is True:
         f_self = True
     if f_self is None and _is_text_input_control(graph, foc_node, foc_obj, foc_cls, cache):
@@ -602,7 +602,7 @@ def _read_focus_via_focus_manager(
         'VerticleScrollingList', 'ScrollingList', 'HorizontalScrollingList',
         'HMenu', 'VMenu', 'List', 'PopUp', 'ModuleManagementPopup', 'RefineryBinsPanel',
     ):
-        return _attach_gate(_walk_focus_tree(
+        walk_hit = _walk_focus_tree(
             graph, foc_node, cache=cache, root_class=root_class,
             in_focus_scope=True,
             section_name=section_name, section_label=section_label,
@@ -611,5 +611,25 @@ def _read_focus_via_focus_manager(
             hud_popup_seen=hud_popup_seen,
             focus_locked=gate_state['focus_locked'],
             focus_locked_above=gate_state['focus_locked_above'],
-        ))
+        )
+        if walk_hit is not None:
+            return _attach_gate(walk_hit)
+    # Fail-closed fallback: FocusManager._currentFocus is Scaleform's authoritative focus target.
+    # If an interactive control lacks all standard boolean focus slots (f_self is None, not False),
+    # extract directly once child traversal yields nothing.
+    if (f_self is None
+            and not _is_outer_layout_wrapper(foc_cls)
+            and _is_interactive_control_class(foc_cls)):
+        hit = _extract_focused_node_hit(
+            graph, foc_node, foc_obj, foc_cls,
+            cache=cache, root_class=root_class,
+            section_name=section_name, section_label=section_label,
+            popup_label=popup_label, focused_index=focused_index,
+            ancestors=ancestors,
+            start_node=(ancestors[0][0] if (root_class == 'MapUIApp' and ancestors) else None),
+            focus_locked=gate_state['focus_locked'],
+            focus_locked_above=gate_state['focus_locked_above'],
+        )
+        if hit is not None:
+            return _attach_gate(hit)
     return None
