@@ -362,7 +362,7 @@ def _extract_focused_node_hit(
             section_name, section_label = market_popup['section_name'], market_popup['section_label']
         elif market_row:
             texts, description = market_row, None
-            place = market_row_place(graph, ancestors, focused_index, cache)
+            place = market_row_place(graph, obj, ancestors, focused_index, cache)
             if place is not None:
                 section_name, section_label, focused_index = f'market:{place[0]}', place[1], place[2]
             reader_lines = market_details_lines(

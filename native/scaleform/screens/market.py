@@ -197,9 +197,17 @@ def _category_name(token: str, cache: UISessionCache | None) -> str:
 
 
 def market_row_place(
-    graph: Any, ancestors: tuple[tuple[dict, str | None], ...], index: int | None, cache: UISessionCache | None,
+    graph: Any, obj: dict, ancestors: tuple[tuple[dict, str | None], ...], index: int | None,
+    cache: UISessionCache | None,
 ) -> tuple[str, str, int] | None:
-    """Category token, category name and place among the goods, not counting the headings above."""
+    """Category token, category name and place among the goods, not counting the headings above.
+
+    ``index`` is the focus of the list. While the focus moves it can already belong to the next row, so
+    the place that the row itself holds is used when there is one.
+    """
+    own = _read_dynamic_object_strings(graph, obj, '_data', ('id',), cache, scalars=True).get('id')
+    if type(own) is int and 0 <= own < _MAX_LIST_ROWS:
+        index = own
     box = _find_ancestor(ancestors, classes=('MarketItemsContainer',))
     if box is None or type(index) is not int or index < 0:
         return None
