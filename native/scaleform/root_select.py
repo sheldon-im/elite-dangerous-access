@@ -537,7 +537,7 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
             return None
         candidates.sort(key=lambda item: (item[0], 0 if item[2] != 'station_service' else 1))
         has_generic = any(item[2] == 'generic_ui' for item in candidates)
-        if not has_generic or candidates[0][0] <= 1:
+        if not has_generic or candidates[0][0] == 0:
             return candidates[0]
         # Fail-closed live-focus ordering when an unregistered generic_ui root competes with
         # background prio>=2 roots (e.g. Elite4CockpitServicesPanelApp open behind a station app).
@@ -596,7 +596,7 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                             break
                         p_spec = ROOT_PRIORITY.get(p_cls)
                         if p_spec is None:
-                            if p_cls not in NON_UI_HUD_APPS and c_prio > 1 and gui_focus in (None, 0, 5):
+                            if p_cls not in NON_UI_HUD_APPS and c_prio >= 1 and gui_focus in (None, 0, 5):
                                 hc = checked_closed_roots.get(p_res)
                                 if hc is not None:
                                     higher_checks.append(hc)

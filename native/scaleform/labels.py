@@ -109,6 +109,8 @@ NON_UI_HUD_APPS: frozenset[str] = frozenset({
     'MainMenuIntroApp',
     'VoiceChatPanelApp',
     'TutorialApp',
+    'LoadingScreenHintsApp',
+    'FssHUDApp',
 })
 
 _FRONTEND_SECONDARY_KINDS: frozenset[str] = frozenset({
@@ -482,6 +484,64 @@ _STEPPER_CLASSES = frozenset({
     'LabelStepper',
     'DoubleLabelNumericStepper',
 })
+_SLIDER_CLASSES = frozenset({
+    'SliderBase',
+    'HSlider',
+    'VSlider',
+    'Slider',
+    'SliderItemRenderer',
+    'NavSlider',
+    'SliderOption',
+})
+_LIST_CONTAINER_CLASSES = frozenset({
+    'VMenu',
+    'HMenu',
+    'ScrollingList',
+    'VerticleScrollingList',
+    'HorizontalScrollingList',
+    'List',
+    'GridMenu',
+    'TileList',
+    'ScrollList',
+})
+_WIDGET_WRAPPER_REJECT_TOKENS = (
+    'Button', 'Btn', 'Skin', 'Popup', 'PopUp', 'Panel', 'Dialog',
+    'Container', 'List', 'Bar', 'Icon', 'Display', 'Background', 'Track', 'Thumb',
+)
+_LIST_CONTAINER_REJECT_TOKENS = (
+    'Item', 'Renderer', 'Button', 'Btn', 'Skin', 'Row', 'Entry',
+    'Panel', 'Bar', 'Header', 'Popup', 'PopUp', 'Dialog',
+)
+
+
+def _is_stepper_class(short_cls: str | None) -> bool:
+    """Return True for known or novel Stepper value controls (rejecting wrapper buttons/skins)."""
+    if not short_cls:
+        return False
+    if short_cls in _STEPPER_CLASSES:
+        return True
+    return 'Stepper' in short_cls and not any(tok in short_cls for tok in _WIDGET_WRAPPER_REJECT_TOKENS)
+
+
+def _is_slider_class(short_cls: str | None) -> bool:
+    """Return True for known or novel Slider value controls (rejecting wrapper buttons/skins)."""
+    if not short_cls:
+        return False
+    if short_cls in _SLIDER_CLASSES:
+        return True
+    return 'Slider' in short_cls and not any(tok in short_cls for tok in _WIDGET_WRAPPER_REJECT_TOKENS)
+
+
+def _is_list_container_class(short_cls: str | None) -> bool:
+    """Return True for known or novel list containers (rejecting item renderers/panels/buttons)."""
+    if not short_cls:
+        return False
+    if short_cls in _LIST_CONTAINER_CLASSES:
+        return True
+    return (
+        not any(tok in short_cls for tok in _LIST_CONTAINER_REJECT_TOKENS)
+        and short_cls.endswith(('ScrollingList', 'ScrollList', 'TileList', 'GridMenu'))
+    )
 
 
 

@@ -11,8 +11,8 @@ from native.scaleform.labels import (
     POPUP_LABELS,
     SECTION_LABELS,
     _FRONTIER_CONN_STATUS,
-    _STEPPER_CLASSES,
     _control_fallback_label,
+    _is_stepper_class,
     _short_class_name,
 )
 from native.scaleform.models import UIFocusSnapshot
@@ -396,7 +396,7 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
         and same_popup
         and prev_obs is not None
         and prev_obs.control_name == obs.control_name
-        and _short_class_name(obs.control_class) in _STEPPER_CLASSES
+        and _is_stepper_class(_short_class_name(obs.control_class))
         and obs.texts
         and prev_obs.texts
         and obs.texts[0] == prev_obs.texts[0]

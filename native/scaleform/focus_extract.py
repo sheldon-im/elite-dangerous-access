@@ -23,8 +23,9 @@ from native.scaleform.focus_format import (
 )
 from native.scaleform.focus_list import _resolve_scrolling_list_index
 from native.scaleform.labels import (
-    POPUP_LABELS, ROOT_PRIORITY, _ROW_CLASS_HINTS, _STEPPER_CLASSES,
-    _control_fallback_label, _is_interactive_control_class, _short_class_name,
+    POPUP_LABELS, ROOT_PRIORITY, _ROW_CLASS_HINTS,
+    _control_fallback_label, _is_interactive_control_class, _is_slider_class,
+    _is_stepper_class, _short_class_name,
 )
 from native.scaleform.memory import _read_field_fast, _read_fields_fast
 from native.scaleform.models import UIReadAborted, UISessionCache
@@ -68,7 +69,7 @@ from native.scaleform.screens.station_services import (
 )
 from native.scaleform.screens.text_input import _extract_text_input_context, _is_text_input_control
 from native.scaleform.screens.widgets import (
-    _LOCATION_BTN_TO_LABEL, _SLIDER_CLASSES, _peek_location_panel_button_label,
+    _LOCATION_BTN_TO_LABEL, _peek_location_panel_button_label,
     _peek_subpanel_active_title, _peek_subpanel_empty_notice,
     _read_numeric_stepper_texts, _read_slider_texts,
 )
@@ -201,14 +202,14 @@ def _extract_focused_node_hit(
                     pass
                 break
         texts, description = _order_and_clean_texts(named_texts)
-    elif short_cls in _STEPPER_CLASSES:
+    elif _is_stepper_class(short_cls):
         step_texts = _read_numeric_stepper_texts(graph, node, obj, cache)
         if step_texts:
             texts, description = step_texts, None
         else:
             named_texts = _collect_named_texts(graph, node, max_nodes=48)
             texts, description = _order_and_clean_texts(named_texts)
-    elif short_cls in _SLIDER_CLASSES:
+    elif _is_slider_class(short_cls):
         slider_texts = _read_slider_texts(graph, node, obj, ancestors, cache)
         if slider_texts:
             texts, description = slider_texts, None
@@ -520,13 +521,13 @@ def _extract_focused_node_hit(
     if not texts and not has_ctrl_fallback and _is_interactive_control_class(short_cls):
         dc = read_control_data_context(graph, obj, cache)
         if dc:
-            for dk in ('label', 'title', 'tooltip'):
+            for dk in ('label', 'title', 'name', 'displayName', 'header', 'heading', 'text', 'tooltip'):
                 dv = _clean_text_token(dc.get(dk))
                 if dv:
                     texts = (dv,)
                     break
             if not description:
-                for dk in ('tooltipDescription', 'description'):
+                for dk in ('tooltipDescription', 'description', 'subtitle', 'subTitle'):
                     dv = _clean_text_token(dc.get(dk))
                     if dv and dv not in texts:
                         description = dv
@@ -686,6 +687,7 @@ def _extract_focused_node_hit(
         )
         section_name = gen_ctx['section_name']
         section_label = gen_ctx['section_label']
+        popup_label = gen_ctx.get('popup_label', popup_label)
         texts = gen_ctx['texts']
         description = gen_ctx['description']
         reader_lines = gen_ctx['reader_lines']

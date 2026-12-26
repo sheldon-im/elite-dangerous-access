@@ -314,18 +314,105 @@ class GenericMultiAppRootSelectionTests(unittest.TestCase):
             {'resource': hex(res_generic), 'node': hex(0x50100), 'target_mask_set': True},
             {'resource': hex(res_modal), 'node': hex(0x50200), 'target_mask_set': True},
         ]
-        for modal_cls in ('DialogBoxApp', 'MainMenuApp'):
-            with self.subTest(modal_cls=modal_cls):
-                io = Mock()
-                io.phase = None
-                res_specs = {
-                    res_generic: {'cls': 'StarportRosterLoungeApp', 'open': True, 'graph': generic_graph},
-                    res_modal: {'cls': modal_cls, 'open': True},
-                }
-                chosen = _run_select_with_specs(io, rows, res_specs, gui_focus=5)
-                self.assertIsNotNone(chosen)
-                self.assertEqual(chosen[1], modal_cls)
-                self.assertIsNone(io._pre_extracted_focus_hit)
+
+        # 1. DialogBoxApp (prio=0) unconditionally preempts generic_ui without probing.
+        io_dlg = Mock()
+        io_dlg.phase = None
+        chosen_dlg = _run_select_with_specs(
+            io_dlg, rows,
+            {
+                res_generic: {'cls': 'StarportRosterLoungeApp', 'open': True, 'graph': generic_graph},
+                res_modal: {'cls': 'DialogBoxApp', 'open': True},
+            },
+            gui_focus=5,
+        )
+        self.assertIsNotNone(chosen_dlg)
+        self.assertEqual(chosen_dlg[1], 'DialogBoxApp')
+        self.assertIsNone(io_dlg._pre_extracted_focus_hit)
+
+        # 2. Unfocused MainMenuApp (prio=1) behind a focused unregistered frontend overlay yields to the overlay.
+        mm_unfocused = _make_unfocused_app_graph(res_modal, 'MainMenuApp', is_open=True)
+        io_yield = Mock()
+        io_yield.phase = None
+        chosen_yield = _run_select_with_specs(
+            io_yield, rows,
+            {
+                res_generic: {'cls': 'StarportRosterLoungeApp', 'open': True, 'graph': generic_graph},
+                res_modal: {'cls': 'MainMenuApp', 'open': True, 'graph': mm_unfocused},
+            },
+            gui_focus=None,
+        )
+        self.assertIsNotNone(chosen_yield)
+        self.assertEqual(chosen_yield[1], 'StarportRosterLoungeApp')
+        self.assertEqual(io_yield._pre_extracted_focus_hit['texts'], ('Hire',))
+
+        # 3. Focused MainMenuApp (prio=1) wins over a focused unregistered overlay and reuses the probed hit.
+        mm_focused = _make_focused_app_graph(
+            res_modal, 'MainMenuApp', 'core.components::Button', 'Continue',
+        )
+        io_mm = Mock()
+        io_mm.phase = None
+        chosen_mm = _run_select_with_specs(
+            io_mm, rows,
+            {
+                res_generic: {'cls': 'StarportRosterLoungeApp', 'open': True, 'graph': generic_graph},
+                res_modal: {'cls': 'MainMenuApp', 'open': True, 'graph': mm_focused},
+            },
+            gui_focus=None,
+        )
+        self.assertIsNotNone(chosen_mm)
+        self.assertEqual(chosen_mm[1], 'MainMenuApp')
+        self.assertEqual(io_mm._pre_extracted_focus_hit['texts'], ('Continue',))
+
+        # 4. Both MainMenuApp and unregistered root unfocused -> keeps registered MainMenuApp.
+        passive_graph = _make_unfocused_app_graph(res_generic, 'StarportRosterLoungeApp', is_open=True)
+        io_fb = Mock()
+        io_fb.phase = None
+        chosen_fb = _run_select_with_specs(
+            io_fb, rows,
+            {
+                res_generic: {'cls': 'StarportRosterLoungeApp', 'open': True, 'graph': passive_graph},
+                res_modal: {'cls': 'MainMenuApp', 'open': True, 'graph': mm_unfocused},
+            },
+            gui_focus=None,
+        )
+        self.assertIsNotNone(chosen_fb)
+        self.assertEqual(chosen_fb[1], 'MainMenuApp')
+        self.assertIsNone(io_fb._pre_extracted_focus_hit)
+
+    def test_active_root_fast_main_menu_monitors_closed_unregistered_apps(self):
+        res_mm = 0x10000
+        res_generic = 0x20000
+        res_hud = 0x30000
+        cache = UISessionCache()
+        mm_open = _make_focused_app_graph(res_mm, 'MainMenuApp', 'core.components::Button', 'Continue')
+        generic_closed = _make_unfocused_app_graph(res_generic, 'FrontendNoticeOverlayApp', is_open=False)
+        hud_closed = _make_unfocused_app_graph(res_hud, 'LoadingScreenHintsApp', is_open=False)
+        io = Mock()
+        io.phase = None
+        io.session = _StubSession(supports_read_batch=True)
+        io.read_many = Mock(return_value=[])
+        io._button_group_meta = {0x1000: {'manager': 0x1000}}
+        rows = [
+            {'resource': hex(res_mm), 'node': hex(0x50100), 'target_mask_set': True},
+            {'resource': hex(res_generic), 'node': hex(0x50200), 'target_mask_set': True},
+            {'resource': hex(res_hud), 'node': hex(0x50300), 'target_mask_set': True},
+        ]
+        specs = {
+            res_mm: {'cls': 'MainMenuApp', 'open': True, 'graph': mm_open},
+            res_generic: {'cls': 'FrontendNoticeOverlayApp', 'open': False, 'graph': generic_closed},
+            res_hud: {'cls': 'LoadingScreenHintsApp', 'open': False, 'graph': hud_closed},
+        }
+        with patch('native.scaleform.root_select._resolve_slot_offset', return_value=0x60):
+            chosen = _run_select_with_specs(
+                io, rows, specs, gui_focus=None, cache=cache, with_fast_registry=True,
+            )
+        self.assertIsNotNone(chosen)
+        self.assertEqual(chosen[1], 'MainMenuApp')
+        self.assertIsNotNone(cache.active_root_fast)
+        monitored = [hc['resource'] for hc in cache.active_root_fast['higher_prio_checks']]
+        self.assertIn(res_generic, monitored)
+        self.assertNotIn(res_hud, monitored)
 
     def test_cockpit_and_map_isolation_plus_passive_generic_fail_closed(self):
         res_backdrop = 0x10000
@@ -759,6 +846,138 @@ class UIProviderAndTransitionGenericUiTests(unittest.TestCase):
         self.assertEqual(TransitionsMixin._needs_async_hydration_settle(None, entry_unnamed), 0.35)
         self.assertIsNone(TransitionsMixin._needs_async_hydration_settle(entry_unnamed, entry_unnamed))
         self.assertIsNone(TransitionsMixin._needs_async_hydration_settle(None, entry_named_item))
+
+
+class GeneralPipelineWhitelistRemovalTests(unittest.TestCase):
+    def test_non_ui_hud_blocklist_includes_loading_hints_and_fss_hud(self):
+        from native.scaleform.labels import NON_UI_HUD_APPS
+
+        self.assertIn('LoadingScreenHintsApp', NON_UI_HUD_APPS)
+        self.assertIn('FssHUDApp', NON_UI_HUD_APPS)
+
+    def test_widget_and_list_class_predicates_accept_novel_and_reject_wrappers(self):
+        from native.scaleform.labels import (
+            _is_list_container_class,
+            _is_slider_class,
+            _is_stepper_class,
+        )
+
+        self.assertTrue(_is_stepper_class('CreditTransferStepper'))
+        self.assertTrue(_is_stepper_class('NumericStepper'))
+        self.assertFalse(_is_stepper_class('ConfirmationStepperButton'))
+        self.assertFalse(_is_stepper_class('StepperSkin'))
+
+        self.assertTrue(_is_slider_class('CarrierTariffSlider'))
+        self.assertTrue(_is_slider_class('NavSlider'))
+        self.assertFalse(_is_slider_class('SliderSkin'))
+        self.assertFalse(_is_slider_class('SliderButton'))
+
+        self.assertTrue(_is_list_container_class('CrewTileList'))
+        self.assertTrue(_is_list_container_class('VMenu'))
+        self.assertFalse(_is_list_container_class('TargetListPanel'))
+        self.assertFalse(_is_list_container_class('MissionListButton'))
+        self.assertFalse(_is_list_container_class('ListItemRenderer'))
+
+    def test_slot_driven_linear_focus_handler_walks_and_fails_closed(self):
+        # Unregistered popup/list container NOT in _LINEAR_FOCUS_HANDLER_FIELDS
+        root = _n(0x100, 'root')
+        cont = _n(0x200, 'customList', parent=0x100)
+        item0 = _n(0x300, 'item0', parent=0x200)
+        txt0 = _n(0x310, 'labelField', kind='text', parent=0x300)
+        item1 = _n(0x400, 'item1', parent=0x200)
+        txt1 = _n(0x410, 'labelField', kind='text', parent=0x400)
+
+        root_o = _o(0x100, 'UnregisteredCustomApp', values={'isOpen': True, 'isClosing': False})
+        cont_o = _o(0x200, 'components::CustomActionChooser', values={'_enabled': True})
+        item0_o = _o(0x300, 'components::CustomOption', values={'_enabled': True})
+        item1_o = _o(0x400, 'components::CustomOption', values={'_enabled': True})
+        handler_obj = {'as3': 0x99000, 'traits': 0x99001}
+
+        nodes = {n['address']: n for n in (root, cont, item0, txt0, item1, txt1)}
+        as3_map = {0x100: root_o, 0x200: cont_o, 0x300: item0_o, 0x400: item1_o}
+        children = {0x100: [cont], 0x200: [item0, item1], 0x300: [txt0], 0x400: [txt1]}
+        texts = {0x310: 'First Choice', 0x410: 'Second Choice'}
+
+        # 1. With _focusInputHandler._focusedItem pointing to item1 -> resolves item1 via _walk_focus_tree
+        refs = {
+            (cont_o['as3'], '_focusInputHandler'): handler_obj,
+            (handler_obj['as3'], '_focusedItem'): item1_o,
+        }
+        g = _FakeGraph(nodes, as3_map, children, texts, refs_map=refs)
+        seen_hp: list[dict] = []
+        hit_walk = _walk_focus_tree(
+            g, root, cache=UISessionCache(), root_class='UnregisteredCustomApp', hud_popup_seen=seen_hp,
+        )
+        self.assertIsNotNone(hit_walk)
+        self.assertEqual(hit_walk['texts'], ('Second Choice',))
+        self.assertEqual(seen_hp, [])
+
+        # 2. Same unregistered container via _read_focus_via_focus_manager
+        fm_it, fm_inst = 0x7777, 0x8000
+        io = Mock()
+        io.session = Mock(supports_read_batch=True, build_id=BUILD_ID)
+        io.read_many = Mock(side_effect=[
+            [
+                struct.pack('<Q', fm_inst),
+                struct.pack('<Q', fm_it),
+                struct.pack('<Q', cont_o['as3']),
+            ],
+            RuntimeError('synthetic_no_raw_batch'),
+        ])
+        g_fm = _FakeGraph(nodes, as3_map, children, texts, refs_map=refs, io=io)
+        fm_entry = {
+            'fm_cls': 0x7000, 'fm_cls_slot': 0x7008, 'inst_offset': 0x10,
+            'fm_inst': fm_inst, 'fm_inst_slot': 0x7010, 'fm_it': fm_it,
+            'cf_offset': 0x58, 'root_display': 0x100,
+        }
+        with patch('native.scaleform.focus_manager._resolve_focus_manager_for_root', return_value=fm_entry), \
+             patch('native.scaleform.focus_manager._resolve_ancestors_fast', return_value=(((root, 'UnregisteredCustomApp'),), None, None, None, None)):
+            hit_fm = _read_focus_via_focus_manager(
+                g_fm, chain={'root': hex(0x100), 'holder': hex(0x9000)},
+                root=root_o, root_class='UnregisteredCustomApp', cache=UISessionCache(),
+            )
+        self.assertIsNotNone(hit_fm)
+        self.assertEqual(hit_fm['texts'], ('Second Choice',))
+
+        # 3. Missing _focusedItem on unregistered handler -> fail-closed None and NO hud_popup_seen fallback
+        refs_empty = {(cont_o['as3'], '_focusInputHandler'): handler_obj}
+        g_empty = _FakeGraph(nodes, as3_map, children, texts, refs_map=refs_empty)
+        seen_empty: list[dict] = []
+        hit_empty = _walk_focus_tree(
+            g_empty, root, cache=UISessionCache(), root_class='UnregisteredCustomApp', hud_popup_seen=seen_empty,
+        )
+        self.assertIsNone(hit_empty)
+        self.assertEqual(seen_empty, [])
+
+    def test_broadened_as3_data_context_keys_extract_name_and_subtitle(self):
+        root = _n(0x100, 'root')
+        btn = _n(0x200, 'btn0', parent=0x100)
+        root_o = _o(0x100, 'UnregisteredDataApp')
+        btn_o = _o(0x200, 'components::CustomActionButton', values={'_isFocused': True, '_enabled': True})
+        g = _FakeGraph(
+            {0x100: root, 0x200: btn},
+            {0x100: root_o, 0x200: btn_o},
+            {0x100: [btn], 0x200: []},
+            {},
+        )
+        for key, label, desc_key, desc_val in (
+            ('name', 'Deploy Drone', 'subtitle', 'Launches repair drone.'),
+            ('displayName', 'Recall Fleet', 'subTitle', 'Orders all ships to return.'),
+            ('header', 'Carrier Jump', 'description', 'Plot carrier jump sequence.'),
+        ):
+            with self.subTest(key=key):
+                with patch(
+                    'native.scaleform.focus_extract.read_control_data_context',
+                    return_value={key: label, desc_key: desc_val},
+                ):
+                    hit = _extract_focused_node_hit(
+                        g, btn, btn_o, 'components::CustomActionButton',
+                        cache=UISessionCache(), root_class='UnregisteredDataApp',
+                        ancestors=((root, 'UnregisteredDataApp'),),
+                    )
+                self.assertIsNotNone(hit)
+                self.assertEqual(hit['texts'], (label,))
+                self.assertEqual(hit['description'], desc_val)
 
 
 if __name__ == '__main__':

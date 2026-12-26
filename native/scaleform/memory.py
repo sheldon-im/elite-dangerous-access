@@ -782,15 +782,19 @@ def _read_plain_ref_ptr(
     traits: int,
     field_name: str,
     cache: UISessionCache | None,
+    *,
+    storage_kinds: tuple[str, ...] = ('reference_wrapper',),
 ) -> tuple[int, int] | None:
-    """Read a reference_wrapper pointer (without requiring a DisplayObject) and return (ptr, slot_addr)."""
+    """Read a reference pointer (without requiring a DisplayObject) and return (ptr, slot_addr)."""
     io = getattr(graph, 'io', None)
     if io is None:
         return None
-    off = _resolve_slot_offset(
-        graph, {'as3': as3_ptr, 'owner_slot': owner_slot, 'traits': traits},
-        field_name, 'reference_wrapper', cache,
-    )
+    off: int | None = None
+    dummy = {'as3': as3_ptr, 'owner_slot': owner_slot, 'traits': traits}
+    for kind in storage_kinds:
+        off = _resolve_slot_offset(graph, dummy, field_name, kind, cache)
+        if off is not None:
+            break
     if off is None:
         return None
     try:

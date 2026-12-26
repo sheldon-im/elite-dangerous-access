@@ -11,12 +11,15 @@ from native.scaleform.dom import (
     _safe_from_display,
 )
 from native.scaleform.focus_format import _clean_text_token
-from native.scaleform.labels import _STEPPER_CLASSES, _short_class_name
+from native.scaleform.labels import (
+    _is_slider_class,
+    _is_stepper_class,
+    _short_class_name,
+)
 from native.scaleform.memory import _read_field_fast, _read_number_field, _safe_short_class_name
 from native.scaleform.models import UIReadAborted, UISessionCache
 from native.scaleform.screens._batch import _read_refs_or_child_texts_batch
 from native.scaleform.screens.widgets import (
-    _SLIDER_CLASSES,
     _finite_number,
     _fmt_stepper_num,
     _read_numeric_stepper_texts,
@@ -24,7 +27,8 @@ from native.scaleform.screens.widgets import (
 )
 
 
-_COMPANION_INPUT_CLASSES = _STEPPER_CLASSES | _SLIDER_CLASSES
+def _is_companion_input_class(short_cls: str | None) -> bool:
+    return _is_stepper_class(short_cls) or _is_slider_class(short_cls)
 _CONFIRM_BUTTON_NAMES = frozenset({
     'confirmButton', 'cancelButton', 'confirmBtn', 'cancelBtn',
 })
@@ -73,7 +77,7 @@ def _read_stepper_with_delta(
     ancestors: tuple[tuple[dict, str | None], ...],
     cache: UISessionCache | None,
 ) -> tuple[str, ...]:
-    if st_cls in _SLIDER_CLASSES:
+    if _is_slider_class(st_cls):
         return _read_slider_texts(graph, st_node, st_obj, ancestors, cache)
     base = list(_read_numeric_stepper_texts(graph, st_node, st_obj, cache))
     if st_obj is not None and st_cls == 'LimpetStepper':
@@ -120,7 +124,7 @@ def _find_visible_companion_control(
             ref_obj = _safe_from_display(graph, ref_node) or ref_obj
         rcls = _safe_short_class_name(graph, ref_obj, cache)
         if rcls:
-            if rcls not in _COMPANION_INPUT_CLASSES:
+            if not _is_companion_input_class(rcls):
                 continue
             return ref_node, ref_obj, rcls
         if fld in ('additionalItemAsComp', 'confirmDisplayStepper', 'stockStepper'):
@@ -139,7 +143,7 @@ def _find_visible_companion_control(
             cur_obj = _safe_from_display(graph, cur)
             if cur_obj is not None:
                 ccls = _safe_short_class_name(graph, cur_obj, cache)
-                if ccls in _COMPANION_INPUT_CLASSES:
+                if _is_companion_input_class(ccls):
                     return cur, cur_obj, ccls
         if depth < max_depth and cur.get('kind') == 'container':
             try:
@@ -230,7 +234,7 @@ def resolve_companion_input_context(
     focus_locked_above: int | None = None,
 ) -> tuple[str | None, tuple[str, ...]]:
     """Resolve live companion stepper/slider/cost readout while focus sits on a confirm/cancel button."""
-    if not ancestors or short_cls in _COMPANION_INPUT_CLASSES:
+    if not ancestors or _is_companion_input_class(short_cls):
         return None, ()
     node_name = node.get('name') or ''
     is_confirm_btn = node_name in _CONFIRM_BUTTON_NAMES or 'Confirmation' in short_cls

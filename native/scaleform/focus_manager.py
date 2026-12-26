@@ -13,9 +13,15 @@ from native.scaleform.focus_format import _resolve_section_or_popup
 from native.scaleform.focus_popups import (
     _LINEAR_FOCUS_HANDLER_FIELDS,
     _check_hud_popup_focus,
+    _detect_linear_focus_handler_field,
 )
 from native.scaleform.focus_walk import _walk_focus_tree
-from native.scaleform.labels import ROOT_PRIORITY, _is_interactive_control_class, _short_class_name
+from native.scaleform.labels import (
+    ROOT_PRIORITY,
+    _is_interactive_control_class,
+    _is_list_container_class,
+    _short_class_name,
+)
 from native.scaleform.memory import (
     _cached_class_name,
     _display_node_with_name,
@@ -558,16 +564,18 @@ def _read_focus_via_focus_manager(
         return res_hit
 
     short_cls = _short_class_name(foc_cls)
-    if short_cls in _LINEAR_FOCUS_HANDLER_FIELDS:
+    lh_field, lh_known = _detect_linear_focus_handler_field(graph, foc_obj, short_cls, cache)
+    if lh_field is not None and (lh_known or f_self is not True):
         hp_hit = _check_hud_popup_focus(
             graph, foc_node, foc_obj, cache=cache,
             section_name=section_name, section_label=section_label, popup_label=popup_label,
-            handler_field=_LINEAR_FOCUS_HANDLER_FIELDS[short_cls],
+            handler_field=lh_field,
             short_cls=short_cls, root_class=root_class,
             ancestors=ancestors, focused_index=focused_index,
-            hud_popup_seen=hud_popup_seen,
+            hud_popup_seen=(hud_popup_seen if lh_known else None),
             focus_locked=gate_state['focus_locked'],
             focus_locked_above=gate_state['focus_locked_above'],
+            allow_fallback=lh_known,
         )
         if hp_hit is not None:
             return _attach_gate(hp_hit)
@@ -599,10 +607,7 @@ def _read_focus_via_focus_manager(
     if short_cls == 'FireGroupSelector':
         return None
 
-    is_list_container = short_cls in (
-        'VerticleScrollingList', 'ScrollingList', 'HorizontalScrollingList',
-        'HMenu', 'VMenu', 'List',
-    )
+    is_list_container = _is_list_container_class(short_cls)
     if is_list_container:
         walk_hit = _walk_focus_tree(
             graph, foc_node, cache=cache, root_class=root_class,

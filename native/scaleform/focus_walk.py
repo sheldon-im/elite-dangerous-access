@@ -9,11 +9,11 @@ from native.menu_watch_probe import PacketAnchorChanged
 from native.scaleform.focus_extract import _extract_focused_node_hit
 from native.scaleform.focus_format import _resolve_section_or_popup_with_keys
 from native.scaleform.focus_popups import (
-    _LINEAR_FOCUS_HANDLER_FIELDS,
+    _detect_linear_focus_handler_field,
     _check_hud_popup_focus,
     _read_module_management_popup_title,
 )
-from native.scaleform.labels import _short_class_name
+from native.scaleform.labels import _is_list_container_class, _short_class_name
 from native.scaleform.memory import (
     _cached_class_name,
     _display_node_with_name,
@@ -197,23 +197,24 @@ def _walk_focus_tree(
         )
         return fg_hit
 
-    # Special case: ListLinearFocusInputHandler containers (HUDPopup, PopUp,
-    # ModuleManagementPopup, RefineryBinsPanel, HorizontalScrollingList) track focus
-    # via a handler's _focusedItem reference rather than _isFocused.
-    if short_cls_walk in _LINEAR_FOCUS_HANDLER_FIELDS and obj is not None:
+    # Special case: ListLinearFocusInputHandler containers (known classes or any container
+    # exposing a verified linear focus handler slot) track focus via _focusedItem.
+    lh_field, lh_known = _detect_linear_focus_handler_field(graph, obj, short_cls_walk, cache)
+    if lh_field is not None and obj is not None and (lh_known or f_self is not True):
         hp_hit = _check_hud_popup_focus(
             graph, node, obj, cache=cache,
             section_name=section_name, section_label=section_label,
             popup_label=popup_label,
             is_generic_popup=(popup_label is None or popup_key == 'popup'),
-            handler_field=_LINEAR_FOCUS_HANDLER_FIELDS[short_cls_walk],
+            handler_field=lh_field,
             short_cls=short_cls_walk,
             root_class=root_class,
             ancestors=ancestors,
             focused_index=focused_index,
-            hud_popup_seen=hud_popup_seen,
+            hud_popup_seen=(hud_popup_seen if lh_known else None),
             focus_locked=focus_locked,
             focus_locked_above=focus_locked_above,
+            allow_fallback=lh_known,
         )
         if hp_hit is not None:
             return hp_hit
@@ -228,10 +229,7 @@ def _walk_focus_tree(
     defer_list_self = (
         f_self is True
         and obj is not None
-        and short_cls_walk in (
-            'VerticleScrollingList', 'ScrollingList', 'HorizontalScrollingList',
-            'HMenu', 'VMenu', 'List',
-        )
+        and _is_list_container_class(short_cls_walk)
     )
 
     if f_self is True and obj is not None and not defer_list_self:
