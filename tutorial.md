@@ -106,7 +106,7 @@ On the mission's page, `Left Alt + Down Arrow` and `Left Alt + Up Arrow` read th
 The Commodities Market has a **Buy** tab with the goods this station sells, and a **Sell** tab with the goods it takes. The mod says the category when it changes, and then the item.
 
 - On the **Buy** tab you hear "Scrap, buy for 111 credits, supply 9,572, profit 160". Supply is how many units the station has. Profit is what you would make on one unit at the galactic average price. The **Profit** button lets you compare with one station instead, and "no price to compare" then means that this station does not trade the item.
-- On the **Sell** tab you hear "Coffee, sell for 1,743 credits, demand 205, profit 320, mission needs 2". Demand is how many units the station wants. "No real demand, sold here" means that the station sells the item itself and pays little for it. Goods on this tab are not for sale here.
+- On the **Sell** tab you hear "Coffee, sell for 1,743 credits, demand 205, profit 320, mission needs 2". Demand is how many units the station wants. "No real demand, sold here" means that the station sells the item itself and pays little for it. Goods on this tab are not for sale here. "Mission goods sell with care" means that you carry goods a mission needs, so do not sell them.
 
 `Left Alt + Down Arrow` and `Left Alt + Up Arrow` read the details of the item one line at a time. Stations that sell it come first, such as "Produced By Matet, 12.58 light years, Coelho Station, costs 1,297 credits". Stations that buy it follow. This is how you find out where to buy goods for a mission.
 
@@ -232,7 +232,9 @@ Inside any starter station, open **Starport Services** -> **Mission Board** and 
 
 ### Stage 2: Source & Return / Commodity Missions
 - Example: missions asking you to buy and deliver a commodity such as `Basic Medicines`.
-- Find a station that sells the goods, as described under "Buying and Selling Goods" in Section 4. There, open **Commodities Market**, buy the required tons, check your hold in `4` Internal Panel -> **Inventory** -> **Cargo**, fly back, and turn in the mission.
+- Find a station that sells the goods, as described under "Buying and Selling Goods" in Section 4. There, open **Commodities Market**, buy the required tons, check your hold in `4` Internal Panel -> **Inventory** -> **Cargo**, and fly back.
+- Do not sell the goods in the market there. Open the **Mission Board** and press `Down Arrow` past "No completed missions" to **Mission Depot**. The board says "Mission Depot, 1" first when it opens and there is something to hand in. Press `Space`, choose the mission, and press `Space` again.
+- You hear "Deliver Items, Items Delivering 0 / 2". Move to **Confirm**, raise the amount with `Right Arrow`, and press `Space`. The reward comes up right away. Press `Space` on it to complete the mission.
 
 ### Stage 3: Salvage & Cargo Scoop Missions (e.g., `Encrypted Data Storage`)
 This is the best way to practice normal-space maneuvering and 3D cargo-scoop audio:

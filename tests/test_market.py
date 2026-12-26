@@ -102,6 +102,18 @@ class RowTests(unittest.TestCase):
             self.assertEqual(screen.on_row(screen.coffee, 3).texts,
                              ('Coffee', '판매가 1,743 크레딧', '수요 205', '이익 320', '임무에 2 필요'))
 
+    def test_mission_goods_on_board_come_with_the_warning_of_the_game(self):
+        screen, cache = _Market(), UISessionCache()
+        mission = {'_isMission': True, '_data': {'info': {'missionUnitsRequired': 2}}}
+        rows = {held: screen.row('Coffee', '205', '1,741 Cr', 'N/A', cargo=held, **mission) for held in ('2', '')}
+        bought = screen.row('Coffee', '17,835', '1,297 Cr', '600 Cr', cargo='2', selling=False, **mission)
+        with use_language('en'):
+            self.assertEqual(screen.on_row(rows['2'], 3, cache).texts[:3], ('Coffee', 'Mission goods sell with care', 'sell for 1,741 credits'))
+            self.assertEqual(cache.market_careful, 'Coffee')
+            for row in (rows[''], bought):
+                self.assertNotIn('Mission goods sell with care', screen.on_row(row, 3, cache).texts)
+                self.assertIsNone(cache.market_careful)
+
     def test_buy_tab_says_buy_and_supply(self):
         screen = _Market()
         scrap = screen.row('Scrap', '9,572', '111 Cr', '160 Cr', selling=False)
@@ -288,8 +300,17 @@ class BuyWindowTests(unittest.TestCase):
                   'producedByLabel': s.label('Also Produced By:'), 'producedByList': self.sellers}
         self.popup = s.part(None, [*fields.values(), self.cancel], 'components::BuySellPopup', **fields)
 
-    def hit(self, node, *between, index=None):
-        return self.screen.hit(node, self.screen.content, self.popup, *between, index=index, popup='Buy or Sell')
+    def hit(self, node, *between, index=None, cache=None):
+        return self.screen.hit(node, self.screen.content, self.popup, *between, index=index, popup='Buy or Sell', cache=cache)
+
+    def test_the_window_repeats_the_warning_only_for_selling_these_goods(self):
+        values = self.screen.objects[self.popup['address']]['values']
+        for buying, careful, expected in ((False, 'Coffee', True), (True, 'Coffee', False), (False, 'Gold', False), (False, None, False)):
+            values['_isBuyingFromMarket'], cache = buying, UISessionCache()
+            cache.market_careful = careful
+            with self.subTest(buying=buying, careful=careful), use_language('en'):
+                label = self.hit(self.stepper, self.data, cache=cache).popup_label
+                self.assertEqual('Coffee, Mission goods sell with care, 1,297 credits' in label, expected)
 
     def test_amount_and_total_are_named_once_and_then_only_counted(self):
         with use_language('en'):

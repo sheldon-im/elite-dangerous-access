@@ -43,6 +43,8 @@ _CREDITS_RE = re.compile(r'^(-?[\d.,\s]*\d) ?Cr\b')
 _PLACE_RE = re.compile(r'^(.+?) ?\(([\d.,]+) ?Ly\)$', re.IGNORECASE)
 _AMOUNT_RE = re.compile(r'^(\d[\d,]*) ?/ ?(\d[\d,]*)$')
 _CATEGORY_PREFIX = '$market_category_'
+# The game's own warning beside goods that a mission needs. The row can't wait until the details show it.
+_MISSION_GOODS_WARNING = 'Mission goods sell with care'
 _ROW_FLAGS = (
     ('_isIllegal', '불법', 'illegal'), ('_isStolen', '훔친 물건', 'stolen'), ('_isRare', '희귀', 'rare'),
     ('_isHighRisk', '고위험', 'high risk'),
@@ -134,8 +136,13 @@ def market_row_texts(graph: Any, node: dict, obj: dict, cache: UISessionCache | 
         out.append(_t('화물칸에 {}', '{} in cargo', drawn['cargoField']))
     flags = _read_fields_fast(
         graph, obj, tuple((f, 'boolean') for f in ('_isMission', *(row[0] for row in _ROW_FLAGS))), cache)
+    careful = bool(selling and flags.get('_isMission') and drawn.get('cargoField', '0') != '0')
     if flags.get('_isMission'):
         out.append(_mission_text(graph, obj, cache))
+    if careful:
+        out.insert(1, _MISSION_GOODS_WARNING)
+    if cache is not None:
+        cache.market_careful = name if careful else None  # the window for selling does not know about the mission
     out.extend(_pick(ko, en) for field, ko, en in _ROW_FLAGS if flags.get(field))
     return tuple(out)
 
@@ -425,9 +432,12 @@ def market_popup_context(
     if popup is None:
         return None
     data = _read_ref_or_child_node(graph, popup, found[0], 'generalBuySellData', cache, max_depth=8)
+    goods = _part_text(graph, popup, found[0], 'itemLabel', cache)
+    selling = _read_field_fast(graph, popup, '_isBuyingFromMarket', 'boolean', cache) is False
     title = ', '.join(t for t in (
         _part_text(graph, popup, found[0], 'headingLabel', cache),
-        _part_text(graph, popup, found[0], 'itemLabel', cache),
+        goods,
+        _MISSION_GOODS_WARNING if selling and goods and goods == getattr(cache, 'market_careful', None) else '',
         _credits(_part_text(graph, *data, 'perItemValue', cache)) if any(data) else '',
     ) if t)
     out: dict[str, Any] = {'popup_label': title or None, 'section_name': None, 'section_label': None}

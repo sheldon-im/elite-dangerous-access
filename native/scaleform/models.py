@@ -140,6 +140,7 @@ class UISessionCache:
         self.market_details: tuple | None = None
         self.market_popup: tuple | None = None
         self.market_categories: dict[str, str] = {}
+        self.market_careful: str | None = None  # the last focused goods, when a mission needs them and they are on board
         self._root_to_holder: dict[int, int] = {}
         self._trait_holders: dict[int, set[int]] = {}
         self._pending_trait_roots: dict[int, set[int]] = {}
@@ -294,6 +295,7 @@ class UISessionCache:
         self.fire_groups = self.mission_page = None
         self.market_headings = self.market_details = self.market_popup = None
         self.market_categories = {}
+        self.market_careful = None
         self.invalidate_traits()
         for col in (self.resource_classes, self.resource_roots, self.resource_holders, self._root_to_holder):
             col.clear()
