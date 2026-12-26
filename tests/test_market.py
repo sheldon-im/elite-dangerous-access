@@ -303,6 +303,19 @@ class BuyWindowTests(unittest.TestCase):
     def hit(self, node, *between, index=None, cache=None):
         return self.screen.hit(node, self.screen.content, self.popup, *between, index=index, popup='Buy or Sell', cache=cache)
 
+    def test_a_sale_says_what_it_makes(self):
+        values, data = (self.screen.objects[n['address']]['values'] for n in (self.popup, self.data))
+        with use_language('en'):
+            for buying, shown, expected in (
+                (False, '862 Cr Profit', '862 credits Profit'), (False, '0 Cr', None), (True, '862 Cr Profit', None), (False, None, None),
+            ):
+                values['_isBuyingFromMarket'] = buying
+                data['additionalValue'] = self.screen.label(shown) if shown else None
+                with self.subTest(buying=buying, shown=shown):
+                    extra = (expected,) if expected else ()
+                    self.assertEqual(self.hit(self.stepper, self.data).texts, ('Amount', '1 of 2', '1,297 credits', *extra))
+                    self.assertEqual(self.hit(self.buy, self.data).texts, ('Buy', '1 of 2', '1,297 credits', *extra))
+
     def test_the_window_repeats_the_warning_only_for_selling_these_goods(self):
         values = self.screen.objects[self.popup['address']]['values']
         for buying, careful, expected in ((False, 'Coffee', True), (True, 'Coffee', False), (False, 'Gold', False), (False, None, False)):

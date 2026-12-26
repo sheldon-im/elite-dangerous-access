@@ -450,13 +450,16 @@ def market_popup_context(
                                 else _pick('매입하는 스테이션', 'Stations that buy it'))
     elif any(data) and (short_cls in _STEPPER_CLASSES or _is_trade_button(graph, node, data, cache)):
         total = _credits(_part_text(graph, *data, 'totalValue', cache))
+        # What the sale makes against the price that was paid, such as "862 Cr Profit". At nothing it is only "0 Cr".
+        made = _part_text(graph, *data, 'additionalValue', cache) if selling else ''
+        made = _credits(made) if _CREDITS_RE.sub('', made).strip() else ''
         if short_cls in _STEPPER_CLASSES:
-            out['texts'] = (_pick('수량', 'Amount'), *(_amount(t) for t in texts), total)
+            out['texts'] = (_pick('수량', 'Amount'), *(_amount(t) for t in texts), total, made)
         else:
             step, stepper = _read_ref_or_child_node(graph, *data, 'stockStepper', cache, max_depth=8)
             shown = _read_numeric_stepper_texts(graph, stepper, step, cache) if stepper is not None else ()
             amount = next((t for t in shown if _AMOUNT_RE.match(t)), '')
-            out['texts'] = (*texts, _amount(amount), total)
+            out['texts'] = (*texts, _amount(amount), total, made)
         out['texts'] = tuple(t for t in out['texts'] if t)
     else:
         out['texts'] = texts

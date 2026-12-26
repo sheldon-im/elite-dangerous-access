@@ -112,7 +112,7 @@ The Commodities Market has a **Buy** tab with the goods this station sells, and 
 
 Press `Space` on an item to open the window for buying or selling it.
 
-1. The focus starts on the amount. `Right Arrow` and `Left Arrow` change it, and you hear the amount and the total, such as "1 of 2, 1,744 credits".
+1. The focus starts on the amount. `Right Arrow` and `Left Arrow` change it, and you hear the amount and the total, such as "1 of 2, 1,744 credits". When you sell, it also says what you make compared with the price you paid, such as "862 credits Profit".
 2. `Down Arrow` moves to **Buy** or **Sell**, and `Space` confirms.
 3. The right side of the window lists stations. "Stations that buy it" says what each one pays, and "Stations that sell it" says what each one charges. `Space` on a station shows it on the galaxy map. You don't need this side to buy or sell.
 
