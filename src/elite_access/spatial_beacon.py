@@ -51,6 +51,42 @@ _SYNTHIZER_MOD: Any = None
 _SYNTHIZER_ATEXIT_REGISTERED = False
 _SYNTHIZER_CTX_REFS = 0
 _SYNTHIZER_CTX: Any = None
+_AUDIO_MASTER_GAIN: float = 1.0
+
+
+def audio_volume_percent_to_gain(percent: int | float) -> float:
+    """Convert persisted volume percentage (5-100) to bounded Synthizer Context gain."""
+    if isinstance(percent, bool) or not isinstance(percent, (int, float)):
+        return 1.0
+    val = float(percent)
+    if not math.isfinite(val):
+        return 1.0
+    return max(0.05, min(1.0, val / 100.0))
+
+
+def get_synthizer_master_gain() -> float:
+    """Return the current process-global Synthizer master gain multiplier."""
+    with _SYNTHIZER_LOCK:
+        return _AUDIO_MASTER_GAIN
+
+
+def set_synthizer_master_gain(gain: float) -> float:
+    """Update the process-global Synthizer Context gain live and for future contexts."""
+    global _AUDIO_MASTER_GAIN
+    if isinstance(gain, bool) or not isinstance(gain, (int, float)):
+        clamped = 1.0
+    else:
+        val = float(gain)
+        clamped = max(0.0, min(1.0, val)) if math.isfinite(val) else 1.0
+    with _SYNTHIZER_LOCK:
+        _AUDIO_MASTER_GAIN = clamped
+        ctx = _SYNTHIZER_CTX
+    if ctx is not None:
+        try:
+            ctx.gain.value = clamped
+        except Exception:
+            pass
+    return clamped
 
 
 def _shutdown_synthizer_at_exit() -> None:
@@ -130,6 +166,11 @@ def acquire_synthizer_context() -> tuple[Any, Any]:
                 ctx.default_panner_strategy.value = sy.PannerStrategy.HRTF
                 ctx.position.value = (0.0, 0.0, 0.0)
                 ctx.orientation.value = (0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+                if hasattr(ctx, 'gain'):
+                    try:
+                        ctx.gain.value = _AUDIO_MASTER_GAIN
+                    except Exception:
+                        pass
                 _SYNTHIZER_CTX = ctx
             except BaseException as exc:
                 if ctx is not None:

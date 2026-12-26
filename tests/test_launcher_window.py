@@ -14,6 +14,7 @@ from elite_access import i18n
 from elite_access.launcher_controller import LauncherController
 from elite_access.launcher_settings import (
     LauncherSettings,
+    VALID_AUDIO_VOLUMES,
     VALID_LANGUAGES,
     load_launcher_settings,
     save_launcher_settings,
@@ -70,6 +71,7 @@ class LauncherWindowTests(unittest.TestCase):
             frame.btn_exit,
             frame.lbl_verbosity,
             frame.lbl_language,
+            frame.lbl_audio_volume,
             frame.chk_horizon,
             frame.chk_proximity,
             frame.chk_post_jump,
@@ -116,14 +118,19 @@ class LauncherWindowTests(unittest.TestCase):
                 self.assertEqual(frame.choice_verbosity.GetName(), '안내량')
                 self.assertEqual(frame.choice_language.GetName(), '언어')
                 self.assertEqual(frame.choice_language.GetItems(), ['자동 (Windows)', '한국어', 'English'])
+                self.assertEqual(frame.choice_audio_volume.GetName(), '오디오 비콘 음량')
+                self.assertEqual(frame.choice_audio_volume.GetSelection(), VALID_AUDIO_VOLUMES.index(100))
                 self.assertEqual(frame.log_ctrl.GetName(), '최근 활동 로그')
                 self.assertIn('모드 상태:', frame.status_ctrl.GetValue())
                 self._assert_unique_mnemonics(frame)
 
-                # Change verbosity via wx.Choice event
+                # Change verbosity and audio volume via wx.Choice events
                 frame.choice_verbosity.SetSelection(2)  # verbose
                 frame._on_verbosity_changed(wx.CommandEvent(wx.wxEVT_CHOICE))
                 self.assertEqual(load_launcher_settings(self.project).verbosity, 'verbose')
+                frame.choice_audio_volume.SetSelection(VALID_AUDIO_VOLUMES.index(40))
+                frame._on_audio_volume_changed(wx.CommandEvent(wx.wxEVT_CHOICE))
+                self.assertEqual(load_launcher_settings(self.project).audio_volume_percent, 40)
 
                 # Toggle checkboxes
                 self.assertTrue(frame.chk_proximity.GetValue())
@@ -205,6 +212,8 @@ class LauncherWindowTests(unittest.TestCase):
             self.assertEqual(frame.choice_language.GetItems(), ['Auto (Windows)', 'Korean', 'English'])
             self.assertEqual(frame.choice_language.GetName(), 'Mod Language')
             self.assertEqual(frame.choice_language.GetSelection(), VALID_LANGUAGES.index('en'))
+            self.assertEqual(frame.choice_audio_volume.GetName(), 'Audio Beacon Volume')
+            self.assertEqual(frame.choice_audio_volume.GetItems()[-1], '100% (Default)')
             self.assertEqual(frame.status_ctrl.GetName(), 'Current Status')
             self.assertEqual(frame.log_ctrl.GetName(), 'Recent Activity Log')
             self.assertEqual(frame.chk_proximity.GetLabel(), 'Enable Pr&oximity Audio Alerts')

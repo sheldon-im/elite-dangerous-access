@@ -25,6 +25,7 @@ from .launcher_sync_helpers import (
     PHASE_LABELS_KR,
     VERBOSITY_LABELS_KR,
     apply_runner_telemetry_locked,
+    audio_volume_label,
     build_product_worker_config,
     classify_worker_exit,
     cleanup_aborted_worker,
@@ -45,6 +46,7 @@ from .launcher_sync_helpers import (
     verbosity_label,
 )
 from .runtime import PRODUCT_ACTIVE, PRODUCT_RECOVERY, ProductWorker
+from .spatial_beacon import audio_volume_percent_to_gain, set_synthizer_master_gain
 from .speech_service import PrismBackend
 from .windows import processes
 
@@ -121,6 +123,7 @@ class LauncherController:
         if self._cli_install_root and self._cli_install_root != self._settings.install_root:
             self._settings = replace(self._settings, install_root=self._cli_install_root)
         i18n.set_language(self._settings.language)
+        set_synthizer_master_gain(audio_volume_percent_to_gain(self._settings.audio_volume_percent))
 
         self._phase = 'idle'
         self._game_detected = False
@@ -324,7 +327,10 @@ class LauncherController:
         language: str | None = None,
         proximity_audio_enabled: bool | None = None,
         seamless_post_jump_beacon: bool | None = None,
-        eddn_enabled: bool | None = None, auto_check_updates: bool | None = None, mining_sonar_enabled: bool | None = None,
+        eddn_enabled: bool | None = None,
+        auto_check_updates: bool | None = None,
+        mining_sonar_enabled: bool | None = None,
+        audio_volume_percent: int | None = None,
     ) -> LauncherSettings:
         with self._lock:
             updated = merge_launcher_settings(
@@ -336,7 +342,10 @@ class LauncherController:
                 language=language,
                 proximity_audio_enabled=proximity_audio_enabled,
                 seamless_post_jump_beacon=seamless_post_jump_beacon,
-                eddn_enabled=eddn_enabled, auto_check_updates=auto_check_updates, mining_sonar_enabled=mining_sonar_enabled,
+                eddn_enabled=eddn_enabled,
+                auto_check_updates=auto_check_updates,
+                mining_sonar_enabled=mining_sonar_enabled,
+                audio_volume_percent=audio_volume_percent,
             )
             self._settings = save_launcher_settings(self.project, updated)
             self._settings_revision += 1
@@ -344,6 +353,8 @@ class LauncherController:
             worker = self._worker
         if language is not None:
             i18n.set_language(self._settings.language)
+        if audio_volume_percent is not None:
+            set_synthizer_master_gain(audio_volume_percent_to_gain(self._settings.audio_volume_percent))
         if worker is not None and hasattr(worker, 'apply_settings'):
             worker.apply_settings(self._settings)
         self._append_log(format_settings_saved_log(self._settings))
@@ -598,14 +609,18 @@ class LauncherController:
             if loaded == self._settings:
                 return False
             prev_lang = self._settings.language
+            prev_vol = self._settings.audio_volume_percent
             self._settings = loaded
             self._settings_revision += 1
             new_lang = self._settings.language
+            new_vol = self._settings.audio_volume_percent
             new_settings = self._settings
             worker = self._worker
 
         if new_lang != prev_lang:
             i18n.set_language(new_lang)
+        if new_vol != prev_vol:
+            set_synthizer_master_gain(audio_volume_percent_to_gain(new_vol))
         if worker is not None and hasattr(worker, 'apply_settings'):
             worker.apply_settings(new_settings)
         if notify:

@@ -22,10 +22,16 @@ from . import i18n
 from .launcher_controller import (
     LauncherController,
     LauncherSnapshot,
+    audio_volume_label,
     language_label,
     verbosity_label,
 )
-from .launcher_settings import VALID_LANGUAGES, VALID_VERBOSITIES
+from .launcher_settings import (
+    DEFAULT_AUDIO_VOLUME_PERCENT,
+    VALID_AUDIO_VOLUMES,
+    VALID_LANGUAGES,
+    VALID_VERBOSITIES,
+)
 from .launcher_tabs import EliteLauncherTabs
 from .launcher_uia_proxy import LauncherUiaProxy
 from . import updater as _updater
@@ -262,6 +268,14 @@ class LauncherFrame(wx.Frame):
         lang_row.Add(self.choice_language, 1, wx.EXPAND)
         set_sizer.Add(lang_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
 
+        vol_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.lbl_audio_volume = wx.StaticText(self.settings_box, label='')
+        self._audio_volume_choices = [audio_volume_label(v) for v in VALID_AUDIO_VOLUMES]
+        self.choice_audio_volume = wx.Choice(self.settings_box, choices=self._audio_volume_choices)
+        vol_row.Add(self.lbl_audio_volume, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        vol_row.Add(self.choice_audio_volume, 1, wx.EXPAND)
+        set_sizer.Add(vol_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+
         self.chk_horizon = wx.CheckBox(self.settings_box, label='')
         self.chk_proximity = wx.CheckBox(self.settings_box, label='')
         self.chk_post_jump = wx.CheckBox(self.settings_box, label='')
@@ -328,6 +342,7 @@ class LauncherFrame(wx.Frame):
         self.btn_exit.Bind(wx.EVT_BUTTON, self._on_exit_button)
         self.choice_verbosity.Bind(wx.EVT_CHOICE, self._on_verbosity_changed)
         self.choice_language.Bind(wx.EVT_CHOICE, self._on_language_changed)
+        self.choice_audio_volume.Bind(wx.EVT_CHOICE, self._on_audio_volume_changed)
         for chk in self._setting_checkboxes:
             chk.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
         self.btn_preset_apply.Bind(wx.EVT_BUTTON, self._on_preset_apply)
@@ -399,6 +414,14 @@ class LauncherFrame(wx.Frame):
         if prev_lang != wx.NOT_FOUND:
             self.choice_language.SetSelection(prev_lang)
         self.choice_language.SetName(i18n.pick('언어', 'Mod Language'))
+
+        self.lbl_audio_volume.SetLabel(i18n.pick('오디오 비콘 음량(&B):', 'Audio &Beacon Volume:'))
+        prev_vol = self.choice_audio_volume.GetSelection()
+        self._audio_volume_choices = [audio_volume_label(v) for v in VALID_AUDIO_VOLUMES]
+        self.choice_audio_volume.Set(self._audio_volume_choices)
+        if prev_vol != wx.NOT_FOUND:
+            self.choice_audio_volume.SetSelection(prev_vol)
+        self.choice_audio_volume.SetName(i18n.pick('오디오 비콘 음량', 'Audio Beacon Volume'))
 
         self.chk_horizon.SetLabel(i18n.pick('수평 유도음 자동 사용(&H)', 'Auto-enable &Horizon Audio Beacon'))
         self.chk_proximity.SetLabel(i18n.pick('근접 오디오 알림 사용(&O)', 'Enable Pr&oximity Audio Alerts'))
@@ -493,6 +516,13 @@ class LauncherFrame(wx.Frame):
         lang_idx = VALID_LANGUAGES.index(snap.settings.language) if snap.settings.language in VALID_LANGUAGES else 0
         if self.choice_language.GetSelection() != lang_idx:
             self.choice_language.SetSelection(lang_idx)
+        vol_idx = (
+            VALID_AUDIO_VOLUMES.index(snap.settings.audio_volume_percent)
+            if snap.settings.audio_volume_percent in VALID_AUDIO_VOLUMES
+            else VALID_AUDIO_VOLUMES.index(DEFAULT_AUDIO_VOLUME_PERCENT)
+        )
+        if self.choice_audio_volume.GetSelection() != vol_idx:
+            self.choice_audio_volume.SetSelection(vol_idx)
         for chk, val in (
             (self.chk_horizon, snap.settings.horizon_beacon_enabled),
             (self.chk_proximity, snap.settings.proximity_audio_enabled),
@@ -538,6 +568,11 @@ class LauncherFrame(wx.Frame):
             snap = self.controller.snapshot()
             self.refresh_language(active_or_waiting=snap.active_or_waiting)
             self.apply_snapshot(snap)
+
+    def _on_audio_volume_changed(self, _evt: wx.CommandEvent) -> None:
+        sel = self.choice_audio_volume.GetSelection()
+        if 0 <= sel < len(VALID_AUDIO_VOLUMES):
+            self.controller.update_setting(audio_volume_percent=VALID_AUDIO_VOLUMES[sel])
 
     def _on_checkbox_changed(self, _evt: wx.CommandEvent) -> None:
         self.controller.update_setting(

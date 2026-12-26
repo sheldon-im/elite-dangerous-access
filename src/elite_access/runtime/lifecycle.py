@@ -13,11 +13,12 @@ from pathlib import Path
 from .. import i18n, runtime_common as common
 from ..environment import read_bindings
 from ..i18n import pick
-from ..launcher_settings import LauncherSettings, VALID_VERBOSITIES
+from ..launcher_settings import LauncherSettings, VALID_AUDIO_VOLUMES, VALID_VERBOSITIES
 from ..menu_acquisition import AcquisitionEvent, HostContextProof
 from ..process_control import _RunningOwnerResult, same_identity
 from ..product_provider import ProductContext
 from ..protocol import ProtocolError, SOURCES, _text, parse_timestamp, utc_now
+from ..spatial_beacon import audio_volume_percent_to_gain, set_synthizer_master_gain
 from ..speech_service import PrismBackend
 from ..trace import TraceError
 from ..ui import UIProvider
@@ -351,6 +352,11 @@ class LifecycleMixin:
         self._pending_settings_ops.put(('mining_sonar', bool(enabled)))
         self._wake_provider()
 
+    def set_audio_volume_percent(self, percent: int) -> None:
+        if type(percent) is int and percent in VALID_AUDIO_VOLUMES:
+            self._pending_settings_ops.put(('audio_volume', percent))
+            self._wake_provider()
+
     def set_post_jump_avoidance_enabled(self, enabled: bool) -> None:
         self._pending_settings_ops.put(('post_jump_avoidance', bool(enabled)))
         self._wake_provider()
@@ -389,6 +395,8 @@ class LifecycleMixin:
                 self._mining_sonar_enabled = bool(value.mining_sonar_enabled)
                 if getattr(self, 'mining_sonar', None) is not None:
                     self.mining_sonar.set_enabled(self._mining_sonar_enabled)
+                self._audio_volume_percent = value.audio_volume_percent
+                set_synthizer_master_gain(audio_volume_percent_to_gain(self._audio_volume_percent))
                 self._proximity_audio_enabled = bool(value.proximity_audio_enabled)
                 if self.proximity_beacon is not None:
                     self.proximity_beacon.set_enabled(self._proximity_audio_enabled)
@@ -426,6 +434,10 @@ class LifecycleMixin:
                 self._mining_sonar_enabled = bool(value)
                 if getattr(self, 'mining_sonar', None) is not None:
                     self.mining_sonar.set_enabled(self._mining_sonar_enabled)
+                changed = True
+            elif kind == 'audio_volume' and type(value) is int and value in VALID_AUDIO_VOLUMES:
+                self._audio_volume_percent = value
+                set_synthizer_master_gain(audio_volume_percent_to_gain(value))
                 changed = True
             elif kind == 'post_jump_avoidance':
                 self._post_jump_avoidance_enabled = bool(value)

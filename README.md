@@ -33,6 +33,7 @@ Everything below works in the Live ship game (**Elite Dangerous: Horizons** and 
    - Manage **Frontier Launcher** directly inside the accessibility launcher's **Elite Launcher** tabs (open via Steam, choose your game version, check updates or validate files, adjust launcher settings, and browse launcher news).
    - Includes the `EliteAccessKeyboard` v2 keyboard-only preset designed to prevent NVDA key conflicts and accidental cargo ejection.
    - Automatically matches your Windows language (**English** or **Korean**), with an option to switch anytime in the launcher.
+   - Adjust **Audio Beacon Volume** (`Alt+B`, `5%`–`100%`, default `100%`) in the launcher's Accessibility Settings to balance all 3D beacons and mod audio cues live.
 
 ---
 
