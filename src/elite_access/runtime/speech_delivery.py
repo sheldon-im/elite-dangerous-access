@@ -569,6 +569,12 @@ class SpeechDeliveryMixin:
                 pass
             self.proximity_beacon = None
             self._proximity_error_spoken_beacon = None
+        if getattr(self, 'flight_alert_audio', None) is not None:
+            try:
+                self.flight_alert_audio.close()
+            except Exception:
+                pass
+            self.flight_alert_audio = None
         if self.horizon_beacon is not None:
             try:
                 self.horizon_beacon.close()

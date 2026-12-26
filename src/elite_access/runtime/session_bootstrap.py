@@ -17,6 +17,7 @@ from ..dashboard_input import DashboardKeyGate
 from ..desktop import Desktop, DesktopCancelled, is_live_horizons_product
 from ..eddn_contributor import EddnContributor
 from ..environment import discover_install, journal_directory, read_bindings
+from ..flight_alert_audio import FlightAlertAudio
 from ..i18n import pick, t
 from ..official_data import OfficialClockSync
 from ..official_ingress import OFFICIAL_RECEIPT_CONTRACT
@@ -350,6 +351,8 @@ class SessionBootstrapMixin:
         reset_enh = getattr(self, '_reset_enhanced_beacon_state', None)
         if callable(reset_enh):
             reset_enh(close_soundscape=True)
+        if getattr(self, 'flight_alert_audio', None) is None:
+            self.flight_alert_audio = FlightAlertAudio()
         self.flight_monitor.reset()
         self.ship_computer_monitor.reset()
         self.attitude_monitor.reset()
