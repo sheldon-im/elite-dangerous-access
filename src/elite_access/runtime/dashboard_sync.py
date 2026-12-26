@@ -7,6 +7,7 @@ from ..i18n import pick
 from ..post_jump_avoidance_helpers import is_native_post_jump_supercruise_ready
 from ..state_catalog import state_entry_is_valid, state_entry_primary_invalidated
 from ..ui import UIProvider
+from ..ui.fss_polling import FSS_GUI_FOCUS
 from ..windows import foreground_pid
 from .native_data_readers import is_transient_zero_status_dict
 
@@ -677,10 +678,10 @@ class DashboardSyncMixin:
             in_game
             and isinstance(self.provider, UIProvider)
             and effective_vehicle == 'ship'
-            and gui_focus in (None, 0)
+            and gui_focus in (None, 0, FSS_GUI_FOCUS)  # the scanner reports a failed zoom only there
             and not dash_open
         )
-        desired_sc_interval = 1.5 if docked_now else 0.9
+        desired_sc_interval = 0.4 if gui_focus == FSS_GUI_FOCUS else (1.5 if docked_now else 0.9)
         if isinstance(self.provider, UIProvider) and (
             want_sc_monitor != self._sc_monitor_active
             or (want_sc_monitor and desired_sc_interval != self._sc_monitor_interval_s)

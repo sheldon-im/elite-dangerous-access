@@ -13,6 +13,7 @@ from ..post_jump_avoidance import parse_heat_percent
 from ..proximity_beacon import ProximityAudioBeacon
 from ..scoop_target_filter import REFERENCE_MAX_AGE_S, ScoopAlarmFilter, fresh_scoop_reference
 from ..ui import UIProvider
+from ..ui.fss_polling import FSS_GUI_FOCUS
 
 WARNING_FROM = 75  # "Slow down" and everything more urgent
 
@@ -155,6 +156,7 @@ class FlightMonitorsMixin:
                 suppress_impact_speech=suppress_bare_impact,
                 suppress_flight_alarms=suppress_flight_alarms,
                 nearby_ship_confirmed=nearby_ship_confirmed,
+                scanner_open=gui_focus_now == FSS_GUI_FOCUS,
             )
             if alerts:
                 if docking_comp_now:

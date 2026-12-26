@@ -43,6 +43,77 @@ class ShipComputerMonitorTests(unittest.TestCase):
         self.assertEqual(mon.last_log_index, 25)
         self.assertEqual(mon.recent_messages(), ('Frame Shift Drive Supercharged',))
 
+    def test_every_failed_scanner_zoom_is_spoken(self):
+        for lang in ('ko', 'en'):
+            with self.subTest(lang), use_language(lang):
+                mon = ShipComputerMonitor()
+                mon.update(ShipComputerSnapshot(log_last_index=0, validated=True), now_mono=0.0, scanner_open=True)
+                spoken = []
+                for index, now in enumerate((1.0, 1.5, 6.0), 1):  # two quick tries, then another one later
+                    alerts = mon.update(
+                        ShipComputerSnapshot(
+                            log_last_index=index,
+                            new_log_entries=('>Adaptive zoom failed', '>Discovered new signal source'),
+                            right_notification='ADAPTIVE ZOOM FAILED',
+                            validated=True,
+                        ),
+                        now_mono=now, scanner_open=True,
+                    )
+                    spoken.append([text for text, _prio, _key in alerts])
+                self.assertEqual(spoken, [['Adaptive zoom failed'], [], ['Adaptive zoom failed']])
+
+    def test_a_failed_scanner_zoom_is_not_repeated_when_it_reaches_the_log(self):
+        failed, line = 'ADAPTIVE ZOOM FAILED', ('>Adaptive zoom failed',)
+        # (time, right side message, new log lines, spoken): times as in a recorded session, then a quick second try
+        steps = ((1.0, failed, (), 1), (4.3, None, line, 0), (9.0, failed, (), 1), (12.8, None, line, 0),
+                 (20.0, failed, (), 1), (23.3, failed, line, 0), (24.5, None, line, 1), (40.0, None, line, 1))
+        for lang in ('ko', 'en'):
+            with self.subTest(lang), use_language(lang):
+                mon = ShipComputerMonitor()
+                mon.update(ShipComputerSnapshot(log_last_index=0, validated=True), now_mono=0.0, scanner_open=True)
+                spoken = [
+                    len(mon.update(
+                        ShipComputerSnapshot(
+                            log_last_index=index, new_log_entries=lines, right_notification=right, validated=True),
+                        now_mono=now, scanner_open=True))
+                    for index, (now, right, lines, _expected) in enumerate(steps, 1)
+                ]
+                self.assertEqual(spoken, [expected for *_rest, expected in steps])
+
+    def test_a_find_on_the_screen_is_not_repeated_from_the_log(self):
+        """As recorded: the log named the body again 3.9 s after the message in the middle of the screen."""
+        shown = 'System Fully Scanned. Astronomical Bodies Discovered: 5 Discovered AY Indi AB 1'
+        for lang in ('ko', 'en'):
+            with self.subTest(lang), use_language(lang):
+                mon = ShipComputerMonitor()
+                mon.update(ShipComputerSnapshot(log_last_index=0, validated=True), now_mono=0.0, scanner_open=True)
+                spoken = [
+                    [text for text, _prio, _key in mon.update(
+                        ShipComputerSnapshot(log_last_index=index, new_log_entries=lines, middle_notification=middle,
+                                             validated=True), now_mono=now, scanner_open=True)]
+                    for index, (now, middle, lines) in enumerate((
+                        (1.0, shown, ()), (4.9, None, ('>Discovered AY Indi AB 1',)), (5.0, None, ('>Discovered AY Indi A',)),
+                        (20.0, None, ('>Discovered AY Indi AB 1',))), 1)
+                ]
+                self.assertEqual(spoken, [[shown], [], ['Discovered AY Indi A'], ['Discovered AY Indi AB 1']])
+
+    def test_scanner_messages_are_read_with_the_fss_open_but_not_in_other_screens(self):
+        from elite_access.ui.monitor_polling import MonitorPollingMixin
+        for gui_focus, expected in ((9, 1), (2, 0)):
+            with self.subTest(gui_focus):
+                provider = MonitorPollingMixin()
+                provider.__dict__.update(
+                    has_active_ui_context=lambda: False, _cockpit_ui_absent_confirmed=False, _last_native_status=None,
+                    _last_ship_state_snapshot=None, _input_gate=None, _context=None, _lock=mock.MagicMock())
+                reader = mock.Mock(_ship_hub=None)
+                reader.read_ship_computer.return_value = (ShipComputerSnapshot(log_last_index=3, validated=True), 1)
+                heard = []
+                cfg = mock.MagicMock()
+                values = {'gui_focus': gui_focus, 'sc_monitor': True, 'sc_monitor_cb': heard.append, 'sc_monitor_iv': 0.4}
+                cfg.__getitem__.side_effect = lambda key: values.get(key)
+                provider._poll_cockpit_monitors(reader, SimpleNamespace(last_sc_monitor_poll=0.0), cfg, True)
+                self.assertEqual(len(heard), expected)
+
     def test_module_malfunction_inoperable_online_and_repair_lifecycle(self):
         mon = ShipComputerMonitor()
         mon.update(ShipComputerSnapshot(log_last_index=10, validated=True), now_mono=1.0)
