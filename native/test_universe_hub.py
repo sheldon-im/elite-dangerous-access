@@ -1,4 +1,4 @@
-"""Deterministic offline unit tests for the pure in-memory UniverseHub (PR 1, Refs #134)."""
+"""Deterministic offline unit tests for the pure in-memory UniverseHub (PR 1, Refs #83)."""
 from __future__ import annotations
 
 import ast

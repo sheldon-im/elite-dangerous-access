@@ -51,7 +51,12 @@ class UniverseHub:
         self._recipes_by_build = (
             recipes_by_build if recipes_by_build is not None else KNOWN_UNIVERSE_RECIPES_BY_BUILD
         )
-        self.resource_table = resource_table or ResourceStringTableReader()
+        if resource_table is not None:
+            self.resource_table = resource_table
+        elif local_reader is not None:
+            self.resource_table = local_reader.resource_table
+        else:
+            self.resource_table = ResourceStringTableReader()
         self.local_reader = local_reader or LocalRingAsteroidReader(resource_table=self.resource_table)
         self.macro_reader = macro_reader or MacroSystemReader()
         self._identity: tuple[int | None, str | None, str, int] | None = None
@@ -422,7 +427,12 @@ class UniverseHub:
 
         packet_open = False
         try:
-            max_cmds = 6000 if include_local else 2048
+            if include_local and include_macro:
+                max_cmds = 8192
+            elif include_local:
+                max_cmds = 6000
+            else:
+                max_cmds = 2048
             session.begin(max_cmds, 4000, fast=bool(getattr(session, 'supports_fast_packet', False)))
             packet_open = True
             snap = self.read_in_packet(
@@ -445,7 +455,7 @@ class UniverseHub:
             end_fn = getattr(session, 'end_retry', None) or getattr(session, 'end', None)
             end_res = end_fn() if callable(end_fn) else None
             packet_open = False
-            if isinstance(end_res, dict) and end_res.get('validated', True) is not True:
+            if not isinstance(end_res, dict) or end_res.get('validated') is not True:
                 self.discard_staged()
                 return None
             if snap is None:
