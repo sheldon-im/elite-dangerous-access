@@ -2,6 +2,7 @@
 from .cockpit_reader import CockpitTelemetryMixin
 from .constants import (
     COMPASS_MODE_NAMES,
+    DRONE_MODE_NAMES,
     FSD_STATE_NAMES,
     KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD,
     LOCATION_TARGET_TYPE_NAMES,
@@ -12,6 +13,7 @@ from .constants import (
 from .hub import ShipStateHub
 from .telemetry_reader import ShipTelemetryReaderMixin
 from .views import (
+    LimpetControllerView,
     ShipAssistView,
     ShipCargoView,
     ShipComputerView,
@@ -21,6 +23,7 @@ from .views import (
     ShipFuelView,
     ShipHeatView,
     ShipIdentityView,
+    ShipMiningView,
     ShipNavTargetView,
     ShipPhysicsView,
     ShipStateSnapshot,
@@ -30,9 +33,11 @@ from .views import (
 __all__ = [
     'COMPASS_MODE_NAMES',
     'CockpitTelemetryMixin',
+    'DRONE_MODE_NAMES',
     'FSD_STATE_NAMES',
     'KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD',
     'LOCATION_TARGET_TYPE_NAMES',
+    'LimpetControllerView',
     'ShipAssistView',
     'ShipCargoView',
     'ShipComputerView',
@@ -42,6 +47,7 @@ __all__ = [
     'ShipFuelView',
     'ShipHeatView',
     'ShipIdentityView',
+    'ShipMiningView',
     'ShipNavTargetView',
     'ShipPhysicsView',
     'ShipStateHub',

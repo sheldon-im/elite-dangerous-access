@@ -22,6 +22,16 @@ _RADAR_BRIDGE = None
 _ROOT_HUB_MOD = None
 _SHIP_STATE_HUB_MOD = None
 _DATA_FLOW_HUB_MOD = None
+_UNIVERSE_HUB_MOD = None
+
+
+def _universe_hub_mod():
+    global _UNIVERSE_HUB_MOD
+    mod = _UNIVERSE_HUB_MOD
+    if mod is None:
+        from native import universe as mod
+        _UNIVERSE_HUB_MOD = mod
+    return mod
 
 
 def _data_flow_hub_mod():

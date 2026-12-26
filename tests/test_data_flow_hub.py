@@ -2135,5 +2135,319 @@ class DataFlowHubTests(unittest.TestCase):
         self.assertEqual(len(res), 1)
 
 
+class NativeMiningDataReaderTests(unittest.TestCase):
+    """Offline tests for RefineryModule (NPC filter + switch_27c + jam) & ResourceIgnoreList."""
+
+    def test_refinery_and_ignore_list_decode_and_filter_npcs(self) -> None:
+        import struct
+        from native.data_flow import (
+            KNOWN_MINING_DATA_POOLS_BY_BUILD,
+            NativeMiningDataReader,
+        )
+
+        mod_base = 0x7FF600000000
+
+        class _MemSess:
+            def __init__(self, bid: str) -> None:
+                self.build_id = bid
+                self.module_base = mod_base
+                self.closed = False
+                self.connection_failed = False
+                self.packet_id = 1
+                self.game = {'pid': 999, 'creation': '1', 'build_id': bid}
+                self._mod: dict[int, bytes] = {}
+                self._heap: dict[int, bytearray] = {}
+
+            def put_mod(self, rva: int, data: bytes) -> None:
+                self._mod[rva] = bytes(data)
+
+            def put_heap(self, addr: int, data: bytes | bytearray) -> None:
+                self._heap[addr] = bytearray(data)
+
+            def module_batch(self, reqs):
+                out = []
+                for rva, sz in reqs:
+                    raw = self._mod.get(rva)
+                    if raw is None or len(raw) < sz:
+                        raise ValueError(f'unmapped_mod:{hex(rva)}')
+                    out.append(raw[:sz])
+                return out
+
+            def read(self, addr, size, _slot, _owner, _span):
+                for base, buf in self._heap.items():
+                    if base <= addr and addr + size <= base + len(buf):
+                        off = addr - base
+                        return bytes(buf[off:off + size])
+                raise ValueError(f'unmapped_heap:{hex(addr)}+{hex(size)}')
+
+            def begin(self, _c, _t, fast=False):
+                del fast
+                self.packet_id = 1
+
+            def end_retry(self):
+                self.packet_id = None
+                return {'validated': True}
+
+            def discard(self):
+                self.packet_id = None
+
+        def _ref_str(text: str) -> bytes:
+            b = text.encode('utf-8')
+            return struct.pack('<QQI', len(b), max(len(b), 16), 1) + b + b'\x00' + bytes(128)
+
+        builds = (
+            ('337337', 'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd', 0x56554A8),
+            ('4.5.0.2', 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae', 0x56557E8),
+        )
+        for label, build_id, mm_vt in builds:
+            with self.subTest(build=label):
+                specs = {sp.name: sp for sp in KNOWN_MINING_DATA_POOLS_BY_BUILD[build_id]}
+                sess = _MemSess(build_id)
+                off0 = 0x80
+                player_mm_if = 0x22000010000
+                npc_mm_if = 0x22000011000
+                mm_raw = bytearray(0x80)
+                struct.pack_into('<Q', mm_raw, 0, mod_base + mm_vt)
+                sess.put_heap(player_mm_if, mm_raw)
+
+                # CockpitDataComponent -> player_mm_if
+                cd_sp = specs['CockpitDataComponent']
+                cd_slab = 0x22000020000
+                sess.put_mod(cd_sp.pool_rva + cd_sp.slab_offset, struct.pack('<Q', cd_slab))
+                cd_buf = bytearray(0x2000)
+                struct.pack_into('<Q', cd_buf, 0x48, 0x2000)
+                struct.pack_into('<Q', cd_buf, off0, mod_base + cd_sp.vtable_rva)
+                struct.pack_into('<Q', cd_buf, off0 + 0xBE8, player_mm_if)
+                sess.put_heap(cd_slab, cd_buf)
+
+                def _install_desc(desc_addr: int, str_addr: int, *, sym: str = '', tok: str = '') -> None:
+                    d = bytearray(0xB0)
+                    if sym:
+                        struct.pack_into('<Q', d, 0x08, str_addr)
+                        sess.put_heap(str_addr, _ref_str(sym))
+                    if tok:
+                        struct.pack_into('<Q', d, 0x98, str_addr + 0x100)
+                        sess.put_heap(str_addr + 0x100, _ref_str(tok))
+                    sess.put_heap(desc_addr, d)
+
+                d_plat, d_osm, d_bert, d_gall = 0x22000030000, 0x22000030200, 0x22000030400, 0x22000030600
+                _install_desc(d_plat, 0x22000031000, sym='platinum')
+                _install_desc(d_osm, 0x22000032000, tok='$osmium_name;')
+                _install_desc(d_bert, 0x22000033000, sym='bertrandite')
+                _install_desc(d_gall, 0x22000034000, tok='$gallite_name;')
+
+                # RefineryModule slab: slot 0 = NPC (excluded!), slot 1 = Player 2-bin full + 1 unallocated -> JAMMED!
+                ref_sp = specs['RefineryModule']
+                ref_slab = 0x22000040000
+                sess.put_mod(ref_sp.pool_rva + ref_sp.slab_offset, struct.pack('<Q', ref_slab))
+                ref_buf = bytearray(0x2000)
+                struct.pack_into('<Q', ref_buf, 0x48, 0x2000)
+                struct.pack_into('<Q', ref_buf, off0, mod_base + ref_sp.vtable_rva)
+                struct.pack_into('<Q', ref_buf, off0 + 0xB8, npc_mm_if)
+                off1 = off0 + 0x340
+                bins_arr = 0x22000048000
+                unalloc_arr = 0x22000048200
+                hopper_arr = 0x22000048400
+                struct.pack_into('<Q', ref_buf, off1, mod_base + ref_sp.vtable_rva)
+                struct.pack_into('<Q', ref_buf, off1 + 0xB8, player_mm_if)
+                ref_buf[off1 + 0x2D4] = 1
+                struct.pack_into('<QQQQ', ref_buf, off1 + 0x1F8, 1, 0, 1, hopper_arr)
+                struct.pack_into('<QQQQ', ref_buf, off1 + 0x220, 1, 0, 1, unalloc_arr)
+                struct.pack_into('<QQQQ', ref_buf, off1 + 0x240, 2, 0, 2, bins_arr)
+                sess.put_heap(ref_slab, ref_buf)
+                bins_exact = bytearray(32)
+                struct.pack_into('<QB', bins_exact, 0, d_plat, 85)
+                struct.pack_into('<QB', bins_exact, 16, d_osm, 40)
+                sess.put_heap(bins_arr, bins_exact)
+                unalloc_exact = bytearray(16)
+                struct.pack_into('<QB', unalloc_exact, 0, d_bert, 25)
+                sess.put_heap(unalloc_arr, unalloc_exact)
+                hopper_exact = bytearray(16)
+                struct.pack_into('<QB', hopper_exact, 0, d_plat, 15)
+                sess.put_heap(hopper_arr, hopper_exact)
+
+                # PlayerResourceIgnoreListComponent
+                ign_sp = specs['PlayerResourceIgnoreListComponent']
+                ign_slab = 0x22000050000
+                ign_map = 0x22000058000
+                sess.put_mod(ign_sp.pool_rva + ign_sp.slab_offset, struct.pack('<Q', ign_slab))
+                ign_buf = bytearray(0x2000)
+                struct.pack_into('<Q', ign_buf, 0x48, 0x2000)
+                struct.pack_into('<Q', ign_buf, off0, mod_base + ign_sp.vtable_rva)
+                struct.pack_into('<QQQ', ign_buf, off0 + 0x108, 2, 32, ign_map)
+                sess.put_heap(ign_slab, ign_buf)
+                ign_raw = bytearray(8 + 32 * 8)
+                struct.pack_into('<Q', ign_raw, 0, (1 << 3) | (1 << 19))
+                struct.pack_into('<Q', ign_raw, 8 + 3 * 8, d_gall)
+                struct.pack_into('<Q', ign_raw, 8 + 19 * 8, d_bert)
+                sess.put_heap(ign_map, ign_raw)
+
+                reader = NativeMiningDataReader()
+                ref_v, ign_v = reader.read_in_packet(sess, sess.game, build_id=build_id)
+                self.assertIsNotNone(ref_v)
+                assert ref_v is not None
+                self.assertTrue(ref_v.installed)
+                self.assertEqual(ref_v.capacity, 2)
+                self.assertEqual(ref_v.occupied_bins, 2)
+                self.assertEqual(ref_v.empty_bins, 0)
+                self.assertTrue(ref_v.is_jammed)
+                self.assertEqual([(b.name, b.fill_pct) for b in ref_v.bins], [('platinum', 85), ('osmium', 40)])
+                self.assertEqual([(u.name, u.fill_pct) for u in ref_v.unallocated], [('bertrandite', 25)])
+                self.assertEqual([(h.name, h.fill_pct) for h in ref_v.hopper], [('platinum', 15)])
+
+                self.assertIsNotNone(ign_v)
+                assert ign_v is not None
+                self.assertEqual(ign_v.ignored_resources, ('bertrandite', 'gallite'))
+
+                # Verify switch_27c == 0 path (bins at +0x288, unallocated at +0x260) with 1 empty bin -> NOT jammed
+                ref_buf[off1 + 0x2D4] = 0
+                bins_alt = bytearray(32)
+                struct.pack_into('<QB', bins_alt, 0, d_plat, 50)
+                struct.pack_into('<QB', bins_alt, 16, 0, 0)
+                sess.put_heap(bins_arr, bins_alt)
+                struct.pack_into('<QQQQ', ref_buf, off1 + 0x260, 1, 0, 1, unalloc_arr)
+                struct.pack_into('<QQQQ', ref_buf, off1 + 0x288, 2, 0, 2, bins_arr)
+                sess.put_heap(ref_slab, ref_buf)
+                ref_v0, _ = reader.read_in_packet(sess, sess.game, build_id=build_id)
+                assert ref_v0 is not None
+                self.assertEqual(ref_v0.occupied_bins, 1)
+                self.assertEqual(ref_v0.empty_bins, 1)
+                self.assertFalse(ref_v0.is_jammed)
+
+                # Genuine null RefineryModule pool slab (0) -> RefineryView(installed=False)
+                sess.put_mod(ref_sp.pool_rva + ref_sp.slab_offset, struct.pack('<Q', 0))
+                ref_null, _ = reader.read_in_packet(sess, sess.game, build_id=build_id)
+                self.assertIsNotNone(ref_null)
+                assert ref_null is not None
+                self.assertFalse(ref_null.installed)
+
+                # Non-null RefineryModule slab with heap read failure or truncated buffer -> fail closed (None)
+                sess.put_mod(ref_sp.pool_rva + ref_sp.slab_offset, struct.pack('<Q', 0x22000099000))
+                ref_err, _ = reader.read_in_packet(sess, sess.game, build_id=build_id)
+                self.assertIsNone(ref_err)
+                trunc_slab = 0x2200009A000
+                trunc_buf = bytearray(0x100)
+                struct.pack_into('<Q', trunc_buf, 0x48, 0x2000)
+                sess.put_heap(trunc_slab, trunc_buf)
+                sess.put_mod(ref_sp.pool_rva + ref_sp.slab_offset, struct.pack('<Q', trunc_slab))
+                ref_trunc, _ = reader.read_in_packet(sess, sess.game, build_id=build_id)
+                self.assertIsNone(ref_trunc)
+
+                # Transient vector/descriptor read failure when cnt > 0 -> fail closed (None, not empty)
+                sess.put_mod(ref_sp.pool_rva + ref_sp.slab_offset, struct.pack('<Q', ref_slab))
+                bad_bins_buf = bytearray(ref_buf)
+                struct.pack_into('<QQQQ', bad_bins_buf, off1 + 0x288, 2, 0, 2, 0x220000EE000)
+                sess.put_heap(ref_slab, bad_bins_buf)
+                ref_bad_vec, _ = reader.read_in_packet(sess, sess.game, build_id=build_id)
+                self.assertIsNone(ref_bad_vec)
+
+                bad_ign_raw = bytearray(8 + 32 * 8)
+                struct.pack_into('<Q', bad_ign_raw, 0, (1 << 3))
+                struct.pack_into('<Q', bad_ign_raw, 8 + 3 * 8, 0x220000FF000)
+                sess.put_heap(ign_map, bad_ign_raw)
+                _, ign_bad_desc = reader.read_in_packet(sess, sess.game, build_id=build_id)
+                self.assertIsNone(ign_bad_desc)
+
+                # Unknown build and minimal sessions without module_batch/read fail closed cleanly
+                self.assertEqual(reader.read_in_packet(sess, sess.game, build_id='0' * 64), (None, None))
+                self.assertEqual(
+                    reader.read_in_packet(SimpleNamespace(module_base=sess.module_base), sess.game, build_id=build_id),
+                    (None, None),
+                )
+
+    def test_data_flow_hub_leaves_unobserved_and_out_of_ship_mining_as_none(self) -> None:
+        from native.data_flow import DataFlowHub, DataFlowSnapshot, RefineryView, ResourceIgnoreListView
+
+        self.assertIsNone(DataFlowSnapshot().refinery)
+        self.assertIsNone(DataFlowSnapshot().ignore_list)
+
+        class _MinSess:
+            module_base = 0x140000000
+            packet_id = None
+
+            def begin(self, *_a, **_k):
+                self.packet_id = 1
+
+            def begin_retry(self, *_a, **_k):
+                self.packet_id = 1
+
+            def end_retry(self):
+                self.packet_id = None
+                return {'validated': True}
+
+            def discard(self):
+                self.packet_id = None
+
+        class _FakeDS:
+            def read_subtrees(self, *_a, **_k):
+                return ['gameState'], {'gameState': {}}
+
+            def invalidate(self):
+                pass
+
+        class _Noop:
+            def read_in_packet(self, *_a, **_k):
+                return None
+
+            def read_fitted_modules_in_packet(self, *_a, **_k):
+                return None
+
+            def read_cargo_items_in_packet(self, *_a, **_k):
+                return None
+
+            def invalidate(self):
+                pass
+
+        mining_returns: list[tuple[RefineryView | None, ResourceIgnoreListView | None]] = [
+            (None, None),
+            (RefineryView(installed=True, capacity=6), ResourceIgnoreListView(ignored_resources=('gold',))),
+            (None, None),
+            (None, None),
+        ]
+
+        class _StubMining:
+            def read_in_packet(self, *_a, **_k):
+                return mining_returns.pop(0)
+
+            def invalidate(self):
+                pass
+
+        hub = DataFlowHub()
+        hub.datastore = _FakeDS()
+        hub.entity_reader = _Noop()
+        hub.loadout_reader = _Noop()
+        hub.mission_reader = _Noop()
+        hub.route_reader = _Noop()
+        hub.mining_reader = _StubMining()
+        hub._etds_subsystems = ('dummy',)
+        game = {'pid': 1, 'creation': 1, 'build_id': 'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd'}
+
+        # 1. Unobserved first poll -> refinery & ignore_list stay None (not fabricated)
+        snap1 = hub.read_snapshot(_MinSess(), game, status_snapshot=SimpleNamespace(is_transient_zero_frame=False, flags=0, flags2=0))
+        self.assertIsNotNone(snap1)
+        assert snap1 is not None
+        self.assertIsNone(snap1.refinery)
+        self.assertIsNone(snap1.ignore_list)
+
+        # 2. Observed in main ship -> populated
+        snap2 = hub.read_snapshot(_MinSess(), game, status_snapshot=SimpleNamespace(is_transient_zero_frame=False, flags=(1 << 24), flags2=0))
+        assert snap2 is not None
+        self.assertIsNotNone(snap2.refinery)
+        self.assertTrue(snap2.refinery.installed)
+        self.assertEqual(snap2.ignore_list.ignored_resources, ('gold',))
+
+        # 3. Transient single miss while still in main ship -> retains previous observed value
+        snap3 = hub.read_snapshot(_MinSess(), game, status_snapshot=SimpleNamespace(is_transient_zero_frame=False, flags=(1 << 24), flags2=0))
+        assert snap3 is not None
+        self.assertIsNotNone(snap3.refinery)
+        self.assertEqual(snap3.ignore_list.ignored_resources, ('gold',))
+
+        # 4. Disembarked / out of main ship (flags=0) -> clears stale ship mining state to None
+        snap4 = hub.read_snapshot(_MinSess(), game, status_snapshot=SimpleNamespace(is_transient_zero_frame=False, flags=0, flags2=0))
+        assert snap4 is not None
+        self.assertIsNone(snap4.refinery)
+        self.assertIsNone(snap4.ignore_list)
+
+
 if __name__ == '__main__':
     unittest.main()

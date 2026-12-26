@@ -33,6 +33,10 @@ from .loadout_readers import (
     aggregate_cargo_canisters,
     is_gameplay_module_slot,
 )
+from .mining_reader import (
+    KNOWN_MINING_DATA_POOLS_BY_BUILD,
+    NativeMiningDataReader,
+)
 from .mission_reader import (
     KNOWN_MISSION_POOLS_BY_BUILD,
     NativeActiveMissionsReader,
@@ -54,6 +58,9 @@ from .models import (
     MissionItemView,
     MissionsView,
     ModuleItemView,
+    RefineryBinView,
+    RefineryView,
+    ResourceIgnoreListView,
     RouteHop,
 )
 from .route_reader import (
@@ -82,6 +89,7 @@ __all__ = [
     'KNOWN_DATA_FLOW_POOLS_BY_BUILD',
     'KNOWN_GALAXY_MAP_POOLS_BY_BUILD',
     'KNOWN_LOADOUT_POOLS_BY_BUILD',
+    'KNOWN_MINING_DATA_POOLS_BY_BUILD',
     'KNOWN_MISSION_POOLS_BY_BUILD',
     'KNOWN_ROUTE_POOLS_BY_BUILD',
     'KNOWN_STATUS_PROFILES_BY_BUILD',
@@ -94,7 +102,11 @@ __all__ = [
     'NativeEntityContextReader',
     'NativeGalaxyMapReader',
     'NativeLoadoutCargoReader',
+    'NativeMiningDataReader',
     'NativeRouteReader',
+    'RefineryBinView',
+    'RefineryView',
+    'ResourceIgnoreListView',
     'RouteHop',
     'STAR_CLASS_BY_ENUM',
     'aggregate_cargo_canisters',

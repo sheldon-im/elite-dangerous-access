@@ -35,6 +35,7 @@ from .constants import (
 from .telemetry_reader import ShipTelemetryReaderMixin
 from .views import (
     ShipComputerView,
+    ShipMiningView,
     ShipStateSnapshot,
     _clean_ship_computer_msg,
     _format_life_support_mmss,
@@ -171,6 +172,7 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
             identity=updates['identity'] if 'identity' in updates else prev.identity,
             nav_target=updates['nav_target'] if 'nav_target' in updates else prev.nav_target,
             ship_computer=updates['ship_computer'] if 'ship_computer' in updates else prev.ship_computer,
+            mining=updates['mining'] if 'mining' in updates else prev.mining,
             active_components=updates.get('active_components', prev.active_components),
         )
         self._latest = merged
@@ -465,7 +467,7 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
             saved_native_alerts_mono = self._native_sc_alerts_mono
             pkt_committed = False
             try:
-                max_cmds = 320 if include_components else 192
+                max_cmds = 384 if include_components else 256
                 session.begin(max_cmds, 1200, fast=True)
                 packet_open = True
                 st_live = None
@@ -491,6 +493,30 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
                                 pkt_updates[k] = v
                         elif v is not None and (k != 'ship_entity_addr' or v != 0):
                             pkt_updates[k] = v
+                    eff_st = st_live if st_live is not None else (self._latest.status if self._latest is not None else None)
+                    out_of_main_ship = eff_st is not None and not bool(eff_st.flags & (1 << 24))
+                    if out_of_main_ship and tele.get('mining') is None:
+                        pkt_updates['mining'] = None
+                    elif (
+                        'mining' in pkt_updates
+                        and pkt_updates['mining'] is not None
+                        and not getattr(pkt_updates['mining'], 'controllers_observed', True)
+                    ):
+                        prev_mining = self._latest.mining if self._latest is not None else None
+                        same_ship_entity = (
+                            saved_player_ent == 0 or saved_player_ent == self._player_ship_entity
+                        )
+                        if (
+                            not out_of_main_ship
+                            and same_ship_entity
+                            and prev_mining is not None
+                            and getattr(prev_mining, 'controllers_observed', True)
+                        ):
+                            pkt_updates['mining'] = ShipMiningView(
+                                controllers=prev_mining.controllers,
+                                prospected_ids=pkt_updates['mining'].prospected_ids,
+                                controllers_observed=True,
+                            )
                 end_fn = getattr(session, 'end_retry', None) or getattr(session, 'end', None)
                 end_res = end_fn() if callable(end_fn) else None
                 packet_open = False

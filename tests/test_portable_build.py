@@ -44,9 +44,10 @@ class PortableReleasePipelineTests(unittest.TestCase):
         self.assertIn('GetUnresolvedProviderPathFromPSPath', ps1)
         self.assertIn('^[0-9]+\\.[0-9]+\\.[0-9]+', ps1)
         self.assertIn('elite_access_portable.pth', ps1)
-        for pkg in ('scaleform', 'ui_root', 'ship_state', 'data_flow', 'profiles'):
+        for pkg in ('scaleform', 'ui_root', 'ship_state', 'data_flow', 'profiles', 'universe'):
             self.assertIn(f"'{pkg}'", ps1)
         self.assertIn('import native.data_flow', ps1)
+        self.assertIn('import native.universe', ps1)
         self.assertIn('from native.build_profiles import load_build_profile', ps1)
         self.assertIn('.glob("*.json")', ps1)
         self.assertIn('prism.dll', ps1)

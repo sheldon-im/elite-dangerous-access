@@ -87,6 +87,9 @@ KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD: dict[str, tuple[CobraComponentPoolSpec, ...
         CobraComponentPoolSpec('CockpitInterdictionComponent', 0x607EE00, vtable_rva=0x54053D0),
         CobraComponentPoolSpec('CockpitGunsightComponent', 0x607E950, vtable_rva=0x5404E28),
         CobraComponentPoolSpec('CockpitDataComponent', 0x606D0C0, vtable_rva=0x53E9660),
+        # Mining & limpet controller components (verified live on build 337337)
+        CobraComponentPoolSpec('ShipMiningComponent', 0x604F540, vtable_rva=0x530DC00),
+        CobraComponentPoolSpec('DroneControlModuleComponent', 0x606E070, vtable_rva=0x53EC860),
     ),
     'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': (
         # Player Ship core physics, collision & docking
@@ -159,6 +162,9 @@ KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD: dict[str, tuple[CobraComponentPoolSpec, ...
         CobraComponentPoolSpec('CockpitInterdictionComponent', 0x607EE10, vtable_rva=0x54056C0),
         CobraComponentPoolSpec('CockpitGunsightComponent', 0x607E960, vtable_rva=0x5405118),
         CobraComponentPoolSpec('CockpitDataComponent', 0x606D0D0, vtable_rva=0x53E9958),
+        # Mining & limpet controller components (PE64-verified on patch 4.5.0.2)
+        CobraComponentPoolSpec('ShipMiningComponent', 0x604F550, vtable_rva=0x530DD80),
+        CobraComponentPoolSpec('DroneControlModuleComponent', 0x606E080, vtable_rva=0x53ECB50),
     ),
 }
 
@@ -245,6 +251,26 @@ _LT_BODY_ADDR_OFF = 0x20
 _LT_RADIUS_F64_OFF = 0xD0
 _LT_ID_OFF = 0x17C
 _LT_TYPE_OFF = 0x184
+
+_CDC_MODULE_MGR_OFF = 0xBE8
+_MM_IF_VT_BY_BUILD: dict[str, int] = {
+    'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': 0x559CF58,
+    'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': 0x56554A8,
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': 0x5655708,
+    'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': 0x56557E8,
+}
+
+# Verified from DroneControlModuleComponent mode jump table (0x2ea4154 on build 337337)
+DRONE_MODE_NAMES: dict[int, str] = {
+    0: 'hatch_breaker',
+    1: 'fuel_transfer',
+    2: 'collector',
+    3: 'prospector',
+    4: 'repair',
+    5: 'research',
+    6: 'decontamination',
+    7: 'recon',
+}
 
 _COCKPIT_HUD_VT_BY_BUILD = {
     'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': 0x531FE28,

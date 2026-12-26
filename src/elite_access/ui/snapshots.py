@@ -526,3 +526,49 @@ class SnapshotsMixin:
             out = list(self._data_flow_events)
             self._data_flow_events.clear()
             return out
+
+    def request_universe_snapshot(self, *, force_macro: bool = False, timeout: float = 0.8):
+        """Request one fresh 2-tier UniverseSnapshot on the single collector worker."""
+        with self._lock:
+            thread = self._thread
+            if (thread is None or not thread.is_alive() or self._cancel.is_set()
+                    or (self._host_stop is not None and self._host_stop.is_set())):
+                return None
+            start_seq = self._universe_read_seq
+            self._universe_req_force_macro = bool(force_macro)
+            self._universe_done_event.clear()
+            self._universe_req_event.set()
+            self._wake.set()
+        if self._input_gate is not None:
+            self._input_gate.wake_waiters()
+        if not self._universe_done_event.wait(timeout):
+            return self.latest_universe_snapshot(max_age_s=15.0)
+        with self._lock:
+            if self._universe_read_seq <= start_seq:
+                return self.latest_universe_snapshot(max_age_s=15.0)
+            return self._last_universe_snapshot
+
+    def latest_universe_snapshot(self, *, max_age_s: float = 15.0):
+        """Return latest read-only UniverseSnapshot from UniverseHub (or None if stale)."""
+        with self._lock:
+            snap = self._last_universe_snapshot
+            ts = self._last_universe_ns
+        if snap is None or ts is None:
+            return None
+        if 0 <= time.monotonic_ns() - ts <= int(max_age_s * 1_000_000_000):
+            return snap
+        return None
+
+    def query_universe(self, domain: str, *, max_age_s: float = 15.0):
+        """Query a single domain view from the latest UniverseSnapshot."""
+        snap = self.latest_universe_snapshot(max_age_s=max_age_s)
+        if snap is None:
+            return None
+        return snap.query(domain)
+
+    def drain_universe_events(self) -> list:
+        """Drain all pending spatial-transition events produced by UniverseHub."""
+        with self._lock:
+            out = list(self._universe_events)
+            self._universe_events.clear()
+            return out

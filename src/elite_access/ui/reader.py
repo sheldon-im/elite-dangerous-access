@@ -13,6 +13,9 @@ from . import collector_loader as _loader
 from .collector_loader import _accepts_kwarg
 
 
+_UNSET = object()
+
+
 class _DefaultScaleformReader:
     """Owns one read-only ModuleWatchSession + UISessionCache on the provider worker thread."""
 
@@ -27,6 +30,7 @@ class _DefaultScaleformReader:
         self._root_hub = None
         self._ship_hub = None
         self._data_hub = None
+        self._universe_hub = None
         self._collector_sha: str | None = None
         self._ds_context_cache: dict[tuple[str | None, str], tuple[tuple[str, ...], float | None]] = {}
         self._ds_context_root_class: str | None = None
@@ -79,6 +83,8 @@ class _DefaultScaleformReader:
                 self._ship_hub.invalidate()
             if self._data_hub is not None:
                 self._data_hub.invalidate()
+            if self._universe_hub is not None:
+                self._universe_hub.invalidate()
         return self._session, self._cache
 
     def read_focus(self, context: ProductContext, *, gui_focus: int | None, should_abort=None):
@@ -349,6 +355,100 @@ class _DefaultScaleformReader:
         if cam is None:
             return None
         return cam, time.monotonic_ns()
+
+    def _ensure_universe_hub(self):
+        if self._universe_hub is None:
+            self._universe_hub = _loader._universe_hub_mod().UniverseHub()
+        return self._universe_hub
+
+    @staticmethod
+    def _build_universe_ref_frame(ship_snapshot, collision_snapshot=_UNSET):
+        """Build instance-local ReferenceFrame strictly from CollisionSpatialSnapshot.
+
+        ``RingAsteroid`` world positions share ``CollisionWarning``'s instance-local
+        coordinate frame (``ship_position``), whereas ``ShipPhysicsComponent`` can sit
+        in a different parent-body frame (~1,000+ km offset). Never mix frames.
+        Explicit ``collision_snapshot=None`` fails closed without reviving cached poses.
+        """
+        if collision_snapshot is None:
+            return None
+        if collision_snapshot is _UNSET:
+            pose_src = getattr(ship_snapshot, 'collision', None) if ship_snapshot is not None else None
+        else:
+            pose_src = collision_snapshot
+        if pose_src is None:
+            return None
+        pos = getattr(pose_src, 'ship_position', None)
+        right = getattr(pose_src, 'ship_right', None)
+        up = getattr(pose_src, 'ship_up', None)
+        forward = getattr(pose_src, 'ship_forward', None)
+        if pos is None or right is None or up is None or forward is None:
+            return None
+        return _loader._universe_hub_mod().ReferenceFrame(
+            origin=pos, right=right, up=up, forward=forward,
+        )
+
+    def read_universe_snapshot(
+        self,
+        context: ProductContext,
+        *,
+        ship_snapshot=None,
+        collision_snapshot=_UNSET,
+        status_snapshot=None,
+        include_macro: bool = True,
+        include_local: bool = True,
+        force_macro: bool = False,
+        macro_interval_s: float = 2.5,
+    ):
+        """Read 2-tier pure in-memory UniverseSnapshot + delta events via UniverseHub."""
+        session, _cache = self._ensure_session(context)
+        hub = self._ensure_universe_hub()
+        game = {
+            'pid': context.pid,
+            'creation': context.creation,
+            'path': context.executable,
+            'build_id': context.build_id,
+        }
+        if collision_snapshot is None:
+            eff_collision = None
+        elif collision_snapshot is _UNSET:
+            eff_collision = None
+            if self._ship_hub is not None:
+                latest_ss = self._ship_hub.latest_snapshot()
+                if latest_ss is not None:
+                    eff_collision = getattr(latest_ss, 'collision', None)
+            if eff_collision is None and ship_snapshot is not None:
+                eff_collision = getattr(ship_snapshot, 'collision', None)
+        else:
+            eff_collision = collision_snapshot
+        ref_frame = self._build_universe_ref_frame(ship_snapshot, eff_collision)
+        raw_ent = getattr(ship_snapshot, 'ship_entity_addr', 0) if ship_snapshot is not None else 0
+        ship_ent = int(raw_ent) if isinstance(raw_ent, int) and raw_ent > 0 else None
+        mining = getattr(ship_snapshot, 'mining', None) if ship_snapshot is not None else None
+        prospected_ids = getattr(mining, 'prospected_ids', ()) if mining is not None else ()
+        eff_status = status_snapshot if status_snapshot is not None else (
+            getattr(ship_snapshot, 'status', None) if ship_snapshot is not None else None
+        )
+        status_flags = getattr(eff_status, 'flags', None) if eff_status is not None else None
+        fsd = getattr(ship_snapshot, 'fsd', None) if ship_snapshot is not None else None
+        fsd_state = getattr(fsd, 'state_name', '') if fsd is not None else ''
+        snap = hub.read_snapshot(
+            session,
+            game,
+            ref_frame=ref_frame,
+            include_macro=include_macro,
+            include_local=include_local,
+            force_macro=force_macro,
+            macro_interval_s=macro_interval_s,
+            ship_entity_addr=ship_ent,
+            prospected_ids=prospected_ids,
+            status_flags=status_flags,
+            fsd_state=fsd_state,
+        )
+        events = hub.drain_events()
+        if snap is None and not events:
+            return None
+        return snap, events, time.monotonic_ns()
 
     def read_docking_pad(
         self,
@@ -665,6 +765,9 @@ class _DefaultScaleformReader:
         if self._data_hub is not None:
             self._data_hub.invalidate()
             self._data_hub = None
+        if self._universe_hub is not None:
+            self._universe_hub.invalidate()
+            self._universe_hub = None
         if session is None:
             self._close_pending = False
             return ProviderStopProof(

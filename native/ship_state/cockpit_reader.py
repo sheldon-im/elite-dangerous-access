@@ -46,10 +46,6 @@ from .constants import (
     _INFO_NAV_ALERT_OFF,
     _INFO_PROX_ALERT_OFF,
     _INFO_TORPEDO_ALERT_OFF,
-    _LTS_LOCKED_ID_OFF,
-    _LTS_MAP_BUF_OFF,
-    _LTS_MAP_CAP_OFF,
-    _LTS_MAP_COUNT_OFF,
     _LT_BODY_ADDR_OFF,
     _LT_ID_OFF,
     _LT_RADIUS_F64_OFF,
@@ -122,7 +118,7 @@ class CockpitTelemetryMixin:
                 if cached_meta is not None and cached_meta[0] == locked_id and cached_meta[1] == map_buf_ptr:
                     lt_type_code, lt_body_addr, lt_radius_m = cached_meta[2], cached_meta[3], cached_meta[4]
                 elif 0 < map_cap <= 4096 and (map_cap & (map_cap - 1)) == 0 and _is_plausible_user_ptr(map_buf_ptr):
-                    bitset_bytes = ((map_cap >> 3) + 7) & ~7
+                    bitset_bytes = ((map_cap + 63) // 64) * 8
                     total_map_bytes = bitset_bytes + map_cap * 16
                     if total_map_bytes <= _MAX_SLAB_SCAN_BYTES:
                         try:
@@ -144,7 +140,7 @@ class CockpitTelemetryMixin:
                                     key_u64, lt_ptr = struct.unpack_from('<QQ', mbuf, eo)
                                     if (key_u64 & 0xFFFFFFFF) == want_u32 and _is_plausible_user_ptr(lt_ptr):
                                         lt_raw = session.read(lt_ptr, 0x190, map_buf_ptr + eo + 8, lt_ptr, 0x240)
-                                        if len(lt_raw) >= 0x188:
+                                        if len(lt_raw) >= _LT_TYPE_OFF + 4:
                                             lt_id_check = struct.unpack_from('<i', lt_raw, _LT_ID_OFF)[0]
                                             if lt_id_check == locked_id:
                                                 lt_type_code = int(struct.unpack_from('<I', lt_raw, _LT_TYPE_OFF)[0])

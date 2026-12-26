@@ -1333,6 +1333,219 @@ class TestShipStateHub(unittest.TestCase):
         self.assertEqual(sc.life_support_time, '1:35')
         self.assertGreater(hub._native_sc_alerts_mono, 0.0)
 
+    def test_build_337337_and_4502_mining_component_and_limpet_controllers_filter_npcs(self) -> None:
+        builds = (
+            ('337337', 'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd', 0x56554A8),
+            ('4.5.0.2', 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae', 0x56557E8),
+        )
+        for label, build_id, mm_vt in builds:
+            with self.subTest(build=label):
+                sess = _SyntheticShipSession(build_id=build_id)
+                specs = {sp.name: sp for sp in KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD[build_id]}
+
+                # 1. FuelManager -> establishes player SHIP_ENTITY
+                fm_sp = specs['FuelManager']
+                fm_slab = 0x21000010000
+                sess.put_module(fm_sp.pool_rva + fm_sp.slab_offset, struct.pack('<Q', fm_slab))
+                fm_buf = bytearray(0x2000)
+                struct.pack_into('<Q', fm_buf, 0x48, 0x2000)
+                off0 = fm_sp.instance_offset
+                struct.pack_into('<Q', fm_buf, off0, MOD_BASE + fm_sp.vtable_rva)
+                struct.pack_into('<Q', fm_buf, off0 + 0x38, SHIP_ENTITY)
+                struct.pack_into('<Q', fm_buf, off0 + 0x58 + 0x110, _encode_cobra_xor_float(32.0))
+                struct.pack_into('<Q', fm_buf, off0 + 0x58 + 0x130, _encode_cobra_xor_float(28.5))
+                struct.pack_into('<Q', fm_buf, off0 + 0x58 + 0x150, _encode_cobra_xor_float(0.63))
+                struct.pack_into('<Q', fm_buf, off0 + 0x58 + 0x170, _encode_cobra_xor_float(0.50))
+                struct.pack_into('<d', fm_buf, off0 + 0x58 + 0x1E8, 0.00025)
+                sess.put_heap(fm_slab, fm_buf)
+
+                # 2. CockpitDataComponent + 0xBE8 -> player ModuleManager interface
+                cd_sp = specs['CockpitDataComponent']
+                cd_slab = 0x21000030000
+                player_mm_if = 0x21000038000
+                npc_mm_if = 0x21000039000
+                sess.put_module(cd_sp.pool_rva + cd_sp.slab_offset, struct.pack('<Q', cd_slab))
+                cd_buf = bytearray(0x2000)
+                struct.pack_into('<Q', cd_buf, 0x48, 0x2000)
+                struct.pack_into('<Q', cd_buf, off0, MOD_BASE + cd_sp.vtable_rva)
+                struct.pack_into('<Q', cd_buf, off0 + 0xBE8, player_mm_if)
+                sess.put_heap(cd_slab, cd_buf)
+                mm_raw = bytearray(0x80)
+                struct.pack_into('<Q', mm_raw, 0, MOD_BASE + mm_vt)
+                sess.put_heap(player_mm_if, mm_raw)
+
+                # 3. ShipMiningComponent (NPC at slot 0, Player at slot 1 with 2 prospected asteroid persist IDs)
+                smc_sp = specs['ShipMiningComponent']
+                smc_slab = 0x21000040000
+                prosp_arr = 0x21000048000
+                sess.put_module(smc_sp.pool_rva + smc_sp.slab_offset, struct.pack('<Q', smc_slab))
+                smc_buf = bytearray(0x2000)
+                struct.pack_into('<Q', smc_buf, 0x48, 0x2000)
+                struct.pack_into('<Q', smc_buf, off0, MOD_BASE + smc_sp.vtable_rva)
+                struct.pack_into('<Q', smc_buf, off0 + 0x38, 0x20FF0000000)
+                off1 = off0 + 0x460
+                struct.pack_into('<Q', smc_buf, off1, MOD_BASE + smc_sp.vtable_rva)
+                struct.pack_into('<Q', smc_buf, off1 + 0x38, SHIP_ENTITY)
+                struct.pack_into('<Q', smc_buf, off1 + 0x410, 4)
+                struct.pack_into('<Q', smc_buf, off1 + 0x420, 2)
+                struct.pack_into('<Q', smc_buf, off1 + 0x428, prosp_arr)
+                sess.put_heap(smc_slab, smc_buf)
+                prosp_raw = struct.pack('<QIIQII', 0xAAA1, 7, 0, 0xBBB2, 9, 0)
+                sess.put_heap(prosp_arr, prosp_raw)
+
+                # 4. DroneControlModuleComponent slab: NPC Hatch Breaker + Player Collector + Player Multi-Limpet
+                dcm_sp = specs['DroneControlModuleComponent']
+                dcm_slab = 0x21000050000
+                sess.put_module(dcm_sp.pool_rva + dcm_sp.slab_offset, struct.pack('<Q', dcm_slab))
+                dcm_buf = bytearray(0x2000)
+                struct.pack_into('<Q', dcm_buf, 0x48, 0x2000)
+
+                def _write_dcm(slot_off: int, mm_ptr: int, modes: list[int], active: int, max_act: int, base_aux: int) -> None:
+                    struct.pack_into('<Q', dcm_buf, slot_off, MOD_BASE + dcm_sp.vtable_rva)
+                    struct.pack_into('<Q', dcm_buf, slot_off + 0xF8, mm_ptr)
+                    p0, p1, p2, m_arr = base_aux, base_aux + 0x100, base_aux + 0x200, base_aux + 0x300
+                    struct.pack_into('<Q', dcm_buf, slot_off + 0x2A0, p0)
+                    struct.pack_into('<i', dcm_buf, slot_off + 0x2AC, 1)
+                    struct.pack_into('<Q', dcm_buf, slot_off + 0x2C8, len(modes))
+                    struct.pack_into('<Q', dcm_buf, slot_off + 0x2D0, m_arr)
+                    struct.pack_into('<I', dcm_buf, slot_off + 0x458, active)
+                    b0 = bytearray(0x80)
+                    struct.pack_into('<Q', b0, 0x18, p1)
+                    b1 = bytearray(0x100)
+                    struct.pack_into('<Q', b1, 0x98, p2)
+                    b2 = bytearray(0x40)
+                    struct.pack_into('<I', b2, 0x0C, max_act)
+                    bm = bytearray(len(modes) * 0x48)
+                    for idx, mcode in enumerate(modes):
+                        struct.pack_into('<I', bm, idx * 0x48, mcode)
+                    sess.put_heap(p0, b0)
+                    sess.put_heap(p1, b1)
+                    sess.put_heap(p2, b2)
+                    sess.put_heap(m_arr, bm)
+
+                _write_dcm(off0, npc_mm_if, [0], 1, 1, 0x21000060000)
+                _write_dcm(off0 + 0x4C0, player_mm_if, [2], 1, 2, 0x21000061000)
+                _write_dcm(off0 + 0x980, player_mm_if, [2, 3], 1, 4, 0x21000062000)
+                sess.put_heap(dcm_slab, dcm_buf)
+
+                hub = ShipStateHub()
+                snap = hub.read_snapshot(sess, sess.game, include_status=False, include_telemetry=True)
+                self.assertIsNotNone(snap)
+                assert snap is not None
+                self.assertIsNotNone(snap.mining)
+                assert snap.mining is not None
+                self.assertEqual(snap.mining.prospected_ids, ((0xAAA1, 7), (0xBBB2, 9)))
+                self.assertEqual(len(snap.mining.controllers), 2)
+                self.assertTrue(all('hatch_breaker' not in c.modes for c in snap.mining.controllers))
+                self.assertEqual(snap.mining.total_active_limpets, 2)
+                self.assertEqual(snap.mining.total_max_limpets, 6)
+                self.assertTrue(any(c.is_multi_mode and c.modes == ('collector', 'prospector') for c in snap.mining.controllers))
+
+                # 5. Ship swap to a non-mining ship (SMC slab == 0 AND DCM slab == 0 while player_mm_if valid)
+                # MUST clear stale controllers & prospected_ids rather than preserving prev.mining!
+                sess.put_module(smc_sp.pool_rva + smc_sp.slab_offset, struct.pack('<Q', 0))
+                sess.put_module(dcm_sp.pool_rva + dcm_sp.slab_offset, struct.pack('<Q', 0))
+                snap_swapped = hub.read_snapshot(sess, sess.game, include_status=False, include_telemetry=True)
+                self.assertIsNotNone(snap_swapped)
+                assert snap_swapped is not None
+                self.assertIsNotNone(snap_swapped.mining)
+                assert snap_swapped.mining is not None
+                self.assertEqual(snap_swapped.mining.controllers, ())
+                self.assertEqual(snap_swapped.mining.prospected_ids, ())
+
+                # Fresh hub on a non-mining ship also returns an observed empty ShipMiningView
+                fresh_hub = ShipStateHub()
+                snap_fresh = fresh_hub.read_snapshot(sess, sess.game, include_status=False, include_telemetry=True)
+                self.assertIsNotNone(snap_fresh)
+                assert snap_fresh is not None
+                self.assertIsNotNone(snap_fresh.mining)
+                assert snap_fresh.mining is not None
+                self.assertEqual(snap_fresh.mining.controllers, ())
+
+                # Non-null DCM slab with heap read failure must fail closed (None) on fresh hub
+                sess.put_module(dcm_sp.pool_rva + dcm_sp.slab_offset, struct.pack('<Q', 0x21000099000))
+                err_hub = ShipStateHub()
+                snap_err = err_hub.read_snapshot(sess, sess.game, include_status=False, include_telemetry=True)
+                self.assertIsNotNone(snap_err)
+                assert snap_err is not None
+                self.assertIsNone(snap_err.mining)
+
+                # 6. Truncated DCM slab while SMC is present: MUST NOT scan truncated slab or fabricate controllers=()
+                trunc_dcm_slab = 0x21000055000
+                trunc_dcm_buf = bytearray(dcm_buf[:0x800])  # header says 0x2000, buffer is truncated at 0x800
+                sess.put_heap(trunc_dcm_slab, trunc_dcm_buf)
+                sess.put_module(smc_sp.pool_rva + smc_sp.slab_offset, struct.pack('<Q', smc_slab))
+                sess.put_module(dcm_sp.pool_rva + dcm_sp.slab_offset, struct.pack('<Q', trunc_dcm_slab))
+                trunc_hub = ShipStateHub()
+                snap_trunc = trunc_hub.read_snapshot(sess, sess.game, include_status=False, include_telemetry=True)
+                self.assertIsNotNone(snap_trunc)
+                assert snap_trunc is not None
+                self.assertIsNotNone(snap_trunc.mining)
+                assert snap_trunc.mining is not None
+                self.assertEqual(snap_trunc.mining.prospected_ids, ((0xAAA1, 7), (0xBBB2, 9)))
+                self.assertEqual(snap_trunc.mining.controllers, ())
+                self.assertFalse(snap_trunc.mining.controllers_observed)
+
+                # On a hub with prior valid controllers, transient DCM truncation preserves prior controllers
+                sess.put_module(dcm_sp.pool_rva + dcm_sp.slab_offset, struct.pack('<Q', dcm_slab))
+                keep_hub = ShipStateHub()
+                snap_k1 = keep_hub.read_snapshot(sess, sess.game, include_status=False, include_telemetry=True)
+                assert snap_k1 is not None and snap_k1.mining is not None
+                self.assertEqual(len(snap_k1.mining.controllers), 2)
+                sess.put_module(dcm_sp.pool_rva + dcm_sp.slab_offset, struct.pack('<Q', trunc_dcm_slab))
+                snap_k2 = keep_hub.read_snapshot(sess, sess.game, include_status=False, include_telemetry=True)
+                assert snap_k2 is not None and snap_k2.mining is not None
+                self.assertTrue(snap_k2.mining.controllers_observed)
+                self.assertEqual(len(snap_k2.mining.controllers), 2)
+
+                # If the player ship entity changes during a truncated DCM read, MUST NOT carry prior ship's controllers
+                new_ship_entity = SHIP_ENTITY + 0x1000
+                fm_swap = bytearray(fm_buf)
+                struct.pack_into('<Q', fm_swap, off0 + 0x38, new_ship_entity)
+                sess.put_heap(fm_slab, fm_swap)
+                smc_swap = bytearray(smc_buf)
+                struct.pack_into('<Q', smc_swap, off1 + 0x38, new_ship_entity)
+                sess.put_heap(smc_slab, smc_swap)
+                snap_k_swap = keep_hub.read_snapshot(sess, sess.game, include_status=False, include_telemetry=True)
+                assert snap_k_swap is not None and snap_k_swap.mining is not None
+                self.assertEqual(snap_k_swap.ship_entity_addr, new_ship_entity)
+                self.assertFalse(snap_k_swap.mining.controllers_observed)
+                self.assertEqual(snap_k_swap.mining.controllers, ())
+                # Restore original ship entity buffers for out-of-ship test below
+                sess.put_heap(fm_slab, fm_buf)
+                sess.put_heap(smc_slab, smc_buf)
+
+                # 7. Out-of-ship transition (status lacks InMainShip bit 24) clears stale prev.mining to None
+                from native.status_bridge import LiveStatusSnapshot
+
+                keep_hub._latest = keep_hub._merge_latest(
+                    status=LiveStatusSnapshot(
+                        flags=0,
+                        flags2=1,
+                        gui_focus=0,
+                        fire_group=0,
+                        pips=(4, 4, 4),
+                        balance=0,
+                        fuel_main=0.0,
+                        fuel_reservoir=0.0,
+                        cargo=0.0,
+                        latitude=None,
+                        longitude=None,
+                        heading=None,
+                        altitude=None,
+                        planet_radius=None,
+                        legal_state='Clean',
+                        disk_throttle_elapsed_s=0.0,
+                        dirty=False,
+                        status_mgr_addr=0,
+                    ),
+                )
+                sess.put_module(smc_sp.pool_rva + smc_sp.slab_offset, struct.pack('<Q', 0))
+                sess.put_module(dcm_sp.pool_rva + dcm_sp.slab_offset, struct.pack('<Q', 0x21000099000))
+                snap_foot = keep_hub.read_snapshot(sess, sess.game, include_status=False, include_telemetry=True)
+                assert snap_foot is not None
+                self.assertIsNone(snap_foot.mining)
+
 
 if __name__ == '__main__':
     unittest.main()

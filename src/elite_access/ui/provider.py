@@ -169,6 +169,13 @@ class UIProvider(
         self._last_data_flow_ns: int | None = None
         self._data_flow_read_seq = 0
         self._data_flow_events: deque = deque(maxlen=128)
+        self._universe_req_event = threading.Event()
+        self._universe_done_event = threading.Event()
+        self._universe_req_force_macro = False
+        self._last_universe_snapshot = None
+        self._last_universe_ns: int | None = None
+        self._universe_read_seq = 0
+        self._universe_events: deque = deque(maxlen=128)
         self._last_full_orbital_snapshot = None
         self._last_full_orbital_ns: int | None = None
         self._docking_req_event = threading.Event()
@@ -520,6 +527,8 @@ class UIProvider(
                 'ui_root_last_error': self._ui_root_last_error,
                 'ship_state_live': self._last_ship_state_snapshot is not None,
                 'ship_state_read_seq': self._ship_state_read_seq,
+                'universe_live': self._last_universe_snapshot is not None,
+                'universe_read_seq': self._universe_read_seq,
                 'ship_heat_percent': (
                     round(self._last_ship_state_snapshot.best_heat_percent, 1)
                     if (self._last_ship_state_snapshot is not None
@@ -556,6 +565,7 @@ class UIProvider(
         self._galmap_done_event.set()
         self._galmap_cam_done_event.set()
         self._focus_refresh_done.set()
+        self._universe_done_event.set()
         if self._input_gate is not None:
             self._input_gate.wake_waiters()
         with self._lock:

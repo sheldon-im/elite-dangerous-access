@@ -21,6 +21,7 @@ from .datastore_views import (
 from .entity_readers import NativeEntityContext, NativeEntityContextReader
 from .galaxy_map_reader import NativeGalaxyMapReader
 from .loadout_readers import NativeLoadoutCargoReader
+from .mining_reader import NativeMiningDataReader
 from .mission_reader import NativeActiveMissionsReader
 from .models import (
     CargoItemView,
@@ -29,6 +30,8 @@ from .models import (
     GalaxyMapSnapshot,
     MissionItemView,
     ModuleItemView,
+    RefineryView,
+    ResourceIgnoreListView,
     RouteHop,
 )
 from .route_reader import NativeRouteReader
@@ -74,6 +77,7 @@ class DataFlowHub:
         mission_reader: NativeActiveMissionsReader | None = None,
         route_reader: NativeRouteReader | None = None,
         galaxy_map_reader: NativeGalaxyMapReader | None = None,
+        mining_reader: NativeMiningDataReader | None = None,
     ) -> None:
         self.datastore = datastore_bridge or DataStoreBridge()
         self.status_bridge = status_bridge or NativeStatusBridge()
@@ -82,6 +86,7 @@ class DataFlowHub:
         self.mission_reader = mission_reader or NativeActiveMissionsReader()
         self.route_reader = route_reader or NativeRouteReader()
         self.galaxy_map_reader = galaxy_map_reader or NativeGalaxyMapReader()
+        self.mining_reader = mining_reader or NativeMiningDataReader()
         self._identity: tuple[int | None, str | None, str, int] | None = None
         self._generation: int = 0
         self._latest: DataFlowSnapshot | None = None
@@ -103,6 +108,7 @@ class DataFlowHub:
         self.mission_reader.invalidate()
         self.route_reader.invalidate()
         self.galaxy_map_reader.invalidate()
+        self.mining_reader.invalidate()
         self._identity = None
         self._latest = None
         self._cached_subtrees.clear()
@@ -163,6 +169,9 @@ class DataFlowHub:
             'module_count': len(snap.inventory_modules.modules) if snap is not None else 0,
             'cargo_item_count': len(snap.inventory_modules.cargo_items) if snap is not None else 0,
             'active_mission_count': snap.missions.active_count if snap is not None else 0,
+            'refinery_installed': bool(snap.refinery.installed) if (snap is not None and snap.refinery is not None) else False,
+            'refinery_occupied_bins': snap.refinery.occupied_bins if (snap is not None and snap.refinery is not None) else 0,
+            'ignored_resource_count': len(snap.ignore_list.ignored_resources) if (snap is not None and snap.ignore_list is not None) else 0,
             'route_hop_count': len(snap.location_route.route_hops) if snap is not None else 0,
             'zero_frame_drops': self._zero_frame_drops,
             'pending_events': len(self._events),
@@ -457,10 +466,12 @@ class DataFlowHub:
         native_cargo_items: tuple[CargoItemView, ...] | None = None
         native_missions: tuple[MissionItemView, ...] | None = None
         native_route_hops: tuple[RouteHop, ...] | None = None
+        native_refinery: RefineryView | None = None
+        native_ignore_list: ResourceIgnoreListView | None = None
         ship_ent_addr = getattr(ship_snapshot, 'ship_entity_addr', 0) if ship_snapshot is not None else 0
         packet_open = False
         try:
-            session.begin(1536, 2500, fast=True)
+            session.begin(1792, 2500, fast=True)
             packet_open = True
             if eff_status is None:
                 st = self.status_bridge.read_snapshot(session, game)
@@ -523,6 +534,9 @@ class DataFlowHub:
             native_route_hops = self.route_reader.read_in_packet(
                 session, game, build_id=build_id,
             )
+            native_refinery, native_ignore_list = self.mining_reader.read_in_packet(
+                session, game, build_id=build_id,
+            )
 
             end_fn = getattr(session, 'end_retry', None) or getattr(session, 'end', None)
             end_res = end_fn() if callable(end_fn) else None
@@ -530,10 +544,12 @@ class DataFlowHub:
             if isinstance(end_res, dict) and end_res.get('validated', True) is not True:
                 self.loadout_reader.invalidate()
                 self.route_reader.invalidate()
+                self.mining_reader.invalidate()
                 return self._latest
         except (PacketAnchorChanged, NativeReadError, ValueError, KeyError):
             self.loadout_reader.invalidate()
             self.route_reader.invalidate()
+            self.mining_reader.invalidate()
             return self._latest
         finally:
             if packet_open and getattr(session, 'packet_id', None) is not None:
@@ -594,6 +610,18 @@ class DataFlowHub:
             prev=(prev.comms if prev is not None else None),
         )
 
+        in_main_ship = bool(eff_status is not None and (getattr(eff_status, 'flags', 0) & (1 << 24)))
+        refinery = (
+            native_refinery
+            if native_refinery is not None
+            else (prev.refinery if (prev is not None and in_main_ship) else None)
+        )
+        ignore_list = (
+            native_ignore_list
+            if native_ignore_list is not None
+            else (prev.ignore_list if (prev is not None and in_main_ship) else None)
+        )
+
         self._generation += 1
         snap = DataFlowSnapshot(
             captured_mono=now,
@@ -608,6 +636,8 @@ class DataFlowHub:
             inventory_modules=inventory_modules,
             missions=missions,
             comms=comms,
+            refinery=refinery,
+            ignore_list=ignore_list,
         )
         self._emit_deltas(prev, snap, ship_snapshot=ship_snapshot, status_snapshot=eff_status, now_mono=now)
         self._latest = snap

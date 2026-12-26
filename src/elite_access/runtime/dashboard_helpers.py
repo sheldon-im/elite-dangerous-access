@@ -637,6 +637,23 @@ class DashboardHelpersMixin:
             return '+'.join([*mods_out, clean_key]) if mods_out else clean_key
         return None
 
+    @staticmethod
+    def _command_targets_universe_tab(dashboard, cmd: str, opening_dash: bool) -> bool:
+        if cmd == 'quick:universe':
+            return True
+        specs = getattr(dashboard, '_CATEGORY_SPECS', None)
+        idx = getattr(dashboard, '_cat_index', None)
+        if isinstance(specs, (tuple, list)) and specs and isinstance(idx, int):
+            n_cats = len(specs)
+            if opening_dash:
+                return specs[idx % n_cats][0] == 'universe_mining'
+            if cmd == 'left':
+                return specs[(idx - 1) % n_cats][0] == 'universe_mining'
+            if cmd == 'right':
+                return specs[(idx + 1) % n_cats][0] == 'universe_mining'
+            return False
+        return opening_dash and getattr(dashboard, 'current_category_id', None) == 'universe_mining'
+
     def _poll_dashboard(self):
         if self.dashboard is None or self.dashboard_gate is None or self.engine is None:
             return
@@ -746,6 +763,20 @@ class DashboardHelpersMixin:
                         self._ship_state_req_fail_until = time.monotonic() + 3.0
                     else:
                         self._ship_state_req_fail_until = 0.0
+                needs_universe = self._command_targets_universe_tab(self.dashboard, cmd, opening_dash)
+                if (
+                    needs_universe
+                    and self.provider.latest_universe_snapshot(max_age_s=6.0) is None
+                    and time.monotonic() >= float(getattr(self, '_universe_req_fail_until', 0.0))
+                ):
+                    uni_timeout = 0.45 if cmd == 'quick:universe' else 0.22
+                    uni_snap = self.provider.request_universe_snapshot(timeout=uni_timeout)
+                    if not self._refresh_owner_after_blocking_call():
+                        break
+                    if uni_snap is None:
+                        self._universe_req_fail_until = time.monotonic() + 3.0
+                    else:
+                        self._universe_req_fail_until = 0.0
             res = self.dashboard.handle_command(cmd)
             if res.opened is False:
                 self.dashboard_gate.close_from_worker()

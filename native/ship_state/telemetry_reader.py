@@ -99,6 +99,7 @@ from .constants import (
     _spec_map_for_build,
     decode_cobra_xor_float,
 )
+from .mining_reader import read_ship_mining_view_in_packet
 from .views import (
     ShipAssistView,
     ShipCargoView,
@@ -283,6 +284,8 @@ class ShipTelemetryReaderMixin:
             'VesselAltitudeComponent',
             'ShipNightVision',
             'CockpitDataComponent',
+            'ShipMiningComponent',
+            'DroneControlModuleComponent',
         )
         query_specs = [specs[nm] for nm in core_names if nm in specs]
         if not query_specs:
@@ -290,11 +293,14 @@ class ShipTelemetryReaderMixin:
 
         slab_blobs = session.module_batch([(sp.pool_rva + sp.slab_offset, 8) for sp in query_specs])
         resolved_slabs: dict[str, tuple[CobraComponentPoolSpec, int]] = {}
+        null_slab_names: set[str] = set()
         for sp, raw in zip(query_specs, slab_blobs):
             if len(raw) < 8:
                 continue
             slab = struct.unpack('<Q', raw[:8])[0]
-            if _is_plausible_user_ptr(slab):
+            if slab == 0:
+                null_slab_names.add(sp.name)
+            elif _is_plausible_user_ptr(slab):
                 resolved_slabs[sp.name] = (sp, slab)
 
         # 1. FuelManager establishes the authoritative Player Ship Entity across multi-ship slabs
@@ -730,6 +736,18 @@ class ShipTelemetryReaderMixin:
             prefetched_dep=prefetched_dep,
         )
 
+        mining_view = read_ship_mining_view_in_packet(
+            session,
+            build_id=build_id,
+            mb=mb,
+            resolved_slabs=resolved_slabs,
+            null_slab_names=null_slab_names,
+            _read_verified=_read_verified,
+            _entity_matches=_entity_matches,
+            read_slab_size=self._read_slab_size,
+            comp_slot_cache=self._comp_slot_cache,
+        )
+
         active_components: tuple[str, ...] = ()
         if include_components:
             comp_map = self.pool_registry.resolve_active_components(
@@ -752,5 +770,6 @@ class ShipTelemetryReaderMixin:
             'identity': identity_view,
             'nav_target': nav_target_view,
             'ship_computer': ship_computer_view,
+            'mining': mining_view,
             'active_components': active_components,
         }
