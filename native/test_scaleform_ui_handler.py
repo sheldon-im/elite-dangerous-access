@@ -265,7 +265,7 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         hit = _walk_focus_tree(g, nodes[0x10])
         self.assertIsNotNone(hit)
         self.assertEqual(hit['section_label'], 'Fire Groups')
-        self.assertEqual(hit['texts'], ('Data Link Scanner', '새 그룹'))
+        self.assertEqual(hit['texts'], ('Data Link Scanner', '새 그룹', '비어 있음'))
 
     def test_walk_reads_mission_category_header_and_empty_notice(self):
         nodes = {

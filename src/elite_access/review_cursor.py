@@ -347,11 +347,11 @@ class ReviewCursorRouter:
 def build_default_review_router(provider_getter: Callable[[], Any]) -> ReviewCursorRouter:
     """Create the default router with the PR #65 Details pop-up line reader."""
 
-    def _details_text(_ctx: Any) -> str | None:
+    def _details_text(_ctx: Any) -> str | tuple[str, ...] | None:
         provider = provider_getter()
         if provider is None:
             return None
-        getter = getattr(provider, 'current_details_text', None)
+        getter = getattr(provider, 'current_reader_lines', None) or getattr(provider, 'current_details_text', None)
         return getter() if callable(getter) else None
 
     return ReviewCursorRouter((TextLineReviewSurface('details_popup', _details_text),))

@@ -95,7 +95,18 @@ Opening an entry in the Navigation list reads its facts and description in full.
 1. `Left Alt + Down Arrow`: Next line. A line is one fact, such as "Has Rings: Yes", or one sentence.
 2. `Left Alt + Up Arrow`: Previous line.
 
-At the last or first line, the same line is read again. Focus stays on the pop-up's button, so `Space` still activates it. These two keys do this only while the pop-up is open.
+At the last or first line, the same line is read again. Focus stays on the pop-up's button, so `Space` still activates it. These two keys do this only while the pop-up is open, and on the Fire Groups tab described next.
+
+### Setting Up Fire Groups
+A fire group decides what your two triggers do. `Space` is primary fire and `B` is secondary fire. You can have up to eight groups, and `N` and `Shift+N` switch between them while you fly.
+
+Open the Internal Panel with `4` and press `E` until you hear "Fire Groups". The tab is a grid. Each row is one weapon or scanner, and each column is one group.
+
+1. `Up Arrow` and `Down Arrow` move between weapons and scanners. `Left Arrow` and `Right Arrow` move between groups.
+2. Each cell says the name, the size and rating, the group, and the trigger, such as "First Pulse Laser, 1G, group A, primary fire". "Empty" means the weapon does nothing in that group. "First" and "Second" are added when you have several of the same weapon, in the order of the list.
+3. `Space` changes the cell from empty to primary fire, then to secondary fire, then back to empty. You hear only the new value.
+4. The last column says "new group". Putting something in it creates that group.
+5. `Left Alt + Down Arrow` and `Left Alt + Up Arrow` read a summary one line at a time. It says what is on each trigger in each group, and then what is not assigned to any group.
 
 ### Global Controls
 - `Ctrl + Alt + F9`: Accessibility help.

@@ -536,6 +536,7 @@ def _read_active_ui_focus_once(
         focus_locked=focus_locked,
         ds_context=ds_context,
         root_settled=root_settled,
+        reader_lines=tuple(hit.get('reader_lines') or ()),
     ), False
 
 

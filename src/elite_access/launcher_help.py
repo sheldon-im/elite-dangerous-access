@@ -96,7 +96,7 @@ _SHORTCUT_HELP_EN = (
     '- Left Alt + E: Hostile ship count, nearest hostile bearing, distance, closing cue, and lock status\n'
     '- Left Alt + U: Surrounding universe and mining briefing (system, rings, bodies, refinery, limpets)\n'
     '- Left Alt + N: Toggle 3D mining asteroid audio sonar\n'
-    '- Left Alt + Down/Up arrow: Next or previous line of the Details pop-up in the Navigation list\n'
+    '- Left Alt + Down/Up arrow: Next or previous line of the Details pop-up in the Navigation list, Fire Groups summary, mission briefing, or market details\n'
     '\n'
     '2-1. Galaxy Map 3D Keyboard Navigator (Galaxy Map open outside text search; J/K plain, actions Left Alt only)\n'
     '- Camera pan/zoom (in-game): W/S/A/D/R/F translate, Q/E yaw, T/G pitch, Z/X zoom, Home return to current system\n'

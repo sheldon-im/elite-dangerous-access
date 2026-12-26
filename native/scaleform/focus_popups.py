@@ -1,4 +1,4 @@
-"""HUDPopup, ModuleManagementPopup, PopUp, and FireGroupRow focus resolution."""
+"""HUDPopup, ModuleManagementPopup and PopUp focus resolution."""
 from __future__ import annotations
 
 import struct
@@ -27,7 +27,6 @@ from native.scaleform.memory import (
 )
 from native.scaleform.models import UIReadAborted, UISessionCache
 from native.scaleform.screens._batch import _batch_from_display, _read_refs_or_child_texts_batch
-from native.scaleform.screens.cockpit_panels import _read_fire_group_column_labels
 
 
 def _read_hud_popup_focused_ref(
@@ -538,83 +537,3 @@ def _check_hud_popup_focus(
 
     idx, inode, _iobj, icls = matched
     return _build_hp_hit(idx, inode, icls)
-
-
-def _check_fire_group_row_focus(
-    graph: DiscoveryPacket,
-    node: dict,
-    *,
-    cache: UISessionCache | None,
-    ancestors: tuple[tuple[dict, str | None], ...],
-    section_name: str | None,
-    section_label: str | None,
-    popup_label: str | None,
-    focused_index: int | None,
-) -> dict[str, Any] | None:
-    """Detect focused FireGroupSelector via its visible focusIndicator child."""
-    try:
-        children = graph.menu.children(node)
-    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-        raise
-    except Exception:
-        return None
-    cand_children = [
-        ch for ch in children[:24]
-        if ch.get('own_visible') is not False and ch.get('kind') == 'container'
-    ]
-    c_objs = _batch_from_display(graph, cand_children) if cand_children else []
-    selectors: list[dict] = []
-    for ch, cobj in zip(cand_children, c_objs):
-        if cobj is None:
-            continue
-        try:
-            ccls = _short_class_name(_cached_class_name(graph, cobj, cache))
-        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-            raise
-        except Exception:
-            continue
-        if ccls == 'FireGroupSelector':
-            selectors.append(ch)
-    for col_idx, sel_node in enumerate(selectors):
-        try:
-            sel_children = graph.menu.children(sel_node)
-        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-            raise
-        except Exception:
-            continue
-        has_indicator = any(
-            sc.get('name') == 'focusIndicator' and sc.get('own_visible') is not False
-            for sc in sel_children[:12]
-        )
-        if not has_indicator:
-            continue
-        row_texts, _ = _order_and_clean_texts(_collect_named_texts(graph, node, max_nodes=24))
-        sel_texts, _ = _order_and_clean_texts(_collect_named_texts(graph, sel_node, max_nodes=12))
-        col_labels = _read_fire_group_column_labels(graph, ancestors, cache)
-        if col_idx < len(col_labels):
-            col_tag = (
-                _pick('새 그룹', 'New group')
-                if col_labels[col_idx] == '+'
-                else _t('그룹 {}', 'Group {}', col_labels[col_idx])
-            )
-        else:
-            col_tag = _t('그룹 {}', 'Group {}', chr(ord('A') + col_idx))
-        merged = list(row_texts)
-        merged.append(col_tag)
-        for st in sel_texts:
-            if st not in merged:
-                merged.append(st)
-        return {
-            'section_name': section_name,
-            'section_label': section_label,
-            'popup_label': popup_label,
-            'control_name': f'fire_group_col_{col_idx}',
-            'control_class': 'components.fireGroups::FireGroupSelector',
-            'texts': tuple(merged),
-            'description': None,
-            'focused_index': focused_index,
-            'enabled': True,
-            'toggled': None,
-            'expanded': None,
-        }
-    return None

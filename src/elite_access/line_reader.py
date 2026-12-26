@@ -1,4 +1,4 @@
-"""Step through a long menu text one line at a time without moving the game's focus."""
+"""Step through a long menu text or a list of lines without moving the game's focus."""
 from __future__ import annotations
 
 import re
@@ -33,15 +33,15 @@ class LineReader:
     """Hold the player's place in one text. A different text starts from the top."""
 
     def __init__(self) -> None:
-        self._text: str | None = None
+        self._text: str | tuple[str, ...] | None = None
         self._lines: tuple[str, ...] = ()
         self._index = -1
 
-    def set_text(self, text: str | None) -> bool:
-        """Follow the text now on screen and return whether there is anything to read."""
+    def set_text(self, text: str | tuple[str, ...] | None) -> bool:
+        """Follow the text now on screen, or ready-made lines, and return whether there is anything to read."""
         if text != self._text:
             self._text = text
-            self._lines = split_lines(text)
+            self._lines = text if isinstance(text, tuple) else split_lines(text)
             self._index = -1
         return bool(self._lines)
 

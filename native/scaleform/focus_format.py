@@ -247,6 +247,18 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
     ):
         parts.append(_pick('3D 지도', '3D map'))
 
+    # Fire Groups: the last two texts are the group and what the cell holds. Changing the focused
+    # cell says only what is new, such as "secondary fire".
+    is_fire_group = _short_class_name(obs.control_class) == 'FireGroupSelector'
+    if (
+        not full and is_fire_group and same_root and same_section and same_popup
+        and (prev_obs.control_name, prev_obs.control_class, prev_obs.focused_index)
+        == (obs.control_name, obs.control_class, obs.focused_index)
+        and len(prev_obs.texts) == len(obs.texts) and prev_obs.texts[:-2] == obs.texts[:-2]
+        and prev_obs.texts[-1] != obs.texts[-1]
+    ):
+        return ', '.join(obs.texts[-2:] if prev_obs.texts[-2] != obs.texts[-2] else obs.texts[-1:])
+
     if full or not same_root:
         if obs.screen_label:
             parts.append(obs.screen_label)
@@ -358,7 +370,7 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
         parts.append(_pick('선택됨', 'selected'))
     if obs.enabled is False:
         parts.append(_pick('사용할 수 없음', 'unavailable'))
-    if type(obs.focused_index) is int and obs.focused_index >= 0:
+    if type(obs.focused_index) is int and obs.focused_index >= 0 and not is_fire_group:
         parts.append(_ordinal_text(obs.focused_index + 1))
 
     # TradeCargoMenu2App BuySellPopup stockStepper: while stepping quantity (0 -> 1 -> ... -> N),
