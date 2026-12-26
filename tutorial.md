@@ -23,6 +23,7 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
    - The launcher connects read-only to the game—you can start, pause, or close it anytime without closing Elite Dangerous.
 2. **Choose Your Game Version and Launch Elite Dangerous:**
    - Switch to the **Elite Launcher** tab inside the accessibility launcher window, open Frontier Launcher via Steam (`Open Elite Launcher - Steam`), select your version in the **Game Version** list, and press Play. (If Elite Dangerous is already running, the mod attaches automatically.)
+   - **Disable the Steam Overlay before launching (Steam players):** In Steam, open Elite Dangerous **Properties -> General** and turn **Enable the Steam Overlay while in-game** **Off**. Pressing `Shift+Tab` (used when stepping backward through Galaxy Map zones, or hit by mistake) opens the Steam Overlay and silently traps keyboard focus away from the game.
    - **If your account owns Odyssey:** Frontier Launcher defaults to `Elite Dangerous: Odyssey`, where a brand-new Commander begins in an on-foot tutorial instead of a ship cockpit. Select **Live `Elite Dangerous: Horizons`** (not `Legacy Horizons`) in the **Elite Launcher** tab before pressing Play. If you ever launch Odyssey on foot by mistake, the mod warns you right away—exit to desktop and choose **`Elite Dangerous: Horizons`** in the **Elite Launcher** tab (or under **VERSIONS** in Frontier Launcher).
 3. **Choose Your Mod Language:** The launcher automatically matches your Windows language (English or Korean), and you can switch anytime in the launcher window.
 4. **Apply the `EliteAccessKeyboard` v2 Preset (Strongly Recommended):**
@@ -45,9 +46,9 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
 
 ## 3. Entering Solo Play & Getting a Feel for Ship Movement
 
-1. On the Main Menu, use Arrow keys and `Enter`/`Space` to choose **Continue** -> **Solo Play**. (If you are creating a brand-new Commander, the mod reads the Commander name field, each step's position, the starting-package cards, the starting locations, the final licence summary, and confirmation dialogs; you can skip the starter tutorial when prompted or exit it from the pause menu into Solo Play.)
+1. On the Main Menu, use Arrow keys and **`Space`** to choose **Continue** -> **Solo Play**. Use **`Space`** as your primary select key across in-game menus, Station Services, and cockpit panels; `Enter` does not select on every game screen (use `Enter` to confirm text inputs such as Galaxy Map search, and either `Enter` or `Space` inside the mod's `/` dashboard). (If you are creating a brand-new Commander, the mod reads the Commander name field, each step's position, the starting-package cards, the starting locations, the final licence summary, and confirmation dialogs; you can skip the starter tutorial when prompted or exit it from the pause menu into Solo Play.)
 2. Once inside the cockpit, learn two flight habits early:
-   - **Rotation Axis Speeds:** On a Sidewinder, **Roll** (`U` / `O`) is very fast (~120°/s—tap briefly), **Pitch** (`I` / `K`) is medium (~45°/s), and **Yaw** (`J` / `L`) is slow (~15°/s). For big turns, **roll so the target is at 12 o'clock or 6 o'clock, then pitch** instead of holding yaw for 10 seconds.
+   - **Rotation Axis Speeds & Ship-Relative Alignment:** On a Sidewinder, **Roll** (`U` / `O`) is very fast (~120°/s—tap briefly), **Pitch** (`I` / `K`) is medium (~45°/s), and **Yaw** (`J` / `L`) is slow (~15°/s). For big turns, **roll first, then pitch** instead of holding yaw for 10 seconds. The 3D compass beacon (`Left Alt + C`) is always ship-relative, so you do not need to count roll degrees—simply roll until the left/right pull disappears (placing the target purely above or below), then pitch onto it.
    - **`Tab` Boost Protection:** Engine Boost (`Tab`) sits right next to `Q`/`W`/`A`. Near stations or obstacles, or while landing gear or the cargo scoop is deployed, the mod blocks an accidental single tap and warns you (double-tap within 1.5 seconds only if you truly want to boost).
 
 ---
@@ -59,7 +60,7 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
 - `2`: **Comms Panel** (Chat, Inbox, Social).
 - `3`: **Role Panel** (Helm, SRV, Fighters).
 - `4`: **Internal Panel** (Home, Modules, Fire Groups, Ship, Inventory/Cargo, Status).
-- Inside panels: `Q`/`E` switch top tabs, Arrow keys move focus, `Space`/`Enter` selects, `Backspace`/`Escape` goes back.
+- Inside panels: `Q`/`E` switch top tabs, Arrow keys move focus, **`Space`** selects (use `Space` as the primary in-game select key; `Enter` only works on certain screens, text inputs, and the mod's `/` dashboard), `Backspace`/`Escape` goes back.
 
 ### `/` Ship Dashboard (Quick Browsing + 23 Ship Controls)
 - Press `/` (or Numpad `/`) to open the dashboard; press `Escape` or `/` to close.
@@ -118,7 +119,11 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
    - The **star rumble/crackle soundscape** marks where the star or obstacle itself sits—always steer **away** from it until you hear **"Path clear"**, and keep the star behind/clear before throttling up or charging FSD.
 5. **Select Station & Fly Supercruise:**
    - Open `1` External Panel -> Navigation, pick your destination station (for example, `Archias Port`), and choose **Lock Destination** (or **Lock and Supercruise Assist** if equipped).
-   - Turn on `Left Alt + C` (3D compass beacon). A steady low 3D tone pans toward the destination and fades out with a rising two-tone chime when you are lined up dead ahead.
+   - Turn on `Left Alt + C` (3D compass beacon). It moves relative to your ship so you can roll until left/right pull disappears, then pitch straight onto the target. Its four audio cues are:
+     1. **In front:** Steady low 3D tone panning toward the target.
+     2. **Behind:** Lower-pitched pulsing tone panning toward the turn direction.
+     3. **Above or below:** Higher pitch when the target is above your nose, lower pitch when below.
+     4. **Aligned straight ahead:** Ascending two-tone lock chime, followed by silence while you stay on target.
    - Accelerate to 100% (`Shift+4`). Listen to the automatic ETA prompts: at **10 seconds**, get ready to slow down; at **7 seconds**, press **`Shift+3` (75% throttle)** so you never overshoot the station.
    - When you hear **`SAFE DISENGAGE READY`** (within 1 Mm and under 1 Mm/s), press `Ctrl+J` to drop into normal space near the station.
 6. **Approach & Dock:**
