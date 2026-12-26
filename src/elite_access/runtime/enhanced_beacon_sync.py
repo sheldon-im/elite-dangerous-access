@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from dataclasses import is_dataclass, replace
 import math
 import threading
 import time
@@ -9,10 +10,15 @@ from typing import Any
 
 from ..enhanced_beacon import (
     ColliderSoundscapeEngine,
+    GuidedBeaconSolution,
     ship_angular_speed_deg_s,
 )
+from ..i18n import pick
 from ..scoop_target_filter import ScoopTargetFilter, fresh_scoop_reference, is_scoop_reading
 from ..ui import UIProvider
+
+SCANNER_PICTURE_S = 2.5
+SAY_BLIND_S = 4.0
 
 
 class EnhancedBeaconSyncMixin:
@@ -113,12 +119,13 @@ class EnhancedBeaconSyncMixin:
         if (
             getattr(self, '_scoop_filter_beacon', None) is None
             and getattr(self, '_scoop_filter_alerts', None) is None
+            and getattr(self, '_scoop_filter_computer', None) is None
             and not is_scoop_reading(stored[0] if stored else None)
         ):
             return
         with getattr(self, '_enhanced_lock', None) or nullcontext():
             self._latest_scoop_reference = None
-            self._scoop_filter_beacon = self._scoop_filter_alerts = None
+            self._scoop_filter_beacon = self._scoop_filter_alerts = self._scoop_filter_computer = None
 
     def _reset_enhanced_beacon_state(
         self,
@@ -154,11 +161,14 @@ class EnhancedBeaconSyncMixin:
             self._latest_enhanced_solution = None
             self._latest_raw_compass_snap = self._latest_scoop_reference = None
             self._latest_raw_compass_snap_mono = 0.0
-            self._scoop_filter_beacon = self._scoop_filter_alerts = None
+            self._scoop_filter_beacon = self._scoop_filter_alerts = self._scoop_filter_computer = None
             self._latest_collision_snap = None
             self._latest_collision_snap_mono = 0.0
             self._latest_radar_snap = None
             self._latest_radar_snap_mono = 0.0
+            self._last_scanner_picture = None
+            self._beacon_blind_since = None
+            self._beacon_blind_said = False
             self._last_sc_impact_mono = -1e9
             if not keep_jump_arrival:
                 self._last_fsd_jump_arrival_mono = -1e9
@@ -370,6 +380,31 @@ class EnhancedBeaconSyncMixin:
         self._cached_enhanced_ctx = ctx
         return ctx
 
+    def _scanner_picture(self, picture: Any, seen_at: float, now: float) -> Any:
+        """Keep the last scanner picture briefly so one missed read cannot clear a detour."""
+        if picture is not None:
+            self._last_scanner_picture = (picture, seen_at if seen_at > 0.0 else now)
+        last = getattr(self, '_last_scanner_picture', None)
+        return last[0] if last is not None and now - last[1] <= SCANNER_PICTURE_S else None
+
+    @staticmethod
+    def _quiet_solution(compass: Any) -> GuidedBeaconSolution:
+        """Silence the beacon without clearing the router's active detour state."""
+        quiet = replace(compass, active=False, source='no_scanner') if is_dataclass(compass) else None
+        return GuidedBeaconSolution(guided_snapshot=quiet)
+
+    def _note_blind_beacon(self, blind: bool, audible: bool, now: float) -> None:
+        """Speak once when an active detour pauses because the scanner cannot be read."""
+        if not blind:
+            self._beacon_blind_since, self._beacon_blind_said = None, False
+        elif audible and not getattr(self, '_beacon_blind_said', False):
+            if getattr(self, '_beacon_blind_since', None) is None:
+                self._beacon_blind_since = now
+            speech = getattr(self, '_enhanced_speech_queue', None)
+            if now - self._beacon_blind_since >= SAY_BLIND_S and speech is not None:
+                self._beacon_blind_said = True
+                speech.put((pick('스캐너 정보 없음, 비콘 멈춤', 'No scanner reading, beacon paused'), 70, 'beacon:no_scanner'))
+
     def _evaluate_enhanced_beacon(
         self,
         *,
@@ -447,6 +482,7 @@ class EnhancedBeaconSyncMixin:
             if stop_ev is not None and stop_ev.is_set():
                 return None
             if not in_game_now:
+                self._last_scanner_picture = None
                 existing_snd = getattr(self, 'collider_soundscape', None)
                 if existing_snd is not None:
                     existing_snd.update_context(
@@ -466,16 +502,11 @@ class EnhancedBeaconSyncMixin:
             raw_cmp = compass_snap if compass_snap is not None else getattr(self, '_latest_raw_compass_snap', None)
             rad_snap = getattr(self, '_latest_radar_snap', None)
             rad_ts = float(getattr(self, '_latest_radar_snap_mono', 0.0) or 0.0)
-            if rad_snap is not None and rad_ts > 0.0 and (now_m - rad_ts) > 2.5:
-                rad_snap = None
-            if rad_snap is None and ship_snap is not None:
-                rad_snap = getattr(ship_snap, 'radar', None)
+            rad_snap = self._scanner_picture(rad_snap, rad_ts, now_m)
             col_snap = getattr(self, '_latest_collision_snap', None)
             col_ts = float(getattr(self, '_latest_collision_snap_mono', 0.0) or 0.0)
             if col_snap is not None and col_ts > 0.0 and (now_m - col_ts) > 2.5:
                 col_snap = None
-            if col_snap is None and ship_snap is not None:
-                col_snap = getattr(ship_snap, 'collision', None)
             spd_txt = getattr(self, '_latest_hud_speed_text', None)
             fresh_heat = self._fresh_heat_pct()
             if not supercruise_now:
@@ -486,7 +517,13 @@ class EnhancedBeaconSyncMixin:
                     scoop_filter = self._scoop_filter_beacon = ScoopTargetFilter()
                 if scoop_filter is not None:
                     col_snap = scoop_filter.apply(col_snap, scoop_ref, now_m)
-            solution = router.evaluate(
+            blind = (
+                rad_snap is None
+                and not interdicted_now
+                and not getattr(self, '_escape_align_active', False)
+                and bool(getattr(router, 'leading_around', False))
+            )
+            solution = self._quiet_solution(raw_cmp) if blind else router.evaluate(
                 raw_cmp,
                 radar_snap=rad_snap,
                 collision_snap=col_snap,
@@ -612,6 +649,8 @@ class EnhancedBeaconSyncMixin:
                     star_blocks = bool(getattr(self, '_star_blocks_forward_path', False)) and supercruise_now
                     ca.update_context(suspended=(post_jump_active or interdicted_now or star_blocks or sca_now))
                     ca.update_compass(effective_cmp)
+
+            self._note_blind_beacon(blind, cockpit_clear and beacon_live and not suppress_whispers and enqueue_speech, now_m)
 
             # 4. Real-time turning countdown + detour/path-clear transitions (delivered on main thread)
             cd_path_clear = False if preserve_escape_vec else solution.path_just_cleared

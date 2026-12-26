@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import re
 from typing import Any
 
 from .flight_monitor import parse_normal_space_distance_km
 
-# Proximity readings carry no position. On recorded passes they began 25 to 93 m from the canister.
-PROXIMITY_ONLY_MAX_M = 100.0
+# Proximity readings carry no position. On recorded passes they began 25 to 113 m from the canister.
+PROXIMITY_ONLY_MAX_M = 120.0
 DISTANCE_TOLERANCE_M = 25.0
 DISTANCE_TOLERANCE_RATIO = 0.25
 MAX_ANGLE_DEG = 25.0
@@ -25,6 +26,10 @@ ANGLE_IGNORED_BELOW_M = 30.0
 CLOSE_BEYOND_M = 10.0
 # Readings arrive many times a second. An older one says nothing about where the canister is now.
 REFERENCE_MAX_AGE_S = 1.5
+# The cockpit's alarm can come or go a little before the sensor's reading does.
+ALARM_AHEAD_OF_SENSOR_S = 1.0
+_ALARM_TEXT = re.compile(r'(?:prox(?:imity)?|impact|warning|alert|danger|[\s:!.\-])+', re.IGNORECASE)
+_ALARM_TEXT_FIELDS = ('alarm_text', 'flight_alarm_text', 'generic_message', 'middle_notification', 'right_notification')
 
 
 def fresh_scoop_reference(stored: tuple[Any, float] | None, now: float) -> Any:
@@ -128,3 +133,42 @@ class ScoopTargetFilter:
             collision_snap, impact_state=0, proximity_state=0, impact_distance_m=None, impact_local_ruf=None,
             escape_local_ruf=None, escape_direction_code=None,
         )
+
+
+def _is_collision_alarm(text: Any) -> bool:
+    """Whether a cockpit text is only about proximity or impact, such as 'PROX IMPACT'."""
+    return bool(isinstance(text, str) and re.search('prox|impact', text, re.IGNORECASE) and _ALARM_TEXT.fullmatch(text.strip()))
+
+
+class ScoopAlarmFilter:
+    """Suppress cockpit proximity/impact alarms explained by the canister being scooped."""
+
+    def __init__(self) -> None:
+        self._canister = ScoopTargetFilter()
+        self._near_at = self._ahead_since = float('-inf')
+
+    def apply(self, alarms: Any, collision_snap: Any, compass_snap: Any, now: float) -> Any:
+        """Return ship computer snapshot without alarms explained by the targeted canister."""
+        if not dataclasses.is_dataclass(alarms) or not dataclasses.is_dataclass(collision_snap):
+            return alarms
+        texts = [f for f in _ALARM_TEXT_FIELDS if _is_collision_alarm(getattr(alarms, f, None))]
+        logged = getattr(alarms, 'new_log_entries', None) or ()
+        other_logged = tuple(e for e in logged if not _is_collision_alarm(e))
+        raised = bool(texts or getattr(alarms, 'proximity_alarm_state', 0) or len(other_logged) != len(logged))
+        target_m = scoop_target_distance_m(compass_snap)
+        explained = self._canister.apply(collision_snap, compass_snap, now) is not collision_snap
+        if explained or (target_m is not None and target_m <= PROXIMITY_ONLY_MAX_M):
+            self._near_at = now
+        silent = _is_proximity_only(collision_snap) and not getattr(collision_snap, 'proximity_state', 0)
+        if not (raised and silent):
+            self._ahead_since = now
+        elif now - self._near_at <= COLLECTED_GRACE_S:
+            explained = now - self._ahead_since <= ALARM_AHEAD_OF_SENSOR_S
+        if not raised or not explained:
+            return alarms
+        changes: dict[str, Any] = dict.fromkeys(texts)
+        if getattr(alarms, 'proximity_alarm_state', 0):
+            changes['proximity_alarm_state'] = 0
+        if len(other_logged) != len(logged):
+            changes['new_log_entries'] = other_logged
+        return dataclasses.replace(alarms, **changes)

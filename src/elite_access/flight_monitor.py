@@ -426,6 +426,7 @@ class FlightStateMonitor:
         self._cargo_scoop = CargoScoopMonitor()
         # Supercruise ETA 7-second rule tracking (per target approach)
         self._sc_target_key: str | None = None
+        self._leaving_supercruise = False
         self._sc_prev_dist_km: float | None = None
         self._sc_eta_prep_announced = False
         self._sc_eta_seven_announced = False
@@ -522,6 +523,13 @@ class FlightStateMonitor:
         self._last_blocked_alert_at = -1e9
         self._maneuver_coaching.reset()
 
+    def on_flight_mode_event(self, event: str) -> None:
+        """Stop approach coaching once a drop starts; the supercruise flag clears about a second later."""
+        if event in ('SupercruiseDestinationDrop', 'SupercruiseExit'):
+            self._leaving_supercruise = True
+        elif event in ('SupercruiseEntry', 'FSDJump', 'LoadGame'):
+            self._leaving_supercruise = False
+
     def on_station_drop(self, station_name: str | None = None) -> None:
         """Arm the 7.5 km docking-range alert right after exiting Supercruise at a station."""
         self._safe_disengage_announced = False
@@ -565,6 +573,11 @@ class FlightStateMonitor:
         if norm_target and norm_target != self._normalize_name(self._last_target_name):
             self._last_target_name = target_name
             self._dock_range_announced_target = None
+
+        if not supercruise:
+            self._leaving_supercruise = False
+        elif self._leaving_supercruise:
+            return []
 
         if supercruise:
             self._cargo_scoop.forget_target()

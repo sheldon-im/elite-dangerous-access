@@ -9,7 +9,14 @@ from ..accessibility import AccessibilityEngine
 from ..combat_arbiter import detect_defense_modules, evaluate_combat_range, resolve_firing_cone_deg
 from ..combat_tactical_monitor import _parse_pct
 from ..proximity_beacon import ProximityAudioBeacon
-from ..scoop_target_filter import ScoopTargetFilter, fresh_scoop_reference
+from ..scoop_target_filter import (
+    COLLECTED_GRACE_S,
+    PROXIMITY_ONLY_MAX_M,
+    ScoopTargetFilter,
+    fresh_scoop_reference,
+    is_scoop_reading,
+    scoop_target_distance_m,
+)
 from ..state_catalog import state_entry_value
 from ..ui import UIProvider
 
@@ -596,6 +603,7 @@ class TacticalMonitorsMixin:
             or rad_ts <= 0.0
             or (now_m - rad_ts) > 2.5
         ):
+            mon.no_reading()
             return
         provider = getattr(self, 'provider', None)
         if provider is not None and getattr(provider, 'has_active_ui_context', lambda: False)():
@@ -649,8 +657,13 @@ class TacticalMonitorsMixin:
         cmp_is_target = bool(latest_cmp is not None and getattr(latest_cmp, 'source', None) == 'radar_target')
         journal_target_val = _val('target.locked')
         journal_target_active = (journal_target_val is not None)
+        scooping = is_scoop_reading(latest_cmp) and bool(getattr(latest_cmp, 'active', False))
+        scoop_m = scoop_target_distance_m(latest_cmp)
+        if scoop_m is not None and scoop_m <= PROXIMITY_ONLY_MAX_M:
+            self._scoop_target_close_at = now_m
         t_locked = bool(
             target_is_ship
+            or scooping
             or (journal_target_val is True)
             or (latest_cmp is not None and getattr(latest_cmp, 'source', None) == 'radar_target')
         )
@@ -758,6 +771,9 @@ class TacticalMonitorsMixin:
             bindings=self.bindings,
             verbosity=verbosity,
         )
+
+        if now_m - getattr(self, '_scoop_target_close_at', -1e9) <= COLLECTED_GRACE_S:
+            res.alerts[:] = [a for a in res.alerts if a[2] != 'combat:target_lost']
 
         combat_audio = getattr(self, 'combat_audio', None)
         if combat_audio is not None and combat_audio.enabled and res.sfx_events:

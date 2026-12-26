@@ -370,6 +370,7 @@ class DashboardKeyGate:
             self._map_focus_guard_until_mono = 0.0
             self._held_flight_repeat_vks.clear()
             self._flight_repeat_active = False
+            self._line_reader_active = False
             self._review_v_active = False
             self._review_h_active = False
             self._review_v_repeat = False

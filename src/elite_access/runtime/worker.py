@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from .. import i18n, runtime_common as common
+from ..alarm_settle import AlarmSettle
 from ..attitude_monitor import AttitudeSpeechMonitor
 from ..combat_survival_monitor import CombatSurvivalMonitor
 from ..combat_tactical_monitor import CombatTacticalMonitor
@@ -181,6 +182,7 @@ class ProductWorker(
         self._pending_settings_ops: queue.SimpleQueue = queue.SimpleQueue()
         self.flight_monitor = FlightStateMonitor()
         self.ship_computer_monitor = ShipComputerMonitor()
+        self.alarm_settle = AlarmSettle()
         self.attitude_monitor = AttitudeSpeechMonitor()
         self.planetary_monitor = PlanetaryFlightMonitor()
         self.docking_monitor = ManualDockingMonitor()

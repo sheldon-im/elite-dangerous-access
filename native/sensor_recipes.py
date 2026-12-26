@@ -85,6 +85,7 @@ KNOWN_SENSOR_RECIPES_BY_BUILD: dict[str, dict[str, int]] = {
         'sensor_vtable_rva': 0x55C8C00,
         'radar_obj_to_sensor_offset': 0x800,
         'contacts_hash_offset': 0xF0,
+        'contact_standing_offset': 0x18,
         'own_xform_offset': 0x3F0,
         'targeting_offset': 0x480,
         'entity_vtable_rva': 0x51D9730,

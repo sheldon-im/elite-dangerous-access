@@ -5,10 +5,13 @@ import struct
 import unittest
 
 from native.menu_watch_probe import PacketAnchorChanged
-from native.radar_bridge import RadarBridgeCache
+from native.radar_bridge import RadarBlip, RadarBridgeCache, RadarSnapshot
+from native.radar_fusion import affiliation_from_standing, enrich_radar_snapshot_with_sensors
 from native.sensor_bridge import (
     _MAX_NON_ENTITY_XFORM_CACHE,
     _NON_ENTITY_XFORM_TTL_S,
+    SensorContact,
+    SensorSnapshot,
     _record_non_entity_ptr,
     _sync_non_entity_cache,
     read_sensor_snapshot,
@@ -182,6 +185,7 @@ class _MemoryBuilder:
         pos: tuple[float, float, float],
         vel: tuple[float, float, float],
         flags: int = 0x81,
+        standing: float = 0.0,
     ) -> tuple[int, int, int]:
         node = self.alloc()
         handle = self.alloc()
@@ -194,7 +198,7 @@ class _MemoryBuilder:
         baddr = buckets_addr + bucket_idx * 8
         prev_head = struct.unpack('<Q', _raw_mem_read(self.mem, baddr, 8))[0]
         self.write(baddr, struct.pack('<Q', node))
-        self.write(node, struct.pack('<QQIfII', prev_head, handle, 0, dist_m, 0, flags))
+        self.write(node, struct.pack('<QQIffI', prev_head, handle, 0, dist_m, standing, flags))
         self.write(handle + RECIPE['entity_handle_ent_offset'], struct.pack('<Q', ent_base + RECIPE['entity_interface_to_base_offset']))
         self.write(ent_base, struct.pack('<QQQ', MB + RECIPE['entity_vtable_rva'], 0, schema))
         self.write(ent_base + 0x10, struct.pack('<QQ', schema, comp_arr))
@@ -480,6 +484,96 @@ class SensorBridgeRetryAndNegativeCacheTests(unittest.TestCase):
         self.assertIsNotNone(ptrs2)
         assert ptrs2 is not None
         self.assertEqual(len(ptrs2), 0)
+
+
+class FriendOrFoeTests(unittest.TestCase):
+    """Verify game-standing hostile classification with 3s red-blink fallback."""
+
+    UNKNOWN = 3.4028234663852886e38
+    BUILD_4502 = 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae'
+
+    def setUp(self) -> None:
+        self.red_since: dict[int, tuple[float, float]] = {}
+
+    def _read_standing(self, build: str, standing: float, flags: int = 0x81):
+        import sys
+        from unittest.mock import patch
+        from native.sensor_recipes import KNOWN_SENSOR_RECIPES_BY_BUILD
+
+        recipe = KNOWN_SENSOR_RECIPES_BY_BUILD[build]
+        mb = _MemoryBuilder()
+        with patch.object(sys.modules[__name__], 'RECIPE', recipe):
+            mb.mod_mem = {recipe['xform_type_id_rva']: struct.pack('<I', 162)}
+            robj, buckets, _t, _n = mb.build_sensor_system()
+            mb.add_dynamic_ship(
+                buckets, 3, dist_m=2400.0, pos=(0.0, 0.0, 2400.0), vel=(0.0, 0.0, 0.0),
+                standing=standing, flags=flags,
+            )
+        return read_sensor_snapshot(_StrictSensorSession(mb.mem, mb.mod_mem), radar_obj_addr=robj, build_id=build)
+
+    def _fused(self, now: float, *ships):
+        blips, contacts = [], []
+        for idx, (colour, standing, placed) in enumerate(ships, start=1):
+            ang = idx * 0.6
+            u = (math.sin(ang), 0.0, math.cos(ang))
+            if colour is not None:
+                blips.append(RadarBlip(
+                    shape='triangle', hollow=False, hardpoints=False, targeted=False,
+                    affiliation=colour, x=u[0] * 0.5, y=0.0, z=u[2] * 0.5,
+                    rgba=(1.0, 0.0, 0.0, 1.0), distance_norm=0.5, clock=12, elevation='level',
+                ))
+            contacts.append(SensorContact(
+                handle_obj=0x1000 + idx, flags=0x81, distance_m=2400.0,
+                is_locked=False, is_dynamic=True,
+                unit_xyz=u if placed else None,
+                standing=standing,
+            ))
+        snap = RadarSnapshot(visible=True, blips=tuple(blips))
+        sensor = SensorSnapshot(
+            sensor_addr=0,
+            own_pos=(0.0, 0.0, 0.0),
+            own_vel=(0.0, 0.0, 0.0),
+            contacts=tuple(contacts),
+            own_speed_mps=0.0,
+        )
+        fused = enrich_radar_snapshot_with_sensors(snap, sensor, red_since=self.red_since, now=now)
+        return [b.affiliation for b in fused.blips]
+
+    def test_standing_read_for_ships_on_4502_only(self) -> None:
+        self.assertEqual(self._read_standing(self.BUILD_4502, -100.0).contacts[0].standing, -100.0)
+        self.assertIsNone(self._read_standing(self.BUILD_4502, -100.0, flags=0x10).contacts[0].standing)
+        self.assertIsNone(self._read_standing(BUILD_ID, -100.0).contacts[0].standing)
+
+    def test_affiliation_from_standing_thresholds(self) -> None:
+        for standing, expected in (
+            (-90.0, 'hostile_red'),
+            (-89.0, 'neutral_orange'),
+            (0.0, 'neutral_orange'),
+            (27.1, 'ally_green'),
+            (self.UNKNOWN, 'unresolved'),
+        ):
+            with self.subTest(standing=standing):
+                self.assertEqual(affiliation_from_standing(standing), expected)
+
+    def test_brief_red_flash_is_downgraded_and_3s_red_is_promoted(self) -> None:
+        self.assertEqual(self._fused(10.0, ('hostile_red', self.UNKNOWN, True)), ['neutral_orange'])
+        self.assertEqual(self._fused(14.0, ('hostile_red', 0.0, True)), ['neutral_orange'])
+        self.red_since.clear()
+        said = [self._fused(10.0 + t, (c, 0.0, True))[0] for t, c in (
+            (0.0, 'hostile_red'), (1.0, 'neutral_orange'), (1.5, 'hostile_red'),
+            (2.5, 'neutral_orange'), (3.0, 'hostile_red'),
+        )]
+        self.assertEqual(said, ['neutral_orange'] * 4 + ['hostile_red'])
+        self.assertEqual(self._fused(60.0, ('hostile_red', 0.0, True)), ['neutral_orange'])
+
+    def test_hostile_standing_unmatched_hostile_non_hostile_and_older_build(self) -> None:
+        self.assertEqual(self._fused(10.0, ('neutral_orange', -100.0, True)), ['hostile_red'])
+        self.assertEqual(self._fused(10.0, ('hostile_red', -100.0, False), (None, 0.0, True)), ['hostile_red'])
+        for colour in ('armed_orange', 'wing_blue', 'ally_green', 'object_white', 'unresolved'):
+            for standing in (0.0, 27.1, self.UNKNOWN):
+                with self.subTest(colour=colour, standing=standing):
+                    self.assertEqual(self._fused(10.0, (colour, standing, True)), [colour])
+        self.assertEqual(self._fused(10.0, ('hostile_red', None, True)), ['hostile_red'])
 
 
 if __name__ == '__main__':

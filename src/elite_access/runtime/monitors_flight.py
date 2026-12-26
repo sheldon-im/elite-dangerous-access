@@ -11,13 +11,45 @@ from ..horizon_beacon import HorizonAudioBeacon
 from ..i18n import pick
 from ..post_jump_avoidance import parse_heat_percent
 from ..proximity_beacon import ProximityAudioBeacon
+from ..scoop_target_filter import REFERENCE_MAX_AGE_S, ScoopAlarmFilter, fresh_scoop_reference
 from ..ui import UIProvider
+
+WARNING_FROM = 75  # "Slow down" and everything more urgent
 
 
 class FlightMonitorsMixin:
     """Mixin polling ShipComputerMonitor, FlightStateMonitor, and AttitudeSpeechMonitor."""
 
+    def _without_canister_alarms(self, snap):
+        """Return ship computer snapshot without proximity/impact alarms for the scooped canister."""
+        self._scoop_filter_computer = getattr(self, '_scoop_filter_computer', None) or ScoopAlarmFilter()
+        now = time.monotonic()
+        fresh = now - float(getattr(self, '_latest_collision_snap_mono', 0.0) or 0.0) <= REFERENCE_MAX_AGE_S
+        return self._scoop_filter_computer.apply(
+            snap,
+            getattr(self, '_latest_collision_snap', None) if fresh else None,
+            fresh_scoop_reference(getattr(self, '_latest_scoop_reference', None), now),
+            now,
+        )
+
+    def _apply_ship_messages(self, snap) -> None:
+        """Apply an on-demand hotkey snapshot while still speaking urgent warnings."""
+        settle = getattr(self, 'alarm_settle', None)
+        if settle is not None:
+            snap = settle.apply(snap, time.monotonic())
+        self._last_generic_hud_message = getattr(snap, 'generic_message', None)
+        docked_now = self._read_valid_state('vehicle.docked') is True
+        verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
+        alerts = self.ship_computer_monitor.update(
+            snap, docked=docked_now, verbosity=verbosity, suppress_safe_disengage=True,
+        )
+        urgent = sorted((a for a in (alerts or ()) if a[1] >= WARNING_FROM), key=lambda a: -a[1])
+        if urgent:
+            text = '. '.join(dict.fromkeys(a[0] for a in urgent))
+            self.deliver([self.engine.make_message(text, urgent[0][1], f'{urgent[0][2]}:{time.monotonic_ns()}', scope='status')])
+
     def _poll_ship_computer_monitor(self, *, suppress_speech: bool = False):
+        """``suppress_speech`` suppresses routine speech on hotkey reads while keeping urgent warnings."""
         if self.engine is None or self._ship_computer_samples.empty():
             return
 
@@ -53,6 +85,7 @@ class FlightMonitorsMixin:
             and is_fg_now
         )
 
+        scoop_open = _val('controls.cargo_scoop') is True and not supercruise_now
         batched_alerts: list[tuple[str, int, str]] = []
         prox_before = self.ship_computer_monitor.proximity_active() or self.ship_computer_monitor.recent_impact()
         latest_prox_level = 0
@@ -64,6 +97,11 @@ class FlightMonitorsMixin:
                 break
             if snap is None:
                 continue
+            settle = getattr(self, 'alarm_settle', None)
+            if settle is not None:
+                snap = settle.apply(snap, time.monotonic())
+            if scoop_open:
+                snap = self._without_canister_alarms(snap)
             self._last_generic_hud_message = getattr(snap, 'generic_message', None)
             p_state = getattr(snap, 'proximity_alarm_state', None)
             latest_prox_level = int(p_state) if isinstance(p_state, int) and p_state > 0 else 0
@@ -126,7 +164,9 @@ class FlightMonitorsMixin:
         if prox_after != prox_before:
             self._sync_dashboard_context()
 
-        if batched_alerts and not suppress_speech:
+        if suppress_speech:
+            batched_alerts = [a for a in batched_alerts if a[1] >= WARNING_FROM]
+        if batched_alerts:
             # Merge multiple alerts from the same poll into one message sorted by priority descending
             # so a second priority>=80 alert never interrupts and silences a higher-priority alert.
             # Coalesce redundant heat/fuel_main items per individual alert BEFORE combining so

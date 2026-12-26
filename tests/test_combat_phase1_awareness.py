@@ -210,6 +210,20 @@ class CombatPhase1AwarenessTests(unittest.TestCase):
                 w._poll_ship_computer_monitor()
                 self.assertEqual(w.delivered[-1][0], expected)
 
+        w.ship_computer_monitor.update.return_value = [
+            ('Incoming missile warning', 95, 'sc:missile'),
+            ('Drive charging', 50, 'sc:fsd_charging'),
+        ]
+        with use_language('en'):
+            w.delivered.clear()
+            w._ship_computer_samples.put(SimpleNamespace())
+            w._poll_ship_computer_monitor(suppress_speech=True)
+            self.assertEqual([d[0] for d in w.delivered], ['Incoming missile warning'])
+            w.delivered.clear()
+            w._apply_ship_messages(SimpleNamespace())
+            self.assertEqual([d[0] for d in w.delivered], ['Incoming missile warning'])
+        w.ship_computer_monitor.update.return_value = [('No hostiles in range', 50, 'sc:log')]
+
         # Non-ship blips (white canister / unresolved signature) must NOT trigger ship-cycle coaching.
         canister = _make_blip(0.1, 0.0, 0.9, affiliation='object_white', hardpoints=False, targeted=False)
         unresolved = _make_blip(-0.2, 0.0, 0.8, affiliation='unresolved', hardpoints=False, targeted=False)
