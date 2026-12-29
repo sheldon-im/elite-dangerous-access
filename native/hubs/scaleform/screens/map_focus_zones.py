@@ -350,6 +350,8 @@ def extract_map_canvas_context(
         'at_bottom': False,
         'is_horizontal_control': False,
         'expanded': None,
+        'is_wait_state': False,
+        'container_reentry_needed': False,
     }
 
 
@@ -366,6 +368,8 @@ def extract_map_focus_context(
     focused_index: int | None,
     expanded: bool | None,
     cache: UISessionCache | None,
+    *,
+    is_wait_state: bool = False,
 ) -> dict[str, Any]:
     """Extract read-only MapUIApp focus zone, group, and list-boundary metadata."""
     top_vis, rhs_vis = _read_top_panel_visibility(graph, start_node, cache, ancestors=ancestors)
@@ -387,6 +391,8 @@ def extract_map_focus_context(
             'at_bottom': False,
             'is_horizontal_control': False,
             'expanded': expanded,
+            'is_wait_state': bool(is_wait_state),
+            'container_reentry_needed': False,
         }
 
     ctrl_nm = control_name or node.get('name') or ''
@@ -489,12 +495,14 @@ def extract_map_focus_context(
         'can_escape_right': esc['can_escape_right'],
         'is_horizontal_control': _is_horizontal_widget(short_cls, ancestors),
         'expanded': expanded,
+        'is_wait_state': bool(is_wait_state),
+        'container_reentry_needed': bool(esc.get('container_reentry_needed', False)) and not is_wait_state,
     }
 
 
 def compute_map_boundary_flags(meta: dict[str, Any] | None) -> tuple[bool, bool, bool]:
     """Return ``(block_up, block_down, block_right)`` to prevent Content.handleInput jumps."""
-    if not isinstance(meta, dict):
+    if not isinstance(meta, dict) or meta.get('is_wait_state'):
         return False, False, False
     zone = meta.get('zone')
     if zone in ('popup', 'map_canvas', None):

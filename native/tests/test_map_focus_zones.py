@@ -1199,6 +1199,153 @@ class MapFocusZonesTest(unittest.TestCase):
         self.assertIsNotNone(p_node)
         self.assertEqual(p_node['address'], size_panel['address'])
 
+    def test_focused_bookmark_container_escape_reentry_and_wait_state(self) -> None:
+        content = _node(1, 'content')
+        search = _node(2, 'gmNameSearchComponent')
+        results_list = _node(3, 'searchResultsList')
+        lhp = _node(10, 'leftHandPanel')
+        rhp = _node(11, 'rightHandPanel', visible=False)
+        dlp = _node(12, 'defaultLeftPanel')
+        lvl1 = _node(13, 'menuBtnsLevel1')
+        mbpl = _node(14, None)
+        vs = _node(15, 'panelsViewStack')
+        bm_panel = _node(16, 'bmPanel')
+        lhs_hdr = _node(17, 'lhsHeader')
+        bm_list = _node(18, 'bookmarkList')
+        empty_state = _node(19, 'emptyState', visible=False)
+        bm_btn = _node(20, 'row0')
+
+        search_obj = _obj(2, 'components::GMNameSearchComponent', visible=True, _hasResults=False)
+        rhp_obj = _obj(11, 'components::RightHandPanel', visible=False)
+        bm_list_obj = _obj(
+            18, 'core.components::VMenu',
+            _focusable=True, _enabled=True, _currScrollPos=1, _maxScrollPos=1,
+        )
+        bm_panel_obj = _obj(
+            16, 'components.leftHandPanels::BookmarkListPanelComponent',
+            _mostRecentlyFocusedChild=None,
+        )
+        vs_obj = _obj(15, 'core.components::ViewStack', _visibleIndex=0)
+        nodes = {n['address']: n for n in (
+            content, search, results_list, lhp, rhp, dlp, lvl1,
+            mbpl, vs, bm_panel, lhs_hdr, bm_list, empty_state, bm_btn,
+        )}
+        objs = {
+            1: _obj(1, 'components::Content', gmNameSearchComponent=search_obj, rightHandPanel=rhp_obj),
+            2: search_obj,
+            3: _obj(3, 'core.components::VList', _currScrollPos=0, _maxScrollPos=0),
+            10: _obj(10, 'components::LeftHandPanel'),
+            11: rhp_obj,
+            12: _obj(12, 'core.components::HBox'),
+            13: _obj(13, 'core.components::VDataPane'),
+            14: _obj(14, 'components::MenuButtonsAndPanelListComponent', panelsViewStack=vs_obj),
+            15: vs_obj,
+            16: bm_panel_obj,
+            17: _obj(17, 'components::LHSHeaderDetails'),
+            18: bm_list_obj,
+            19: _obj(19, 'core.components::VBox'),
+            20: _obj(20, 'map.components::BookmarkButton', _enabled=True, _focusable=True),
+        }
+        cmap = {
+            1: [search, lhp, rhp],
+            2: [results_list],
+            10: [dlp],
+            12: [lvl1],
+            13: [mbpl],
+            14: [vs],
+            15: [bm_panel],
+            16: [lhs_hdr, bm_list, empty_state],
+            18: [bm_btn],
+        }
+        g = _FakeGraph(nodes, objs, cmap)
+        bm_anc = (
+            (content, objs[1]['class']),
+            (lhp, objs[10]['class']),
+            (dlp, objs[12]['class']),
+            (lvl1, objs[13]['class']),
+            (mbpl, objs[14]['class']),
+            (vs, objs[15]['class']),
+        )
+
+        # Visit 1: _mostRecentlyFocusedChild is None -> Down enters bookmarkList without re-entry.
+        m_v1 = extract_map_focus_context(
+            g, content, bm_panel, bm_panel_obj, 'BookmarkListPanelComponent', bm_anc,
+            'leftHandPanel', None, 'bmPanel', None, None, None,
+        )
+        self.assertTrue(m_v1['can_escape_up'])
+        self.assertFalse(m_v1['can_escape_down'])
+        self.assertFalse(m_v1['container_reentry_needed'])
+        self.assertEqual(compute_map_boundary_flags(m_v1)[1], False)
+
+        # Visit 2: _mostRecentlyFocusedChild == bookmarkList -> trapped vertical box signals re-entry.
+        bm_panel_obj['values']['_mostRecentlyFocusedChild'] = bm_list_obj
+        m_v2 = extract_map_focus_context(
+            g, content, bm_panel, bm_panel_obj, 'BookmarkListPanelComponent', bm_anc,
+            'leftHandPanel', None, 'bmPanel', None, None, None,
+        )
+        self.assertTrue(m_v2['can_escape_up'])
+        self.assertTrue(m_v2['can_escape_down'])
+        self.assertTrue(m_v2['container_reentry_needed'])
+
+        # Genuinely empty panel: bookmarkList hidden, emptyState visible -> no re-entry, Up/Down blocked.
+        bm_list['own_visible'] = False
+        empty_state['own_visible'] = True
+        m_empty = extract_map_focus_context(
+            g, content, bm_panel, bm_panel_obj, 'BookmarkListPanelComponent', bm_anc,
+            'leftHandPanel', None, 'bmPanel', None, None, None,
+        )
+        self.assertTrue(m_empty['can_escape_up'])
+        self.assertTrue(m_empty['can_escape_down'])
+        self.assertFalse(m_empty['container_reentry_needed'])
+        self.assertEqual(compute_map_boundary_flags(m_empty)[:2], (True, True))
+
+        # Restore visible bookmarkList for remaining checks.
+        bm_list['own_visible'] = True
+        empty_state['own_visible'] = False
+
+        # panelsViewStack container focus fails open (consumed_up/down=True -> can_escape=False -> block=False).
+        m_vs = extract_map_focus_context(
+            g, content, vs, vs_obj, 'ViewStack', bm_anc[:-1],
+            'leftHandPanel', None, 'panelsViewStack', None, None, None,
+        )
+        self.assertFalse(m_vs['can_escape_up'])
+        self.assertFalse(m_vs['can_escape_down'])
+        self.assertEqual(compute_map_boundary_flags(m_vs)[:2], (False, False))
+
+        # Scrollable bookmarkList focused directly with curr == max and item_index=None stays fail-open.
+        m_list = extract_map_focus_context(
+            g, content, bm_list, bm_list_obj, 'VMenu', bm_anc + ((bm_panel, bm_panel_obj['class']),),
+            'leftHandPanel', None, 'bookmarkList', None, None, None,
+        )
+        self.assertFalse(m_list['at_bottom'])
+        self.assertFalse(m_list['can_escape_down'])
+        self.assertEqual(compute_map_boundary_flags(m_list)[1], False)
+
+        # is_wait_state=True clears container_reentry_needed and disables all boundary blocks.
+        m_wait = extract_map_focus_context(
+            g, content, bm_panel, bm_panel_obj, 'BookmarkListPanelComponent', bm_anc,
+            'leftHandPanel', None, 'bmPanel', None, None, None,
+            is_wait_state=True,
+        )
+        self.assertTrue(m_wait['is_wait_state'])
+        self.assertFalse(m_wait['container_reentry_needed'])
+        self.assertEqual(compute_map_boundary_flags(m_wait), (False, False, False))
+
+        # Regression: empty searchResultsList still blocks Down; leaf BookmarkButton never triggers re-entry.
+        m_sr = extract_map_focus_context(
+            g, content, results_list, objs[3], 'VList',
+            ((content, objs[1]['class']), (search, objs[2]['class'])),
+            'gmNameSearchComponent', None, 'searchResultsList', None, None, None,
+        )
+        self.assertEqual(compute_map_boundary_flags(m_sr)[1], True)
+
+        m_leaf = extract_map_focus_context(
+            g, content, bm_btn, objs[20], 'BookmarkButton',
+            bm_anc + ((bm_panel, bm_panel_obj['class']), (bm_list, bm_list_obj['class'])),
+            'leftHandPanel', None, 'row0', 0, None, None,
+        )
+        self.assertFalse(m_leaf['container_reentry_needed'])
+
 
 if __name__ == '__main__':
     unittest.main()

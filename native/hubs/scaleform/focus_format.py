@@ -237,8 +237,8 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
         and prev_obs.screen_label == obs.screen_label
     )
     same_section = same_root and prev_obs.section_name == obs.section_name and not (
-        # A cockpit tab can keep one generated name ('instance1120') while its label settles.
-        obs.screen_kind == 'cockpit_panel'
+        # A cockpit tab or MapUIApp drawer can keep one section_name while its label changes.
+        obs.screen_kind in ('cockpit_panel', 'map_ui')
         and prev_obs.section_label and obs.section_label
         and prev_obs.section_label != obs.section_label
     )

@@ -506,6 +506,8 @@ def read_list_boundary_info(
     if scroll['is_scrollable']:
         if scroll['can_scroll_down']:
             at_bottom = False
+        elif node_addr == list_addr and item_index is None:
+            at_bottom = False
         else:
             at_bottom = is_node_visually_bottom(graph, node, items)
         if item_index is not None and item_count > 0 and item_index >= item_count:
@@ -563,6 +565,95 @@ def _check_vdatapane_neighbors(
     return has_prev, has_next
 
 
+def _analyze_focused_vertical_container(
+    graph: DiscoveryPacket,
+    node: dict,
+    obj: dict | None,
+    cache: UISessionCache | None,
+) -> tuple[bool, bool, bool]:
+    """Return ``(has_up, has_down, reentry_needed)`` when focus sits on a vertical container."""
+    if obj is None:
+        return True, True, False
+    scroll = read_container_scroll_and_wrap(graph, obj, cache)
+    wraps = bool(scroll.get('wraps'))
+
+    def _vis_containers(parent: dict) -> list[dict]:
+        return [
+            ch for ch in _safe_children(graph, parent)
+            if ch.get('kind') == 'container' and ch.get('own_visible') is not False
+        ]
+
+    kids: list[dict] = []
+    mrf_disp: int | None = None
+    try:
+        refs = _read_references_fast(
+            graph,
+            obj,
+            (
+                '_content',
+                'core.components:Container::_content',
+                '_mostRecentlyFocusedChild',
+                'core.components:Container::_mostRecentlyFocusedChild',
+            ),
+            cache,
+        )
+    except _LIVE_ERRORS:
+        raise
+    except Exception:
+        refs = {}
+
+    for fld in ('_content', 'core.components:Container::_content'):
+        c_ref = refs.get(fld)
+        c_disp = c_ref.get('display') if isinstance(c_ref, dict) else None
+        if type(c_disp) is int and c_disp in graph.nodes:
+            c_kids = _vis_containers(_display_node_with_name(graph, c_disp, path=[]))
+            if c_kids:
+                kids = c_kids
+                break
+
+    if not kids:
+        raw_kids = _vis_containers(node)
+        if len(raw_kids) == 1 and (raw_kids[0].get('name') or '') in _ANON_WRAPPER_NAMES:
+            sub = _vis_containers(raw_kids[0])
+            kids = sub if sub else raw_kids
+        else:
+            kids = raw_kids
+
+    if not kids:
+        return True, True, False
+
+    for fld in ('_mostRecentlyFocusedChild', 'core.components:Container::_mostRecentlyFocusedChild'):
+        mrf_ref = refs.get(fld)
+        cand = mrf_ref.get('display') if isinstance(mrf_ref, dict) else None
+        if type(cand) is int and cand > 0:
+            mrf_disp = cand
+            break
+
+    objs = _batch_from_display(graph, kids)
+    focusable_indices: list[int] = []
+    for i, (ch, ch_obj) in enumerate(zip(kids, objs)):
+        if _sibling_is_focusable(graph, ch, ch_obj, cache):
+            focusable_indices.append(i)
+
+    if not focusable_indices:
+        return False, False, False
+
+    mrf_idx = (
+        next((i for i, ch in enumerate(kids) if ch.get('address') == mrf_disp), None)
+        if mrf_disp is not None
+        else None
+    )
+    start_idx = mrf_idx if mrf_idx is not None else 0
+    has_down = wraps or any(i > start_idx for i in focusable_indices)
+    has_up = wraps or any(i < start_idx for i in focusable_indices)
+    reentry_needed = (
+        (not has_down)
+        and bool(focusable_indices)
+        and (mrf_idx is not None or 0 in focusable_indices)
+    )
+    return has_up, has_down, reentry_needed
+
+
 def analyze_container_escape(
     graph: DiscoveryPacket,
     node: dict,
@@ -588,6 +679,7 @@ def analyze_container_escape(
     at_top = False
     at_bottom = False
     recorded_list = False
+    container_reentry_needed = False
 
     def _record_list(idx_v: int | None, cnt_v: int | None, top_v: bool, bot_v: bool) -> None:
         nonlocal item_index, item_count, at_top, at_bottom, recorded_list
@@ -613,6 +705,27 @@ def analyze_container_escape(
             consumed_up = True
         if wraps_v or not bot_v:
             consumed_down = True
+    elif (
+        short_cls in _VERTICAL_BOX_CLASSES
+        or short_cls in vertical_panel_classes
+        or short_cls.endswith('ComponentRHS')
+    ):
+        has_up, has_down, reentry_needed = _analyze_focused_vertical_container(graph, node, obj, cache)
+        if has_up:
+            consumed_up = True
+        if has_down:
+            consumed_down = True
+        if reentry_needed:
+            container_reentry_needed = True
+    elif (
+        short_cls in _LAYOUT_CONTAINER_CLASSES
+        or (short_cls and short_cls in _PASSTHROUGH_CLASSES)
+        or node_name == 'panelsViewStack'
+    ):
+        consumed_up = True
+        consumed_down = True
+        if short_cls in _HORIZONTAL_BOX_CLASSES:
+            consumed_right = True
 
     checked_addrs: set[int] = set()
     leaf_passthrough_only = True
@@ -748,6 +861,7 @@ def analyze_container_escape(
         'can_escape_up': not consumed_up,
         'can_escape_down': not consumed_down,
         'can_escape_right': not consumed_right,
+        'container_reentry_needed': container_reentry_needed,
         'item_index': item_index,
         'item_count': item_count,
         'at_top': at_top,
