@@ -1,7 +1,10 @@
 """Typed read-only data models for the native DataFlowHub."""
 from __future__ import annotations
 
+from collections.abc import Mapping
+import copy
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 
@@ -273,6 +276,22 @@ class DataFlowSnapshot:
     comms: CommsNotificationsView = CommsNotificationsView()
     refinery: RefineryView | None = None
     ignore_list: ResourceIgnoreListView | None = None
+    extra_contexts: Mapping[str, Mapping[str, Any]] | None = None
+
+    def __post_init__(self) -> None:
+        if self.extra_contexts is not None:
+            def _freeze(val: Any) -> Any:
+                if isinstance(val, Mapping):
+                    return MappingProxyType({str(k): _freeze(v) for k, v in val.items()})
+                if isinstance(val, list):
+                    return [_freeze(item) for item in val]
+                return copy.deepcopy(val)
+
+            frozen = {
+                str(root_name): _freeze(dict(tree)) if isinstance(tree, Mapping) else MappingProxyType({'value': _freeze(tree)})
+                for root_name, tree in self.extra_contexts.items()
+            }
+            object.__setattr__(self, 'extra_contexts', MappingProxyType(frozen))
 
     def query(self, domain: str) -> Any:
         """Query a single data domain view (or ``'all'`` for the full snapshot)."""
@@ -292,6 +311,7 @@ class DataFlowSnapshot:
             'refinery': self.refinery,
             'ignore_list': self.ignore_list,
             'mining': {'refinery': self.refinery, 'ignore_list': self.ignore_list},
+            'extra_contexts': self.extra_contexts,
         }
         return mapping.get(key)
 
