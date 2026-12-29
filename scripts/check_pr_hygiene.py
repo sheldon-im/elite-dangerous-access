@@ -56,6 +56,9 @@ _FORBIDDEN_PRIVATE_RE_IMPORT_RE = re.compile(
 
 _MEM_WRITE_EXTS = frozenset({'.py', '.cpp', '.c', '.h', '.hpp', '.ps1', '.asm'})
 _USER_PATH_EXTS = frozenset({'.py', '.md', '.ps1', '.yml', '.yaml', '.json'})
+_PUBLIC_REPO_URL_RE = re.compile(
+    r'(?:https?://[^/]+/|ssh://[^/]+/|git@[^:]+:)[^/]+/elite-dangerous-access(?:\.git)?/?$'
+)
 
 
 def _git(repo_root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -147,6 +150,30 @@ def _git_line_count(repo_root: Path, ref: str, rel: str) -> int | None:
     return _count_lines(res.stdout)
 
 
+def _detect_is_public_from_git(repo_root: Path) -> bool:
+    """Return True iff git remote URLs identify the public ``elite-dangerous-access`` repo.
+
+    Inspects ``origin`` first (returning False if ``origin`` is present and does
+    not match the exact lowercase ``elite-dangerous-access`` repository name).
+    Only falls back to other configured remotes when ``origin`` is absent.
+    Remote-less local repositories default to ``False``.
+    """
+    origin = _git(repo_root, 'remote', 'get-url', 'origin', check=False)
+    if origin.returncode == 0 and origin.stdout.strip():
+        return bool(_PUBLIC_REPO_URL_RE.match(origin.stdout.strip()))
+    remotes = _git(repo_root, 'remote', '-v', check=False)
+    if remotes.returncode != 0 or not remotes.stdout.strip():
+        return False
+    for line in remotes.stdout.splitlines():
+        if '\t' not in line:
+            continue
+        _, rest = line.split('\t', 1)
+        url = rest.rsplit(' ', 1)[0].strip()
+        if _PUBLIC_REPO_URL_RE.match(url):
+            return True
+    return False
+
+
 def check_hygiene_report(
     repo_root: Path,
     base: str,
@@ -157,7 +184,7 @@ def check_hygiene_report(
     """Return ``(violations, warnings)`` for blocking gates and non-blocking advisories."""
     repo_root = repo_root.resolve()
     if is_public is None:
-        is_public = not (repo_root / 'native' / 're' / 'native_recipes.py').exists()
+        is_public = _detect_is_public_from_git(repo_root)
 
     merge_base = _git_merge_base(repo_root, base, head)
     diff_spec = _diff_range(repo_root, base, head)
@@ -272,9 +299,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--base', required=True, help='Base git ref or commit SHA')
     parser.add_argument('--head', default='HEAD', help='Head git ref or commit SHA')
     parser.add_argument('--repo-root', default='.', help='Path to git repository root')
+    visibility = parser.add_mutually_exclusive_group()
+    visibility.add_argument(
+        '--public',
+        action='store_true',
+        help='Force public-repository hygiene checks',
+    )
+    visibility.add_argument(
+        '--private',
+        action='store_true',
+        help='Force private-repository hygiene checks',
+    )
     args = parser.parse_args(argv)
 
-    violations, warnings = check_hygiene_report(Path(args.repo_root), args.base, args.head)
+    is_public: bool | None = None
+    if args.public:
+        is_public = True
+    elif args.private:
+        is_public = False
+
+    violations, warnings = check_hygiene_report(
+        Path(args.repo_root),
+        args.base,
+        args.head,
+        is_public=is_public,
+    )
     if warnings:
         print(f'PR hygiene warnings ({len(warnings)}, non-blocking):')
         for w in warnings:
