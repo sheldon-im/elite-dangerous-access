@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import struct
 import subprocess
 import sys
 import queue
@@ -107,11 +108,14 @@ def run_packet_tests(collector, digest):
         assert server.process.returncode == 2
 
     with packet_fixture(collector, digest) as (fixture, ready, base, server):
+        assert server.greeting.get("object_compact_hex") is True
         pending(server.send("begin 3 10000"), "native_packet_started")
         first = pending(server.send(command(ready)), "native_pending_sample")
+        assert isinstance(first.get("capture_window_ns"), int) and first["capture_window_ns"] >= 0
         assert bytes.fromhex(first["bytes_hex"]) == b"EliteAccessOwnProcessFixture"
         fields = pending(server.send(object_command(ready)), "native_pending_object_snapshot")
-        assert all(x["stable"] and x["first_hex"] == x["second_hex"] for x in fields["fields"])
+        assert isinstance(fields.get("capture_window_ns"), int) and fields["capture_window_ns"] >= 0
+        assert all(x["stable"] and "first_hex" in x and "second_hex" not in x for x in fields["fields"])
         pending(server.send(command(ready)), "native_pending_sample")
         result = server.send("end 1")
         p = result["payload"]
@@ -700,18 +704,21 @@ def run_packet_tests(collector, digest):
             return [json.loads(line) for line in proc.stdout.splitlines()]
 
         obj_rows = run_script(f"begin_fast 8 5000\n{object_command(ready)}\nend 1\nquit\n")
+        assert all(isinstance(r.get("qpc_ns"), int) and r["qpc_ns"] > 0 for r in obj_rows)
+        assert [r["qpc_ns"] for r in obj_rows] == sorted(r["qpc_ns"] for r in obj_rows)
         obj_row = next(r for r in obj_rows if r["kind"] == "native_pending_object_snapshot")
         op = obj_row["payload"]
         assert set(op.keys()) == {
-            "command_id", "pid", "creation_filetime", "build_id", "sample", "started_at",
+            "command_id", "pid", "creation_filetime", "build_id", "sample", "started_at", "capture_window_ns",
             "object_address", "vtable_rva", "vtable_checked_per_field", "mapping_validation",
             "fields", "atomic_snapshot", "candidate_only", "owner_proven", "object_lifetime",
             "runtime_semantics", "packet_id", "pending", "validated", "product_eligible", "aba_excluded",
         }, sorted(op.keys())
+        assert isinstance(op["capture_window_ns"], int) and op["capture_window_ns"] >= 0
         assert op["vtable_checked_per_field"] is True and op["mapping_validation"] == "packet_rpm_anchors_fast_v1"
-        assert len(op["fields"]) == 2 and all(f["stable"] and f["first_hex"] == f["second_hex"] and f["error"] is None for f in op["fields"])
-        # 1 header + (2*2 + 1) vtable checks + 2*2 field reads + 1 end anchor = 11 RPMs.
-        assert obj_rows[-1]["payload"]["ReadProcessMemory"]["calls"] == 11, obj_rows[-1]
+        assert len(op["fields"]) == 2 and all(f["stable"] and "first_hex" in f and "second_hex" not in f and f["error"] is None for f in op["fields"])
+        # Coalesced [0, 24): 1 header + 1 initial vtable + (1 first + 1 vtable + 1 second + 1 vtable) + 1 end anchor = 7 RPMs.
+        assert obj_rows[-1]["payload"]["ReadProcessMemory"]["calls"] == 7, obj_rows[-1]
         assert obj_rows[-1]["payload"]["VirtualQueryEx"]["calls"] == 2, obj_rows[-1]
 
         addr = int(ready["address"], 16)
@@ -720,9 +727,10 @@ def run_packet_tests(collector, digest):
         same_items = " ".join(f"{hex(addr + i * 4)}:4:{slot_a}:{ready['address']}:4096" for i in range(4))
         fast_batch_rows = run_script(f"begin_fast 8 5000\nread_batch {same_items}\nend 1\nquit\n")
         fast_batch = next(r["payload"] for r in fast_batch_rows if r["kind"] == "native_pending_batch_sample")
+        assert isinstance(fast_batch.get("capture_window_ns"), int) and fast_batch["capture_window_ns"] >= 0
         assert b"".join(bytes.fromhex(x) for x in fast_batch["items"]) == b"EliteAccessOwnPr"
-        # 1 header + (2*4 + 1) coalesced owner checks + 2*4 data reads + 1 end anchor = 19 RPMs.
-        assert fast_batch_rows[-1]["payload"]["ReadProcessMemory"]["calls"] == 19, fast_batch_rows[-1]
+        # 1 header + 1 unique pre-owner + 2*4 data reads + 1 unique post-owner + 1 end anchor = 12 RPMs.
+        assert fast_batch_rows[-1]["payload"]["ReadProcessMemory"]["calls"] == 12, fast_batch_rows[-1]
 
         norm_batch_rows = run_script(f"begin 8 5000\nread_batch {same_items}\nend 1\nquit\n")
         # 1 header + 3*4 uncoalesced owner checks + 2*4 data reads + 1 end anchor = 22 RPMs.
@@ -735,8 +743,93 @@ def run_packet_tests(collector, digest):
         alt_batch_rows = run_script(f"begin_fast 8 5000\nread_batch {alt_items}\nend 1\nquit\n")
         alt_batch = next(r["payload"] for r in alt_batch_rows if r["kind"] == "native_pending_batch_sample")
         assert b"".join(bytes.fromhex(x) for x in alt_batch["items"]) == b"EliteAccessOwnPr"
-        # 1 header + 3*4 owner checks (alternating slots) + 2*4 data reads + 2 end anchors = 23 RPMs.
-        assert alt_batch_rows[-1]["payload"]["ReadProcessMemory"]["calls"] == 23, alt_batch_rows[-1]
+        # 1 header + 2 unique pre-owners + 2*4 data reads + 2 unique post-owners + 2 end anchors = 15 RPMs.
+        assert alt_batch_rows[-1]["payload"]["ReadProcessMemory"]["calls"] == 15, alt_batch_rows[-1]
+
+        # begin_fast vs begin evidence honesty for module & module_batch + capture_window_ns
+        fast_mod_rows = run_script(f"begin_fast 8 5000\nmodule 0 2\nmodule_batch 0:2 {ready['vtable_rva']}:8\nend_retry 1\nquit\n")
+        fast_mod = next(r["payload"] for r in fast_mod_rows if r["kind"] == "native_pending_module_sample")
+        fast_mod_batch = next(r["payload"] for r in fast_mod_rows if r["kind"] == "native_pending_module_batch_sample")
+        fast_end = next(r["payload"] for r in fast_mod_rows if r["kind"] == "native_packet_finished")
+        assert fast_mod["main_image_mapping_verified"] is False and fast_mod["mapping_verification_mode"] == "startup_pe_bounds_only"
+        assert fast_mod_batch["main_image_mapping_verified"] is False and fast_mod_batch["mapping_verification_mode"] == "startup_pe_bounds_only"
+        assert all(isinstance(p.get("capture_window_ns"), int) and p["capture_window_ns"] >= 0 for p in (fast_mod, fast_mod_batch, fast_end))
+
+        norm_mod_rows = run_script(f"begin 8 5000\nmodule 0 2\nmodule_batch 0:2 {ready['vtable_rva']}:8\nend 1\nquit\n")
+        norm_mod = next(r["payload"] for r in norm_mod_rows if r["kind"] == "native_pending_module_sample")
+        norm_mod_batch = next(r["payload"] for r in norm_mod_rows if r["kind"] == "native_pending_module_batch_sample")
+        norm_end = next(r["payload"] for r in norm_mod_rows if r["kind"] == "native_packet_finished")
+        assert norm_mod["main_image_mapping_verified"] is True and norm_mod["mapping_verification_mode"] == "virtual_query_page_ledger"
+        assert norm_mod_batch["main_image_mapping_verified"] is True and norm_mod_batch["mapping_verification_mode"] == "virtual_query_page_ledger"
+        assert all(isinstance(p.get("capture_window_ns"), int) and p["capture_window_ns"] >= 0 for p in (norm_mod, norm_mod_batch, norm_end))
+
+        # Non-packet object snapshot retains second_hex and preserves per-field fallback on partial guard-page failure.
+        non_pkt_obj = run_script(f"{object_command(ready)} 3840:8\nquit\n")
+        non_pkt_payload = next(r["payload"] for r in non_pkt_obj if r["kind"] == "native_object_snapshot")
+        assert isinstance(non_pkt_payload.get("capture_window_ns"), int) and non_pkt_payload["capture_window_ns"] >= 0
+        assert non_pkt_payload["fields"][0]["stable"] is True and non_pkt_payload["fields"][0]["first_hex"] == non_pkt_payload["fields"][0]["second_hex"]
+        assert non_pkt_payload["fields"][1]["stable"] is True and non_pkt_payload["fields"][1]["first_hex"] == non_pkt_payload["fields"][1]["second_hex"]
+        assert non_pkt_payload["fields"][2]["error"] == "range_not_readable"
+
+        # Phase 1 M3: object_batch(soft=1), read_batch_soft, and opt-in single-read
+        obj1 = hex(addr + 256)
+        obj2 = hex(addr + 512)
+        guard = ready["guard_address"]
+        vt = ready["vtable_rva"]
+        soft_obj_rows = run_script(
+            f"begin_fast 8 5000\n"
+            f"object_batch soft=1 {obj1}:{vt}:0:8,8:16 {obj1}:0x0:0:8 {guard}:{vt}:0:8 {obj2}:{vt}:0:8\n"
+            f"end_retry 1\nquit\n"
+        )
+        soft_obj = next(r["payload"] for r in soft_obj_rows if r["kind"] == "native_pending_object_batch")
+        soft_obj_end = next(r["payload"] for r in soft_obj_rows if r["kind"] == "native_packet_finished")
+        assert soft_obj["soft"] is True and soft_obj["count"] == 4
+        assert isinstance(soft_obj.get("capture_window_ns"), int) and soft_obj["capture_window_ns"] >= 0
+        assert soft_obj["items"][0]["ok"] is True and len(soft_obj["items"][0]["fields"]) == 2
+        assert soft_obj["items"][1] == {"ok": False, "error": "object_vtable_mismatch", "fields": []}
+        assert soft_obj["items"][2] == {"ok": False, "error": "read_failed_or_partial", "fields": []}
+        assert soft_obj["items"][3]["ok"] is True
+        # Only the 2 succeeded objects enrolled anchors.
+        assert soft_obj_end["validated"] is True and soft_obj_end["anchors"] == 2
+
+        soft_read_rows = run_script(
+            f"begin_fast 8 5000\n"
+            f"read_batch_soft {hex(addr)}:4:{slot_a}:{ready['address']}:4096 "
+            f"{hex(addr)}:4:{slot_a}:{hex(addr - 8)}:4096 "
+            f"{guard}:4:{slot_a}:{ready['address']}:8192\n"
+            f"end_retry 1\nquit\n"
+        )
+        soft_read = next(r["payload"] for r in soft_read_rows if r["kind"] == "native_pending_batch_soft_sample")
+        soft_read_end = next(r["payload"] for r in soft_read_rows if r["kind"] == "native_packet_finished")
+        assert soft_read["count"] == 3
+        assert soft_read["items"][0]["ok"] is True and bytes.fromhex(soft_read["items"][0]["bytes_hex"]) == b"Elit"
+        assert soft_read["items"][1] == {"ok": False, "error": "owner_anchor_mismatch"}
+        assert soft_read["items"][2] == {"ok": False, "error": "read_failed_or_partial"}
+        assert soft_read_end["validated"] is True and soft_read_end["anchors"] == 1
+
+        single_rows = run_script(
+            f"begin_fast 8 5000\n"
+            f"read_single {addr} 64 {slot_a} {ready['address']} 4096\n"
+            f"read_batch single=1 {hex(addr)}:64:{slot_a}:{ready['address']}:4096 {hex(addr + 4)}:8:{slot_a}:{ready['address']}:4096\n"
+            f"end_retry 1\nquit\n"
+        )
+        s_one = next(r["payload"] for r in single_rows if r["kind"] == "native_pending_sample")
+        s_bat = next(r["payload"] for r in single_rows if r["kind"] == "native_pending_batch_sample")
+        assert s_one["single_read"] is True and s_one["double_read_equal"] is False and s_one["torn_read_possible"] is True
+        assert s_bat["single_read"] is True and s_bat["double_read_equal"] is False and s_bat["torn_read_possible"] is True
+        assert bytes.fromhex(s_bat["items"][1]) == b"eAccessO"
+
+        # Single-read >64B and non-fast rejections
+        with packet_fixture(collector, digest) as (_, _, _, s_err):
+            assert s_err.greeting.get("object_batch_protocol") == 1 and s_err.greeting.get("object_batch_soft") is True
+            assert s_err.greeting.get("read_batch_soft_protocol") == 1 and s_err.greeting.get("read_single_protocol") == 1
+            s_err.send("begin_fast 8 5000")
+            err_big = s_err.send(f"read_single {addr} 65 {slot_a} {ready['address']} 4096")
+            invalid(s_err, err_big, "single_read_size_exceeds_64")
+        with packet_fixture(collector, digest) as (_, _, _, s_err2):
+            s_err2.send("begin 8 5000")
+            err_nf = s_err2.send(f"object_batch soft=1 {obj1}:{vt}:0:8")
+            invalid(s_err2, err_nf, "object_batch_soft_requires_fast_mode")
 
         # Pipelined CRLF commands spanning multiple 16 KiB chunks exercise ServerInput cursor and queuedNewlines.
         crlf_script = ("begin_fast 400 10000\r\n" + (command(ready) + "\r\n") * 400 + "end 1\r\nquit\r\n").encode("ascii")
@@ -748,6 +841,189 @@ def run_packet_tests(collector, digest):
         crlf_end = next(r["payload"] for r in crlf_rows if r["kind"] == "native_packet_finished")
         assert crlf_end["validated"] is True and crlf_end["commands"] == 400
         passed("fast_packet_object_batch_rpm_counts_and_pipelined_crlf")
+
+        # Phase 2 primitives: text chase/walk_list/bundle and pipelined binary 1 handover
+        with packet_fixture(collector, digest) as (fix_proc, fix_ready, fix_base, server):
+            g_row = fix_proc.send("setup-graph")
+            assert g_row["kind"] == "fixture_graph_ready"
+            g = g_row["payload"]
+            g_int = {k: int(v, 0) for k, v in g.items()}
+            vt_rva = int(fix_ready["vtable_rva"], 0)
+            b_fast = server.send("begin_fast 20 5000")
+            assert b_fast["kind"] == "native_packet_started"
+
+            # Text chase (12 hops with repeat + backlink + vtable)
+            chase_spec = {
+                "start_kind": "heap",
+                "start_addr": g_int["chase_head"],
+                "owner_slot": g_int["chase_slot"],
+                "expected_owner": g_int["chase_head"],
+                "span": 64,
+                "max_hops": 16,
+                "repeat": True,
+                "steps": [{
+                    "next_off": 0x10,
+                    "span": 64,
+                    "expected_vtable_rva": vt_rva,
+                    "backlink_off": 0x18,
+                    "backlink_mode": "prev_node",
+                    "captures": [[0x20, 8]],
+                }],
+            }
+            ch_rsp = server.send("chase " + json.dumps(chase_spec, separators=(",", ":")))
+            assert ch_rsp["kind"] == "native_pending_chase"
+            assert ch_rsp["payload"]["stop_reason"] == "null_ptr"
+            assert len(ch_rsp["payload"]["hops"]) == 12
+
+            # Text walk_list (200 nodes)
+            wl_spec = {
+                "head_addr": g_int["list_head"],
+                "owner_slot": g_int["list_head_slot"],
+                "expected_owner": g_int["list_head"],
+                "span": 64,
+                "sentinel": 0,
+                "next_off": 0,
+                "prev_off": 8,
+                "node_read_size": 64,
+                "node_span": 64,
+                "max_nodes": 512,
+                "max_total_bytes": 65536,
+                "anchor_mode": "head_only",
+                "extract_ranges": [[0x18, 8]],
+            }
+            wl_rsp = server.send("walk_list " + json.dumps(wl_spec, separators=(",", ":")))
+            assert wl_rsp["kind"] == "native_pending_walk_list"
+            assert wl_rsp["payload"]["visited_count"] == 200
+            assert wl_rsp["payload"]["emitted_count"] == 200
+            assert wl_rsp["payload"]["stop_reason"] == "sentinel"
+
+            assert server.send(f"end_retry {b_fast['payload']['packet_id']}")["kind"] == "native_packet_finished"
+
+            # Text bundle with variable binding
+            bnd_rsp = server.send("bundle " + json.dumps({
+                "max_commands": 4, "max_elapsed_ms": 5000, "fast": True,
+                "ops": [
+                    {
+                        "op": "read",
+                        "address": g_int["chase_head"] + 0x10,
+                        "size": 8,
+                        "owner_slot": g_int["chase_slot"],
+                        "expected_owner": g_int["chase_head"],
+                        "span": 128,
+                    },
+                    {
+                        "op": "read",
+                        "address": {"ref_op": 0, "ref_item": 0, "byte_off": 0, "add": 0x20},
+                        "size": 8,
+                        "owner_slot": g_int["chase_slot"],
+                        "expected_owner": g_int["chase_head"],
+                        "span": 128,
+                    },
+                ],
+            }, separators=(",", ":")))
+            assert bnd_rsp["kind"] == "native_bundle_finished" and bnd_rsp["payload"]["validated"] is True
+            assert int.from_bytes(bytes.fromhex(bnd_rsp["payload"]["results"][1]["bytes_hex"]), "little") == 1
+
+            # Malformed text bundle payloads and >32-bit integer overflows must return native_error without crashing
+            for bad_bundle in (
+                {"max_commands": 2, "max_elapsed_ms": 1000, "ops": [{"op": "module", "rva": 0}]},
+                {"max_commands": 2, "max_elapsed_ms": 1000, "ops": [{"op": "object", "address": g_int["chase_head"], "vtable_rva": vt_rva, "fields": [[0]]}]},
+                {"max_commands": 4294967297, "max_elapsed_ms": 1000, "ops": [{"op": "module", "rva": 0, "size": 4}]},
+                {"max_commands": 2, "max_elapsed_ms": 1000, "ops": [{"op": "read", "address": g_int["chase_head"], "size": 4294967304, "owner_slot": g_int["chase_slot"], "expected_owner": g_int["chase_head"], "span": 64}]},
+                {"max_commands": 2, "max_elapsed_ms": 1000, "ops": [{"op": "read", "address": {"ref_op": 65536, "byte_off": 0}, "size": 4, "owner_slot": g_int["chase_slot"], "expected_owner": g_int["chase_head"], "span": 64}]},
+            ):
+                err_rsp = server.send("bundle " + json.dumps(bad_bundle, separators=(",", ":")))
+                assert err_rsp["kind"] == "native_error" and err_rsp["payload"]["terminal"] is False, err_rsp
+
+            # Nested bundle while a packet is active terminates packet with packet_nested_begin
+            assert server.send("begin_fast 4 5000")["kind"] == "native_packet_started"
+            nest_rsp = server.send("bundle " + json.dumps({
+                "max_commands": 2, "max_elapsed_ms": 1000, "fast": True,
+                "ops": [{"op": "module", "rva": 0, "size": 4}],
+            }, separators=(",", ":")))
+            assert nest_rsp["kind"] == "native_error" and nest_rsp["payload"]["reason"] == "packet_nested_begin"
+            assert nest_rsp["payload"]["terminal"] is True and nest_rsp["payload"]["packet_invalidated"] is True
+            server.next()  # native_metrics on exit
+        passed("phase2_text_chase_walk_list_and_bundle")
+
+        # Pipelined binary 1 handover + ServerInput::buffered drain + binary chase/walk_list + RSP_SERVER_STOPPED + RSP_METRICS
+        with packet_fixture(collector, digest) as (fix_proc, fix_ready, fix_base, _):
+            g_row2 = fix_proc.send("setup-graph")
+            assert g_row2["kind"] == "fixture_graph_ready"
+            g = {k: int(v, 0) for k, v in g_row2["payload"].items()}
+            bin_proc = subprocess.Popen(
+                fix_base + ["--serve", "--metrics"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                bufsize=0, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            try:
+                id_line = json.loads(bin_proc.stdout.readline().decode("utf-8"))
+                ready_line = json.loads(bin_proc.stdout.readline().decode("utf-8"))
+                assert id_line["kind"] == "native_identity"
+                assert ready_line["payload"]["binary_protocol"] == 1
+                assert ready_line["payload"]["chase_protocol"] == 1
+                assert ready_line["payload"]["walk_list_protocol"] == 1
+                assert ready_line["payload"]["bundle_protocol"] == 1
+
+                def pack_f(op, flags, cid, body=b""):
+                    return struct.pack("<IHHII", 0x42414445, op, flags, cid, len(body)) + body
+
+                addr = int(fix_ready["address"], 0)
+                slot = int(fix_ready["owner_address"], 0)
+                f_begin = pack_f(0x0002, 0x0001, 1, struct.pack("<II", 10, 5000))
+                f_read = pack_f(0x0010, 0x0000, 2, struct.pack("<QIQQI", addr, 8, slot, addr, 4096))
+                chase_body = (
+                    struct.pack("<BQQQIHQBBH", 0, g["chase_head"], g["chase_slot"], g["chase_head"], 64, 16, 0, 1, 0, 1)
+                    + struct.pack("<IQBIQIBQBH", 0x10, 0xFFFFFFFFFFFFFFFF, 0, 64, 0, 0xFFFFFFFF, 0, 0, 0, 1)
+                    + struct.pack("<II", 0x20, 8)
+                )
+                f_chase = pack_f(0x0020, 0x0000, 3, chase_body)
+                wl_body = (
+                    struct.pack("<QQQIQIIIIIIBB", g["list_head"], g["list_head_slot"], g["list_head"], 64, 0,
+                                0, 8, 64, 64, 512, 65536, 1, 0)
+                    + struct.pack("<IQQBB", 0, 0xFFFFFFFFFFFFFFFF, 0, 0, 0)
+                    + struct.pack("<H", 1) + struct.pack("<II", 0x18, 8)
+                )
+                f_wl = pack_f(0x0021, 0x0000, 4, wl_body)
+                f_end = pack_f(0x0003, 0x0001, 5, struct.pack("<Q", 1))
+                f_quit = pack_f(0x0001, 0x0000, 0, b"")
+
+                # Pipeline binary 1\n AND all binary frames in a single write to test ServerInput::buffered drain!
+                bin_proc.stdin.write(b"binary 1\n" + f_begin + f_read + f_chase + f_wl + f_end + f_quit)
+                bin_proc.stdin.flush()
+
+                bin_ack = json.loads(bin_proc.stdout.readline().decode("utf-8"))
+                assert bin_ack["kind"] == "native_binary_ready"
+
+                def read_exact_bytes(n):
+                    buf = b""
+                    while len(buf) < n:
+                        chunk = bin_proc.stdout.read(n - len(buf))
+                        assert chunk, f"unexpected eof after {len(buf)} bytes"
+                        buf += chunk
+                    return buf
+
+                frames = []
+                while True:
+                    hdr_raw = bin_proc.stdout.read(16)
+                    if not hdr_raw:
+                        break
+                    while len(hdr_raw) < 16:
+                        chunk = bin_proc.stdout.read(16 - len(hdr_raw))
+                        assert chunk
+                        hdr_raw += chunk
+                    magic, rsp_op, rsp_flags, rsp_cid, rsp_blen = struct.unpack("<IHHII", hdr_raw)
+                    assert magic == 0x42414445
+                    body = read_exact_bytes(rsp_blen) if rsp_blen else b""
+                    frames.append((rsp_op, rsp_flags, rsp_cid, body))
+                assert bin_proc.wait(timeout=5) == 0
+                assert [f[0] for f in frames] == [0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8003, 0x8004]
+                assert [f[2] for f in frames[:5]] == [1, 2, 3, 4, 5]
+            finally:
+                if bin_proc.poll() is None:
+                    bin_proc.kill()
+                    bin_proc.wait(timeout=5)
+        passed("phase2_binary_pipelined_handover_drain_and_frames")
     return tests
 
 

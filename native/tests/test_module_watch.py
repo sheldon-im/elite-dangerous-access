@@ -42,10 +42,11 @@ class TraceSession:
 
 
 class ModuleWatchTests(unittest.TestCase):
-    def session(self):
+    def session(self, *, fast_mode: bool = False):
         session = object.__new__(ModuleWatchSession)
         session.packet_id = 1
         session.pending_commands = 0
+        session._packet_fast_mode = fast_mode
         session.game = {'pid': 7, 'creation': 9}
         session.build_id = 'b' * 64
         session.module_base = 0x140000000
@@ -53,10 +54,15 @@ class ModuleWatchTests(unittest.TestCase):
         session.connection_failed = False
         payload = {'pid': 7, 'creation_filetime': '9', 'build_id': 'b' * 64,
             'packet_id': 1, 'pending': True, 'validated': False,
-            'mapping_validation': 'packet_observed_pages_ranges_end_pending_v3', 'module_base': hex(session.module_base),
+            'mapping_validation': ('packet_rpm_anchors_fast_v1' if fast_mode
+                                   else 'packet_observed_pages_ranges_end_pending_v3'),
+            'module_base': hex(session.module_base),
             'module_size': 8192, 'rva': '0x100', 'address': hex(session.module_base + 256),
             'size': 4, 'bytes_hex': '01020304', 'double_read_equal': True,
-            'owner_anchor_checked': False, 'main_image_mapping_verified': True,
+            'owner_anchor_checked': False,
+            'main_image_mapping_verified': not fast_mode,
+            'mapping_verification_mode': ('startup_pe_bounds_only' if fast_mode
+                                          else 'virtual_query_page_ledger'),
             'atomic_snapshot': False, 'product_eligible': False, 'aba_excluded': False,
             'object_lifetime': 'unproven', 'runtime_semantics': None}
         session._exchange = Mock(return_value=payload)
@@ -68,6 +74,67 @@ class ModuleWatchTests(unittest.TestCase):
         self.assertEqual(session.pending_commands, 1)
         session._exchange.assert_called_once_with('module 256 4', 'native_pending_module_sample')
 
+    def test_fast_mode_requires_unverified_mapping_and_rejects_mismatches(self):
+        session, payload = self.session(fast_mode=True)
+        self.assertEqual(session.module_read(256, 4), b'\x01\x02\x03\x04')
+
+        for bad_key, bad_val in (
+            ('main_image_mapping_verified', True),
+            ('mapping_verification_mode', 'virtual_query_page_ledger'),
+        ):
+            with self.subTest(kind='module_read', bad_key=bad_key):
+                bad_session, bad_payload = self.session(fast_mode=True)
+                bad_payload[bad_key] = bad_val
+                with self.assertRaises(NativeReadError):
+                    bad_session.module_read(256, 4)
+                self.assertTrue(bad_session.connection_failed)
+
+        def batch_session(*, fast_mode: bool):
+            s = object.__new__(ModuleWatchSession)
+            s.packet_id = 1
+            s.pending_commands = 0
+            s._packet_fast_mode = fast_mode
+            s.game = {'pid': 7, 'creation': 9}
+            s.build_id = 'b' * 64
+            s.module_base = 0x140000000
+            s.module_size = 8192
+            s.connection_failed = False
+            s.module_greeting = {'max_read_size': 65536, 'max_batch_bytes': 262144}
+            bp = {
+                'pid': 7, 'creation_filetime': '9', 'build_id': 'b' * 64,
+                'packet_id': 1, 'pending': True, 'validated': False,
+                'mapping_validation': ('packet_rpm_anchors_fast_v1' if fast_mode
+                                       else 'packet_observed_pages_ranges_end_pending_v3'),
+                'module_base': hex(s.module_base), 'module_size': 8192,
+                'count': 1, 'items': ['01020304'],
+                'double_read_equal': True, 'owner_anchor_checked': False,
+                'main_image_mapping_verified': not fast_mode,
+                'mapping_verification_mode': ('startup_pe_bounds_only' if fast_mode
+                                              else 'virtual_query_page_ledger'),
+                'atomic_snapshot': False, 'product_eligible': False, 'aba_excluded': False,
+                'object_lifetime': 'unproven', 'runtime_semantics': None,
+            }
+            s._exchange = Mock(return_value=bp)
+            return s, bp
+
+        norm_s, _ = batch_session(fast_mode=False)
+        self.assertEqual(norm_s.module_batch(((256, 4),)), (b'\x01\x02\x03\x04',))
+        fast_s, _ = batch_session(fast_mode=True)
+        self.assertEqual(fast_s.module_batch(((256, 4),)), (b'\x01\x02\x03\x04',))
+
+        for fast_flag, bad_key, bad_val in (
+            (False, 'main_image_mapping_verified', False),
+            (False, 'mapping_verification_mode', 'startup_pe_bounds_only'),
+            (True, 'main_image_mapping_verified', True),
+            (True, 'mapping_verification_mode', 'virtual_query_page_ledger'),
+        ):
+            with self.subTest(kind='module_batch', fast=fast_flag, bad_key=bad_key):
+                bs, bp = batch_session(fast_mode=fast_flag)
+                bp[bad_key] = bad_val
+                with self.assertRaises(NativeReadError):
+                    bs.module_batch(((256, 4),))
+                self.assertTrue(bs.connection_failed)
+
     def test_wrong_source_or_unvalidated_scope_rejected(self):
         changes = [('pid', 8), ('creation_filetime', '10'), ('packet_id', 2),
             ('build_id', 'c' * 64), ('pending', False), ('validated', True),
@@ -75,6 +142,7 @@ class ModuleWatchTests(unittest.TestCase):
             ('module_size', 9000), ('rva', '0x108'), ('address', '0x140000108'),
             ('size', 8), ('bytes_hex', '01'), ('double_read_equal', False),
             ('owner_anchor_checked', True), ('main_image_mapping_verified', False),
+            ('mapping_verification_mode', 'startup_pe_bounds_only'),
             ('atomic_snapshot', True), ('product_eligible', True), ('aba_excluded', True),
             ('runtime_semantics', 'focused'), ('object_lifetime', 'proven'),
             ('owner_address', '0x1234'), ('expected_owner', '0x5678')]
