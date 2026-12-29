@@ -38,6 +38,7 @@ from native.core.frontier_tokens import (
     resolve_frontier_text,
     substitute_frontier_params as _substitute_params,
 )
+from native.collector.batching import exec_read_batch_optional
 from native.collector.packet_session import PacketAnchorChanged
 
 
@@ -112,80 +113,6 @@ class TxtOvlIndex:
 def _decode_utf8_cstr(raw_txt: bytes) -> str:
     nul = raw_txt.find(b'\x00')
     return (raw_txt[:nul] if nul >= 0 else raw_txt).decode('utf-8', errors='replace')
-
-
-def _read_batch_limits(session) -> tuple[int, int, int]:
-    max_items = min(max(1, int(getattr(session, 'max_read_batch_items', 64) or 64)), 64)
-    raw_bytes = getattr(session, 'effective_max_batch_bytes', None)
-    if raw_bytes is None:
-        raw_bytes = getattr(session, 'max_read_batch_bytes', 32768)
-    max_bytes = max(1, int(raw_bytes or 32768))
-    max_chars = max(128, int(getattr(session, 'max_read_batch_line_chars', 3960) or 3960))
-    return max_items, max_bytes, max_chars
-
-
-def _read_one_optional(session, req: tuple[int, int, int, int, int]) -> bytes | None:
-    try:
-        return session.read(*req)
-    except PacketAnchorChanged:
-        if _packet_invalidated(session):
-            raise
-        return None
-    except (NativeReadError, ValueError):
-        if getattr(session, 'connection_failed', False):
-            raise
-        return None
-
-
-def _read_batch_chunked(
-    session,
-    requests: list[tuple[int, int, int, int, int]],
-) -> list[bytes | None]:
-    """Read bounded owned ranges via ``session.read_batch`` within item, byte, and line limits.
-
-    Fatal errors (invalidated packet or failed connection) propagate immediately. Non-fatal
-    errors on a multi-item chunk retry that chunk sequentially so one bad read does not drop
-    siblings; individual non-fatal failures return ``None``.
-    """
-    if not requests:
-        return []
-    max_items, max_bytes, max_chars = _read_batch_limits(session)
-    out: list[bytes | None] = []
-    offset = 0
-    total = len(requests)
-    while offset < total:
-        group: list[tuple[int, int, int, int, int]] = []
-        total_bytes = 0
-        line_chars = 10  # len('read_batch')
-        idx = offset
-        while idx < total and len(group) < max_items:
-            req = requests[idx]
-            item_bytes = req[1]
-            token_len = 1 + len(f'{req[0]:#x}:{item_bytes}:{req[2]:#x}:{req[3]:#x}:{req[4]:#x}')
-            if group and (total_bytes + item_bytes > max_bytes or line_chars + token_len > max_chars):
-                break
-            group.append(req)
-            total_bytes += item_bytes
-            line_chars += token_len
-            idx += 1
-        offset += len(group)
-        if len(group) == 1:
-            out.append(_read_one_optional(session, group[0]))
-            continue
-        try:
-            raws = session.read_batch(tuple(group))
-            if len(raws) != len(group):
-                raise ValueError('batch_read_count_mismatch')
-            out.extend(raws)
-        except PacketAnchorChanged:
-            if _packet_invalidated(session):
-                raise
-            out.extend(_read_one_optional(session, req) for req in group)
-        except (NativeReadError, ValueError):
-            if getattr(session, 'connection_failed', False):
-                raise
-            out.extend(_read_one_optional(session, req) for req in group)
-    return out
 
 
 def _collect_frontier_token_keys(
@@ -650,7 +577,7 @@ class NativeLocalisationBridge:
             ))
 
         if sptr_reqs:
-            sptr_raws = _read_batch_chunked(session, sptr_reqs)
+            sptr_raws = exec_read_batch_optional(session, sptr_reqs)
             probe_items: list[tuple[str, int, int]] = []
             probe_reqs: list[tuple[int, int, int, int, int]] = []
             for (ck, owner_slot), sraw in zip(sptr_items, sptr_raws):
@@ -669,7 +596,7 @@ class NativeLocalisationBridge:
                 probe_reqs.append((raw_sptr, probe_sz, owner_slot, raw_sptr, max(probe_sz, 4096)))
 
             if probe_reqs:
-                probe_raws = _read_batch_chunked(session, probe_reqs)
+                probe_raws = exec_read_batch_optional(session, probe_reqs)
                 overflow_items: list[str] = []
                 overflow_reqs: list[tuple[int, int, int, int, int]] = []
                 for (ck, owner_slot, raw_sptr), sb in zip(probe_items, probe_raws):
@@ -687,7 +614,7 @@ class NativeLocalisationBridge:
                         pending_cache[ck] = None
 
                 if overflow_reqs:
-                    overflow_raws = _read_batch_chunked(session, overflow_reqs)
+                    overflow_raws = exec_read_batch_optional(session, overflow_reqs)
                     for ck, req, full in zip(overflow_items, overflow_reqs, overflow_raws):
                         if full is None or len(full) < req[1]:
                             continue

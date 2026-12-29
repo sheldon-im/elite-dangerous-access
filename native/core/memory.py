@@ -7,6 +7,11 @@ import struct
 from typing import Any
 
 from elite_access.native_client import NativeReadError
+from native.collector.batching import (
+    exec_read_batch_optional,
+    pack_read_batch_groups,
+    resolve_batch_limits,
+)
 from native.collector.packet_session import PacketAnchorChanged
 
 _USER_ADDR_MIN = 0x10000
@@ -41,31 +46,16 @@ def _batch_chunks(
     reqs: list[tuple[int, int, int, int, int]],
 ) -> list[list[tuple[int, int, int, int, int]]]:
     """Split read requests into chunks honoring item, byte, and 3960-char wire limits."""
-    max_items = max(1, min(int(getattr(session, 'max_read_batch_items', 64)), 64))
-    max_batch_bytes = max(1, int(getattr(session, 'effective_max_batch_bytes', 32768)))
-    max_line_chars = max(128, int(getattr(session, 'max_read_batch_line_chars', 3960)))
-    chunks: list[list[tuple[int, int, int, int, int]]] = []
-    group: list[tuple[int, int, int, int, int]] = []
-    group_bytes = 0
-    group_chars = 10  # len('read_batch')
-    for req in reqs:
-        addr, size, owner_slot, expected_owner, span = req
-        tok_len = len(f'{addr:#x}:{size}:{owner_slot:#x}:{expected_owner:#x}:{span:#x}')
-        if group and (
-            len(group) >= max_items
-            or group_bytes + size > max_batch_bytes
-            or group_chars + 1 + tok_len > max_line_chars
-        ):
-            chunks.append(group)
-            group = []
-            group_bytes = 0
-            group_chars = 10
-        group.append(req)
-        group_bytes += size
-        group_chars += 1 + tok_len
-    if group:
-        chunks.append(group)
-    return chunks
+    max_items, max_batch_bytes, max_line_chars = resolve_batch_limits(session)
+    return [
+        list(group)
+        for group in pack_read_batch_groups(
+            reqs,
+            max_items=max_items,
+            max_batch_bytes=max_batch_bytes,
+            max_line_chars=max_line_chars,
+        )
+    ]
 
 
 def _exec_read_batch(
@@ -73,61 +63,7 @@ def _exec_read_batch(
     reqs: list[tuple[int, int, int, int, int]],
 ) -> list[bytes | None]:
     """Execute read requests using bounded ``read_batch`` with safe serial fallback."""
-    if not reqs:
-        return []
-    use_batch = bool(getattr(session, 'supports_read_batch', False))
-    out: list[bytes | None] = []
-    if use_batch and len(reqs) > 1:
-        for chunk in _batch_chunks(session, reqs):
-            if len(chunk) == 1:
-                try:
-                    out.append(session.read(*chunk[0]))
-                except PacketAnchorChanged:
-                    if _packet_invalidated(session):
-                        raise
-                    out.append(None)
-                except (NativeReadError, ValueError):
-                    out.append(None)
-                continue
-            try:
-                results = session.read_batch(chunk)
-                if len(results) != len(chunk):
-                    raise ValueError('read_batch_len_mismatch')
-                out.extend(results)
-            except PacketAnchorChanged:
-                if _packet_invalidated(session):
-                    raise
-                for req in chunk:
-                    try:
-                        out.append(session.read(*req))
-                    except PacketAnchorChanged:
-                        if _packet_invalidated(session):
-                            raise
-                        out.append(None)
-                    except (NativeReadError, ValueError):
-                        out.append(None)
-            except (NativeReadError, ValueError):
-                for req in chunk:
-                    try:
-                        out.append(session.read(*req))
-                    except PacketAnchorChanged:
-                        if _packet_invalidated(session):
-                            raise
-                        out.append(None)
-                    except (NativeReadError, ValueError):
-                        out.append(None)
-        return out
-
-    for req in reqs:
-        try:
-            out.append(session.read(*req))
-        except PacketAnchorChanged:
-            if _packet_invalidated(session):
-                raise
-            out.append(None)
-        except (NativeReadError, ValueError):
-            out.append(None)
-    return out
+    return exec_read_batch_optional(session, reqs)
 
 
 def _read_batch_chunked(
@@ -144,8 +80,14 @@ def _read_batch_chunked(
     if not use_batch or len(requests) == 1:
         return [session.read(*req) for req in requests]
 
+    max_items, max_batch_bytes, max_line_chars = resolve_batch_limits(session)
     out: list[bytes] = []
-    for group in _batch_chunks(session, requests):
+    for group in pack_read_batch_groups(
+        requests,
+        max_items=max_items,
+        max_batch_bytes=max_batch_bytes,
+        max_line_chars=max_line_chars,
+    ):
         if len(group) == 1:
             out.append(session.read(*group[0]))
         else:
@@ -163,27 +105,15 @@ def _read_chunked(
 ) -> bytes:
     """Read a contiguous owned range using the largest safe batch/chunk sizes."""
     max_chunk = min(int(getattr(session, 'effective_max_read_size', 4096)), 65536)
-    use_batch = bool(getattr(session, 'supports_read_batch', False))
-
     reqs: list[tuple[int, int, int, int, int]] = []
     off = 0
     while off < total_bytes:
         sz = min(max_chunk, total_bytes - off)
         reqs.append((base_addr + off, sz, owner_slot, expected_owner, span))
         off += sz
-
     if not reqs:
         return b''
-    if not use_batch or len(reqs) == 1:
-        return b''.join(session.read(*r) for r in reqs)
-
-    parts: list[bytes] = []
-    for group in _batch_chunks(session, reqs):
-        if len(group) == 1:
-            parts.append(session.read(*group[0]))
-        else:
-            parts.extend(session.read_batch(group))
-    return b''.join(parts)
+    return b''.join(_read_batch_chunked(session, reqs))
 
 
 def _decode_utf8_cstr(raw_txt: bytes) -> str:

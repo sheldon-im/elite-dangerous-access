@@ -367,11 +367,11 @@ class NativeStatusBridge:
         self._profile = None
         self._field_offsets = None
 
-    def _resolve(
+    def _resolve_identity_and_profile(
         self,
         session,
         game: dict[str, Any],
-    ) -> tuple[int, int, StatusManagerBuildProfile, StatusManagerFieldOffsets] | None:
+    ) -> tuple[tuple[str, int, str, int], StatusManagerBuildProfile, StatusManagerFieldOffsets, int] | None:
         build_id = getattr(session, 'build_id', None) or game.get('build_id')
         pid = game.get('pid')
         creation = str(game.get('creation', ''))
@@ -390,8 +390,17 @@ class NativeStatusBridge:
                 'StatusManager altitude offset unverified for build %s; withholding live Altitude (fail-closed)',
                 build_id[:12],
             )
+        return (build_id, pid, creation, mb), profile, offsets, mb
 
-        ident = (build_id, pid, creation, mb)
+    def _resolve(
+        self,
+        session,
+        game: dict[str, Any],
+    ) -> tuple[int, int, StatusManagerBuildProfile, StatusManagerFieldOffsets] | None:
+        resolved_cfg = self._resolve_identity_and_profile(session, game)
+        if resolved_cfg is None:
+            return None
+        ident, profile, offsets, mb = resolved_cfg
         if (
             self._cached_ident == ident
             and self._status_mgr
@@ -456,28 +465,12 @@ class NativeStatusBridge:
         self._field_offsets = offsets
         return slab_base, status_mgr, profile, offsets
 
-    def read_snapshot(self, session, game: dict[str, Any]) -> LiveStatusSnapshot | None:
-        """Read live StatusManager fields in a single ~0.4ms owned read inside an active packet."""
-        resolved = self._resolve(session, game)
-        if resolved is None:
-            return None
-        slab_base, status_mgr, profile, offsets = resolved
-        mb = session.module_base
-        read_span = max(offsets.read_size + 0x1B0, (status_mgr - slab_base) + offsets.read_size + 0x1B0)
-        try:
-            raw = session.read(status_mgr, offsets.read_size, mb + profile.pool_slab_rva, slab_base, read_span)
-        except PacketAnchorChanged:
-            self.invalidate()
-            if _packet_invalidated(session):
-                raise
-            return None
-        except (NativeReadError, ValueError):
-            self.invalidate()
-            return None
-        if len(raw) < offsets.min_read_size or struct.unpack_from('<Q', raw, 0)[0] != mb + profile.vtable_rva:
-            self.invalidate()
-            return None
-
+    @staticmethod
+    def _parse_raw_snapshot(
+        raw: bytes,
+        status_mgr: int,
+        offsets: StatusManagerFieldOffsets,
+    ) -> LiveStatusSnapshot:
         fb = raw[offsets.flags_base:offsets.flags_base + 56]
         flags = 0
         for i in range(32):
@@ -538,6 +531,116 @@ class NativeStatusBridge:
             oxygen=_clean_unit_float(oxygen_raw),
             health=_clean_unit_float(health_raw),
         )
+
+    def read_status_bundle(self, session, game: dict[str, Any]) -> tuple[bool, LiveStatusSnapshot | None]:
+        """Read StatusManager in one collector bundle round-trip when supported."""
+        resolved_cfg = self._resolve_identity_and_profile(session, game)
+        if resolved_cfg is None:
+            return True, None
+        ident, profile, offsets, mb = resolved_cfg
+        expected_vt = mb + profile.vtable_rva
+
+        if (
+            self._cached_ident == ident
+            and self._status_mgr
+            and self._profile == profile
+            and self._field_offsets == offsets
+        ):
+            slab_base = self._slab_base
+            status_mgr = self._status_mgr
+            read_span = max(offsets.read_size + 0x1B0, (status_mgr - slab_base) + offsets.read_size + 0x1B0)
+            try:
+                res = session.bundle(
+                    4,
+                    400,
+                    [{
+                        'op': 'read',
+                        'address': status_mgr,
+                        'size': offsets.read_size,
+                        'owner_slot': mb + profile.pool_slab_rva,
+                        'expected_owner': slab_base,
+                        'span': read_span,
+                    }],
+                    fast=True,
+                )
+            except PacketAnchorChanged:
+                self.invalidate()
+                raise
+            except (NativeReadError, ValueError, KeyError, IndexError, struct.error):
+                self.invalidate()
+                return True, None
+            raw = res['results'][0]['bytes']
+            if len(raw) < offsets.min_read_size or struct.unpack_from('<Q', raw, 0)[0] != expected_vt:
+                self.invalidate()
+                return True, None
+            return True, self._parse_raw_snapshot(raw, status_mgr, offsets)
+
+        self.invalidate()
+        cold_span = offsets.read_size + profile.slab_instance_offset + 0x1B0
+        try:
+            res = session.bundle(
+                4,
+                400,
+                [
+                    {'op': 'module', 'rva': profile.pool_slab_rva, 'size': 8},
+                    {
+                        'op': 'read',
+                        'address': {'ref_op': 0, 'ref_item': 0, 'byte_off': 0, 'add': profile.slab_instance_offset},
+                        'size': offsets.read_size,
+                        'owner_slot': mb + profile.pool_slab_rva,
+                        'expected_owner': {'ref_op': 0, 'ref_item': 0, 'byte_off': 0, 'add': 0},
+                        'span': cold_span,
+                    },
+                ],
+                fast=True,
+            )
+        except PacketAnchorChanged:
+            raise
+        except (NativeReadError, ValueError, KeyError, IndexError, struct.error) as exc:
+            if getattr(exc, 'args', None) and exc.args[0] == 'absolute_read_requires_bounded_owner_anchor':
+                return True, None
+            return False, None
+        slab_bytes = res['results'][0]['bytes']
+        if len(slab_bytes) < 8:
+            return True, None
+        slab_base = struct.unpack('<Q', slab_bytes[:8])[0]
+        if not _is_plausible_user_ptr(slab_base):
+            return True, None
+        raw = res['results'][1]['bytes']
+        if len(raw) < offsets.min_read_size:
+            return True, None
+        if struct.unpack_from('<Q', raw, 0)[0] != expected_vt:
+            return False, None
+        status_mgr = slab_base + profile.slab_instance_offset
+        self._cached_ident = ident
+        self._slab_base = slab_base
+        self._status_mgr = status_mgr
+        self._profile = profile
+        self._field_offsets = offsets
+        return True, self._parse_raw_snapshot(raw, status_mgr, offsets)
+
+    def read_snapshot(self, session, game: dict[str, Any]) -> LiveStatusSnapshot | None:
+        """Read live StatusManager fields in a single ~0.4ms owned read inside an active packet."""
+        resolved = self._resolve(session, game)
+        if resolved is None:
+            return None
+        slab_base, status_mgr, profile, offsets = resolved
+        mb = session.module_base
+        read_span = max(offsets.read_size + 0x1B0, (status_mgr - slab_base) + offsets.read_size + 0x1B0)
+        try:
+            raw = session.read(status_mgr, offsets.read_size, mb + profile.pool_slab_rva, slab_base, read_span)
+        except PacketAnchorChanged:
+            self.invalidate()
+            if _packet_invalidated(session):
+                raise
+            return None
+        except (NativeReadError, ValueError):
+            self.invalidate()
+            return None
+        if len(raw) < offsets.min_read_size or struct.unpack_from('<Q', raw, 0)[0] != mb + profile.vtable_rva:
+            self.invalidate()
+            return None
+        return self._parse_raw_snapshot(raw, status_mgr, offsets)
 
     def read_etds_subsystems(self, session, game: dict[str, Any]) -> dict[str, int] | None:
         """Read 1-hop live subsystem interface pointers from ExternalToolsDataStore (+0x208..+0x5F0)."""
