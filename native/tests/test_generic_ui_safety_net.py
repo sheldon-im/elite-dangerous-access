@@ -361,10 +361,10 @@ class TestConditionalGenericUiRootSelect(unittest.TestCase):
             chosen = _select_active_root(io, module_base, gui_focus=gui_focus, cache=cache)
         return chosen, io, probed_chains
 
-    def test_generic_ui_conditional_across_gui_focus_1_to_4_and_6_to_11(self) -> None:
+    def test_generic_ui_conditional_on_none_0_5_and_fail_closed_on_1_to_4_and_6_to_11(self) -> None:
         hit = {'control_class': 'core.components::Button', 'texts': ('Apply',)}
-        for gf in (1, 2, 3, 4, 6, 7, 8, 9, 10, 11):
-            with self.subTest(gui_focus=gf):
+        for gf in (None, 0, 5):
+            with self.subTest(allowed_gui_focus=gf):
                 chosen, io, _probed = self._run_root_select(
                     {0x1000: ('CustomOperationsPanelApp', True, False, True)},
                     gui_focus=gf,
@@ -383,7 +383,17 @@ class TestConditionalGenericUiRootSelect(unittest.TestCase):
                 )
                 self.assertIsNone(chosen_no_focus)
 
-    def test_map_ui_and_registered_roots_never_displaced_even_with_null_focus_manager(self) -> None:
+        # Cockpit panels (1..4), maps (6..8), FSS/SAA (9..10), and Codex (11) stay strictly fail-closed.
+        for gf in (1, 2, 3, 4, 6, 7, 8, 9, 10, 11):
+            with self.subTest(blocked_gui_focus=gf):
+                chosen_blocked, _io3, _p3 = self._run_root_select(
+                    {0x1000: ('CustomOperationsPanelApp', True, False, True)},
+                    gui_focus=gf,
+                    live_focus_by_cls={'CustomOperationsPanelApp': hit},
+                )
+                self.assertIsNone(chosen_blocked)
+
+    def test_map_ui_and_cockpit_codex_never_displaced_and_unfocused_backdrop_falls_through(self) -> None:
         hit = {'control_class': 'core.components::Button', 'texts': ('Claim',)}
         for gf in (6, 7, 8):
             with self.subTest(gui_focus=gf):
@@ -404,7 +414,6 @@ class TestConditionalGenericUiRootSelect(unittest.TestCase):
             (2, 'CockpitExternalPanelApp'),
             (3, 'ChatWindowApp'),
             (4, 'RolePanel3App'),
-            (5, 'StationMenu2App'),
             (11, 'CodexApp'),
         ):
             with self.subTest(gui_focus=gf, reg_cls=reg_cls):
@@ -418,6 +427,38 @@ class TestConditionalGenericUiRootSelect(unittest.TestCase):
                 )
                 self.assertIsNotNone(chosen)
                 self.assertEqual(chosen[1], reg_cls)
+
+        # In GuiFocus in (None, 0, 5), unfocused backdrop (MainMenuApp / Elite4CockpitServicesPanelApp)
+        # yields to a focused generic_ui overlay, and falls back to first_registered if none has focus.
+        for gf, backdrop_cls in (
+            (None, 'MainMenuApp'),
+            (0, 'MainMenuApp'),
+            (5, 'Elite4CockpitServicesPanelApp'),
+        ):
+            with self.subTest(fallthrough_gf=gf, backdrop_cls=backdrop_cls):
+                chosen_ft, io_ft, _p = self._run_root_select(
+                    {
+                        0x1000: (backdrop_cls, True, False, True),
+                        0x2000: ('StarportRosterLoungeApp', True, False, True),
+                    },
+                    gui_focus=gf,
+                    live_focus_by_cls={backdrop_cls: None, 'StarportRosterLoungeApp': hit},
+                )
+                self.assertIsNotNone(chosen_ft)
+                self.assertEqual(chosen_ft[1], 'StarportRosterLoungeApp')
+                self.assertEqual(chosen_ft[2], 'generic_ui')
+                self.assertEqual(getattr(io_ft, '_pre_extracted_focus_hit', None), hit)
+
+                chosen_reg, _io_reg, _p2 = self._run_root_select(
+                    {
+                        0x1000: (backdrop_cls, True, False, True),
+                        0x2000: ('StarportRosterLoungeApp', True, False, True),
+                    },
+                    gui_focus=gf,
+                    live_focus_by_cls={backdrop_cls: None, 'StarportRosterLoungeApp': None},
+                )
+                self.assertIsNotNone(chosen_reg)
+                self.assertEqual(chosen_reg[1], backdrop_cls)
 
     def test_non_ui_hud_apps_blocked_across_fss_saa_map_and_all_new_overlays(self) -> None:
         hit = {'control_class': 'core.components::Button', 'texts': ('ShouldNotSpeak',)}
@@ -436,46 +477,66 @@ class TestConditionalGenericUiRootSelect(unittest.TestCase):
                 self.assertIsNone(chosen)
 
         for hud_cls in _NEW_NON_UI_HUD_APPS:
-            with self.subTest(hud_cls=hud_cls):
-                chosen, _io, _p = self._run_root_select(
-                    {0x1000: (hud_cls, True, False, True)},
-                    gui_focus=0,
-                    live_focus_by_cls={hud_cls: hit},
-                )
-                self.assertIsNone(chosen)
+            for gf in (None, 0, 5):
+                with self.subTest(hud_cls=hud_cls, gui_focus=gf):
+                    chosen, _io, _p = self._run_root_select(
+                        {0x1000: (hud_cls, True, False, True)},
+                        gui_focus=gf,
+                        live_focus_by_cls={hud_cls: hit},
+                    )
+                    self.assertIsNone(chosen)
 
-        # Cached NON_UI_HUD_APPS at GuiFocus=9/10 must be pre-skipped without chain probing.
-        cache = UISessionCache(0x140000000)
-        cache.set_resource_class(0x1000, 'FssHUDApp', 0x1100, holder_addr=0xB000)
-        chosen, _io, probed = self._run_root_select(
+        # Cached NON_UI_HUD_APPS at GuiFocus=2 must be pre-skipped without chain probing,
+        # and at GuiFocus=5 behind an open StationMenu2App must break without chain probing.
+        cache_cockpit = UISessionCache(0x140000000)
+        cache_cockpit.set_resource_class(0x1000, 'FssHUDApp', 0x1100, holder_addr=0xB000)
+        chosen_c, _io_c, probed_c = self._run_root_select(
             {0x1000: ('FssHUDApp', True, False, True)},
-            gui_focus=9,
+            gui_focus=2,
             live_focus_by_cls={'FssHUDApp': hit},
-            cache=cache,
+            cache=cache_cockpit,
         )
-        self.assertIsNone(chosen)
-        self.assertEqual(probed, [])
+        self.assertIsNone(chosen_c)
+        self.assertEqual(probed_c, [])
 
-    def test_higher_checks_tracks_closed_generic_peer_in_expanded_gui_focus(self) -> None:
-        cache = UISessionCache(0x140000000)
-        hit = {'control_class': 'core.components::Button', 'texts': ('Plot',)}
-        chosen, _io, _p = self._run_root_select(
+        cache_saa = UISessionCache(0x140000000)
+        cache_saa.set_resource_class(0x1000, 'SaaHUDApp', 0x1100, holder_addr=0xB000)
+        cache_saa.set_resource_class(0x2000, 'StationMenu2App', 0x1200, holder_addr=0xC000)
+        chosen_s, _io_s, probed_s = self._run_root_select(
             {
-                0x1000: ('MapUIApp', True, False, True),
-                0x2000: ('CustomRouteModalApp', False, False, True),
+                0x1000: ('SaaHUDApp', True, False, True),
+                0x2000: ('StationMenu2App', True, False, True),
             },
-            gui_focus=6,
-            live_focus_by_cls={'MapUIApp': hit, 'CustomRouteModalApp': None},
-            cache=cache,
-            batched=True,
+            gui_focus=5,
+            live_focus_by_cls={'SaaHUDApp': hit, 'StationMenu2App': hit},
+            cache=cache_saa,
         )
-        self.assertIsNotNone(chosen)
-        self.assertEqual(chosen[1], 'MapUIApp')
-        self.assertIsNotNone(cache.active_root_fast)
-        self.assertEqual(
-            [hc['resource'] for hc in cache.active_root_fast['higher_prio_checks']],
-            [0x2000],
-        )
+        self.assertIsNotNone(chosen_s)
+        self.assertEqual(chosen_s[1], 'StationMenu2App')
+        self.assertNotIn(0x1000, probed_s)
+
+    def test_higher_checks_tracks_closed_generic_peer_in_none_0_5(self) -> None:
+        hit = {'control_class': 'core.components::Button', 'texts': ('Continue',)}
+        for gf, reg_cls in ((0, 'MainMenuApp'), (5, 'StationMenu2App')):
+            with self.subTest(gui_focus=gf, reg_cls=reg_cls):
+                cache = UISessionCache(0x140000000)
+                chosen, _io, _p = self._run_root_select(
+                    {
+                        0x1000: (reg_cls, True, False, True),
+                        0x2000: ('CustomRouteModalApp', False, False, True),
+                    },
+                    gui_focus=gf,
+                    live_focus_by_cls={reg_cls: hit, 'CustomRouteModalApp': None},
+                    cache=cache,
+                    batched=True,
+                )
+                self.assertIsNotNone(chosen)
+                self.assertEqual(chosen[1], reg_cls)
+                self.assertIsNotNone(cache.active_root_fast)
+                self.assertEqual(
+                    [hc['resource'] for hc in cache.active_root_fast['higher_prio_checks']],
+                    [0x2000],
+                )
 
 
 class TestHypothesisCBoundedReflection(unittest.TestCase):

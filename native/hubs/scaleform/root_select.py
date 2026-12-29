@@ -39,11 +39,6 @@ from native.hubs.scaleform.constants import BUTTON_GROUP_VTABLE_RVA
 from native.hubs.scaleform.scheduler_discovery import read_ui_scheduler_components
 
 
-def _allows_generic_ui(gui_focus: int | None) -> bool:
-    """Return True for GuiFocus None and 0..11 (always gated by NON_UI_HUD_APPS and ROOT_PRIORITY)."""
-    return gui_focus is None or (type(gui_focus) is int and 0 <= gui_focus <= 11)
-
-
 def _is_chat_overlay_active(
     graph: DiscoveryPacket,
     root: dict,
@@ -377,7 +372,7 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
         stop_on_cockpit: bool = False,
         fallback_frontend: bool = False,
     ):
-        allow_generic_ui = (not stop_on_cockpit) and _allows_generic_ui(gui_focus)
+        allow_generic_ui = (not stop_on_cockpit) and (gui_focus in (None, 0, 5))
         if cache is not None and len(rows) > 1:
             if stop_on_cockpit and target_cockpit is not None:
                 # Check resources previously seen as target_cockpit first, then unseen,
@@ -441,11 +436,12 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                             continue
                     elif spec_pre is None:
                         # Known non-UI HUD app (rank == 5): stop once a valid open root is found,
-                        # and skip cached non-UI HUD overlays (or disallowed generic_ui) without probing.
+                        # and skip in primary_rows when a cockpit panel (gui_focus 1..4) is active.
                         if cached_pre in NON_UI_HUD_APPS or not allow_generic_ui:
                             if candidates:
                                 break
-                            continue
+                            if gui_focus in (1, 2, 3, 4):
+                                continue
                     elif spec_pre[1] == 'map_ui' and gui_focus is not None and gui_focus not in (6, 7, 8):
                         continue
                     elif gui_focus in (1, 2, 3, 4):
@@ -546,11 +542,12 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
         if not candidates:
             return None
         candidates.sort(key=lambda item: (item[0], 0 if item[2] != 'station_service' else 1))
+        has_generic = any(item[2] == 'generic_ui' for item in candidates)
+        if not has_generic or candidates[0][0] == 0:
+            return candidates[0]
+        # Fail-closed live-focus ordering when an unregistered generic_ui root competes with
+        # background prio>=2 roots (e.g. Elite4CockpitServicesPanelApp open behind a station app).
         first_registered = candidates[0] if candidates[0][2] != 'generic_ui' else None
-        if first_registered is not None:
-            return first_registered
-        # Fail-closed live-focus gate when only unregistered generic_ui candidates matched
-        # (never displaces MapUIApp, cockpit panels, CodexApp, or StationMenu2App).
         for cand in candidates:
             _cp, c_cls, _ck, _cl, c_graph, c_chain, c_root = cand
             c_res = number(c_chain['resource']) if 'resource' in c_chain else None
@@ -563,7 +560,7 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                 except Exception:
                     pass
                 return cand
-        return None
+        return first_registered
 
     chosen = _scan(primary_rows)
     if chosen is None and target_cockpit is not None:
@@ -605,13 +602,10 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                             break
                         p_spec = ROOT_PRIORITY.get(p_cls)
                         if p_spec is None:
-                            if p_cls not in NON_UI_HUD_APPS and c_prio >= 1 and _allows_generic_ui(gui_focus):
+                            if p_cls not in NON_UI_HUD_APPS and c_prio >= 1 and gui_focus in (None, 0, 5):
                                 hc = checked_closed_roots.get(p_res)
                                 if hc is not None:
                                     higher_checks.append(hc)
-                                elif c_kind == 'generic_ui':
-                                    can_cache = False
-                                    break
                             continue
                         p_prio, p_kind, _p_lbl = p_spec
                         if p_kind == 'cockpit_panel' and p_cls != target_cockpit:
@@ -626,6 +620,8 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                             if (p_kind == 'station_service' and c_kind == 'station_service'
                                     and c_prio == 2 and p_prio == 2
                                     and gui_focus in (5, 6, 7, 8, 11)):
+                                continue
+                            if c_kind == 'generic_ui' and p_kind == 'station_menu' and gui_focus == 5:
                                 continue
                             if p_kind == 'chat_overlay':
                                 if gui_focus in (1, 2, 4, 5, 6, 7, 8, 11):
