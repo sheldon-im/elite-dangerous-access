@@ -13,6 +13,7 @@ from ..galaxy_map_focus import (
     format_map_edge_cue,
     format_zone_switch_result,
     resolve_map_ui_nav_bindings,
+    should_reenter_map_subpanel_on_down,
 )
 from ..galaxy_map_review import register_galaxy_map_review_surfaces
 from ..galaxy_map_snap import GalaxyMapSnapAssist, format_snap_result
@@ -272,7 +273,13 @@ class GalaxyMapRuntimeMixin:
 
         nav = resolve_map_ui_nav_bindings(getattr(self, 'bindings', None))
         block_up, block_down, block_right = extract_boundary_from_snapshot(snap)
-        guard_active = bool(zone not in ('map_canvas', 'popup', None) and not snap_running and not focus_running)
+        reenter_down = should_reenter_map_subpanel_on_down(snap)
+        guard_active = bool(
+            zone not in ('map_canvas', 'popup', None)
+            and not getattr(snap, 'is_wait_state', False)
+            and not snap_running
+            and not focus_running
+        )
         tab_enabled = bool(not is_editing and zone != 'popup')
         now_mono = time.monotonic()
         last_sig = getattr(self, '_last_map_focus_guard_sig', None)
@@ -282,6 +289,7 @@ class GalaxyMapRuntimeMixin:
             block_up,
             block_down,
             block_right,
+            reenter_down,
             nav['up_vks'],
             nav['down_vks'],
             nav['left_vks'],
@@ -296,6 +304,7 @@ class GalaxyMapRuntimeMixin:
                 block_up=block_up,
                 block_down=block_down,
                 block_right=block_right,
+                reenter_down=reenter_down,
                 up_vks=nav['up_vks'],
                 down_vks=nav['down_vks'],
                 left_vks=nav['left_vks'],
@@ -391,6 +400,21 @@ class GalaxyMapRuntimeMixin:
             ctrl = self._ensure_map_focus_controller()
             direction = -1 if cmd == 'map_zone_prev' else 1
             ctrl.start_zone_switch(direction, snapshot=snap, bindings=getattr(self, 'bindings', None))
+            self.state['galaxy_map_focus'] = ctrl.status()
+            return
+
+        if cmd == 'map_subpanel_enter':
+            self._cancel_galaxy_map_snap(silent=True)
+            provider = getattr(self, 'provider', None)
+            snap = None
+            if provider is not None and callable(getattr(provider, 'current_focus_snapshot', None)):
+                try:
+                    pair = provider.current_focus_snapshot()
+                    snap = pair[0] if isinstance(pair, tuple) and len(pair) == 2 else pair
+                except Exception:
+                    snap = None
+            ctrl = self._ensure_map_focus_controller()
+            ctrl.start_subpanel_reentry(snapshot=snap, bindings=getattr(self, 'bindings', None))
             self.state['galaxy_map_focus'] = ctrl.status()
             return
 
