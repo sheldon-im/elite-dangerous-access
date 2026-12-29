@@ -707,6 +707,8 @@ class ProximityAudioBeacon:
             self._celestial_audio_mode = norm
             if norm == 'off' or (norm == 'emergency_only' and self._star_evasion_urgency < 2):
                 self._star_evasion_urgency = 0
+                self._star_evasion_pan = 0.0
+                self._star_evasion_pitch_bend = 1.0
                 self._star_evasion_cue_kind = None
                 self._star_evasion_period_s = None
                 prev_eff = self._effective_level
@@ -733,19 +735,29 @@ class ProximityAudioBeacon:
         with self._cond:
             if self._closed:
                 return False
-            if self._celestial_audio_mode == 'off' or (self._celestial_audio_mode == 'emergency_only' and lvl < 2):
-                return self.update_star_evasion(active=False, behind_safe=True, suppressed=False)
             prev_eff = self._effective_level
             prev_urg = self._star_evasion_urgency
-            self._suppressed = False
-            self._star_evasion_urgency = max(1, lvl)
-            self._star_evasion_pan = max(-1.0, min(1.0, pan)) if math.isfinite(pan) else 0.0
-            self._star_evasion_pitch_bend = max(0.70, min(1.42, pitch)) if math.isfinite(pitch) else 1.0
-            self._star_evasion_period_s = period_s
-            self._star_evasion_cue_kind = 'evade'
+            if self._celestial_audio_mode == 'off' or (self._celestial_audio_mode == 'emergency_only' and lvl < 2):
+                self._star_evasion_urgency = 0
+                self._star_evasion_pan = 0.0
+                self._star_evasion_pitch_bend = 1.0
+                self._star_evasion_period_s = None
+                self._star_evasion_cue_kind = None
+            else:
+                self._suppressed = False
+                self._star_evasion_urgency = max(1, lvl)
+                self._star_evasion_pan = max(-1.0, min(1.0, pan)) if math.isfinite(pan) else 0.0
+                self._star_evasion_pitch_bend = max(0.70, min(1.42, pitch)) if math.isfinite(pitch) else 1.0
+                self._star_evasion_period_s = period_s
+                self._star_evasion_cue_kind = 'evade'
             new_eff = self._compute_effective_level_locked()
             self._effective_level = new_eff
-            star_live = bool(new_eff > 0 and self._evasion_cue_kind is None and self._backend_error is None)
+            star_live = bool(
+                new_eff > 0
+                and self._evasion_cue_kind is None
+                and self._star_evasion_cue_kind is not None
+                and self._backend_error is None
+            )
             if new_eff == 0:
                 self._last_tick_at = None
                 need_silence = (prev_eff > 0) or (self._backend is not None)
@@ -777,11 +789,7 @@ class ProximityAudioBeacon:
         Steers the pilot away from the star until ``behind_safe=True`` silences the turn cue.
         Returns True when star evasion audio is actively driving ticks.
         """
-        mode_blocks = (
-            self._celestial_audio_mode == 'off'
-            or (self._celestial_audio_mode == 'emergency_only' and int(urgency or 1) < 2)
-        )
-        params = None if (suppressed or mode_blocks) else compute_star_evasion_audio_params(
+        params = None if suppressed else compute_star_evasion_audio_params(
             active=active,
             escape_local_ruf=escape_local_ruf,
             escape_direction_code=escape_direction_code,
@@ -796,18 +804,23 @@ class ProximityAudioBeacon:
                 return False
             prev_eff = self._effective_level
             prev_urg = self._star_evasion_urgency
+            mode_blocks = (
+                self._celestial_audio_mode == 'off'
+                or (self._celestial_audio_mode == 'emergency_only' and int(urgency or 1) < 2)
+            )
+            eff_params = None if mode_blocks else params
             if suppressed:
                 self._suppressed = True
-            elif params is not None:
+            elif eff_params is not None:
                 self._suppressed = False
-            if params is None:
+            if eff_params is None:
                 self._star_evasion_urgency = 0
                 self._star_evasion_pan = 0.0
                 self._star_evasion_pitch_bend = 1.0
                 self._star_evasion_period_s = None
                 self._star_evasion_cue_kind = None
             else:
-                pan, pitch_bend, period_s, cue_kind = params
+                pan, pitch_bend, period_s, cue_kind = eff_params
                 self._star_evasion_urgency = max(1, int(urgency or 1))
                 self._star_evasion_pan = pan
                 self._star_evasion_pitch_bend = pitch_bend
