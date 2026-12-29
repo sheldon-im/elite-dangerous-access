@@ -305,7 +305,12 @@ class FssGuide:
             return  # while the screen shows what was found, the next one can wait
         wanted = self._wanted()
         if not wanted:
-            return  # keep the target: the tuner has only gone past it, or is on a type that has nothing left
+            # Keep the target when the tuner is only a little off its place, or when it is centred and the
+            # pilot is told which way to tune. Moved far away to another type, the old target would mislead.
+            if (self._target is not None and not self._centred
+                    and abs(self._tuner - self._tunings[self._target]) > FAR_TUNING):
+                self._target = None
+            return
         off = {i: angle_deg(view.forward, self._signals[i]) for i in wanted}
         exact = [i for i in wanted if self._matches(i)] or wanted
         keep = self._target in off

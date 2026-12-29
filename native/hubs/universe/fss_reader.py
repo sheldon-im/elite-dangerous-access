@@ -65,6 +65,9 @@ _MATRIX = 0x1A0       # in the camera object: rows right, up, forward, each 3 fl
 _COVERS = 0x380
 _ROOT_CLASS = 'FssHUDApp'
 _REOPENED_SECONDS = 3.0  # without a reading for this long, the screen may have been closed in between
+# In a crowded system the game takes signals out of the list and puts them back as the view moves, with the same
+# ids. One that is not found is kept for this long after it was last in the list, so the guide keeps its target.
+_KEPT_SECONDS = 30.0
 
 Vec3 = tuple[float, float, float]
 
@@ -150,11 +153,13 @@ class FssSignals:
         self.tunings: dict[int, float] = {}
         self.bodies: set[int] = set()  # one can drop out of the list for a while, so they are collected
         self.unreadable: tuple[str, ...] = ()
+        self._kept: dict[int, tuple[FssSignal, float]] = {}  # each one not found yet, and when it was last listed
 
     def update(self, session: Any, system: int, system_slot: int, recipe: FssRecipe) -> None:
         now = time.monotonic()
         if now - self._last > _REOPENED_SECONDS:  # ids can stand for other signals now
             self._tried, self.unfound, self.tunings, self.bodies, self.unreadable = 0.0, None, {}, set(), ()
+            self._kept = {}
         self._last = now
         if now - self._tried < _REFRESH_SECONDS:
             return
@@ -166,8 +171,14 @@ class FssSignals:
         signals = {row.ident: row for row in rows if isinstance(row, FssSignal)}
         self.unreadable = tuple(row for row in rows if isinstance(row, str))
         self.bodies |= {ident for ident, row in signals.items() if row.is_body}
-        self.unfound = tuple((ident, row.direction) for ident, row in signals.items() if not row.found)
-        self.tunings = {ident: signals[ident].tuning for ident, _direction in self.unfound}
+        for ident, row in signals.items():
+            if row.found:
+                self._kept.pop(ident, None)  # found: gone at once, so that no target is left behind
+            else:
+                self._kept[ident] = (row, now)
+        self._kept = {ident: kept for ident, kept in self._kept.items() if now - kept[1] <= _KEPT_SECONDS}
+        self.unfound = tuple((ident, row.direction) for ident, (row, _seen) in self._kept.items())
+        self.tunings = {ident: row.tuning for ident, (row, _seen) in self._kept.items()}
 
     @staticmethod
     def _system_slots(session: Any, system: int, slot: int, vtable: int) -> dict[int, int]:

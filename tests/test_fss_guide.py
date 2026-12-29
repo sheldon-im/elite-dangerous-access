@@ -191,6 +191,32 @@ class SystemListTests(unittest.TestCase):
             clock[0] += 30.0
             self.assertIsNone(fss_bridge.read_fss_state(self.session, known).unfound)
 
+    def test_a_signal_that_drops_out_of_the_list_is_kept_until_it_is_found(self):
+        """Issue #119: in a crowded system the game list lost and regained signals as the view moved."""
+        for i in range(2):
+            struct.pack_into('<3B', self.session.memory[self.OBJECTS + i * 0x1000], 0x1C, 1, 0, 0)
+            struct.pack_into('<3d', self.session.memory[self.OBJECTS + i * 0x1000], 0x20, 0.0, 0.0, 5e11)
+        head, clock = self.session.memory[self.SYSTEM], [100.0]
+
+        def read(listed, seconds=1.0):
+            struct.pack_into('<Q', head, 0x290, listed)
+            clock[0] += seconds
+            known._tried = 0.0
+            got = fss_bridge.read_fss_state(self.session, known)
+            return sorted(dict(got.unfound)), sorted(got.tunings)
+
+        with mock.patch.object(fss_bridge.time, 'monotonic', lambda: clock[0]):
+            known = fss_bridge.FssSignals()
+            self.assertEqual(read(20), ([1000, 1001], [1000, 1001]))
+            self.assertEqual(read(1), ([1000, 1001], [1000, 1001]))  # out of the list for a while
+            self.session.memory[self.OBJECTS + 0x1000][0x1D] = 1
+            self.assertEqual(read(20), ([1000], [1000]))  # found: gone at once
+            self.session.memory[self.OBJECTS + 0x1000][0x1D] = 0
+            self.assertEqual(read(20), ([1000, 1001], [1000, 1001]))
+            for _ in range(30):
+                self.assertEqual(read(1)[0], [1000, 1001])
+            self.assertEqual(read(1), ([1000], [1000]))  # out of the list for too long
+
     def test_another_object_or_a_mad_count_is_not_used(self):
         for offset, value in ((0, 1), (0x290, 1 << 40), (0x290, 0), (0x298, 3)):
             with self.subTest(offset=offset, value=value):
@@ -381,6 +407,20 @@ class GuideTests(unittest.TestCase):
                 self.assertEqual(self.guide.target, 1)
                 self.assertEqual(self._look(view(), both, 0.2, 0.47, places), [])  # only once the tuner rests
                 self.assertEqual(self._look(view(), both, 2.0, 0.47, places), [line])
+
+    def test_tuning_far_away_lets_go_of_a_target_that_is_not_centred(self):
+        """Issue #119: the tuner went to the gas giants, and the beacon stayed on an icy body for a minute."""
+        both, places = {60: self.ICY, 5: view(-90, 0).forward}, {60: 0.47, 5: 0.80}
+        for lang in ('en', 'ko'):
+            with self.subTest(lang), use_language(lang):
+                self.setUp()
+                self._look(view(), both, 2.0, 0.475, places)
+                self.assertEqual((self.guide.target, self.guide.state()['centred']), (60, False))
+                self._look(view(), both, 1.0, 0.44, places)  # only a little off: the tuner went past it
+                self.assertEqual(self.guide.target, 60)
+                self.assertEqual(self._look(view(), both, 1.0, 0.99, places), [])
+                self.assertIsNone(self.guide.target)
+                self.assertIsNone(self.beacon.update_compass.call_args.args[0])
 
     def test_no_target_while_the_tuner_is_on_nothing(self):
         self.assertEqual(self._look(view(), {1: view(5, 0).forward}, 2.0, 0.7, {1: 0.01}), [])
