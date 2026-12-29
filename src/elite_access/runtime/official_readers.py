@@ -23,6 +23,12 @@ _COMPANIONS: tuple[tuple[str, str, str, str], ...] = (
     ('Cargo', 'cargo', 'Cargo.json', 'Cargo'),
     ('NavRoute', 'nav_route', 'NavRoute.json', 'NavRoute'),
     ('ModulesInfo', 'modules_info', 'ModulesInfo.json', 'ModuleInfo'),
+    ('Market', 'market', 'Market.json', 'Market'),
+    ('Outfitting', 'outfitting', 'Outfitting.json', 'Outfitting'),
+    ('Shipyard', 'shipyard', 'Shipyard.json', 'Shipyard'),
+    ('FCMaterials', 'fc_materials', 'FCMaterials.json', 'FCMaterials'),
+    ('Backpack', 'backpack', 'Backpack.json', 'Backpack'),
+    ('ShipLocker', 'ship_locker', 'ShipLocker.json', 'ShipLocker'),
 )
 
 
