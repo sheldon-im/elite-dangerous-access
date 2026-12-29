@@ -20,12 +20,21 @@ import threading
 import time
 from typing import Any, Callable
 
+from ._beacon_math import (
+    DEFAULT_AUDIO_TICK_S,
+    exp_smoothing_alpha,
+    resolve_inverted_roll_sign,
+    roll_guidance_pan_ramp,
+    semitone_pitch_bend,
+)
 from .spatial_beacon import (
     SAMPLE_RATE,
     _encode_wav_mono,
     acquire_synthizer_context,
     release_synthizer_context,
 )
+
+_UNSET = object()
 
 HORIZON_BASE_HZ = 330
 LEVEL_ENTER_DEG = 3.0
@@ -35,6 +44,12 @@ HORIZON_MAX_GAIN = 0.36
 HORIZON_CHIME_GAIN = 0.58
 STALE_TIMEOUT_NS = 2_500_000_000
 INVERTED_TREMOLO_HZ = 4.2
+
+# Frame-rate-independent exponential smoothing time constants (matched to 60 Hz feel).
+_TAU_HORIZON_GAIN_ATTACK_S = 0.051
+_TAU_HORIZON_GAIN_DECAY_S = 0.067
+_TAU_HORIZON_PAN_S = 0.051
+_TAU_HORIZON_PITCH_S = 0.061
 
 
 def synth_soft_sine_tone(
@@ -105,44 +120,53 @@ def compute_roll_guidance_pan(
     roll_deg: float | None,
     *,
     level_enter_deg: float = LEVEL_ENTER_DEG,
+    committed_inverted_pan_sign: float | None = None,
 ) -> float:
     """Map ship roll angle (-180..+180] to 1A guidance stereo pan (-1.0 left .. +1.0 right).
 
     Positive roll_deg means the ship is banked right (right wing down), so the pilot
     must roll LEFT to return to level -> pan LEFT (< 0.0).
     Negative roll_deg means banked left -> pilot must roll RIGHT -> pan RIGHT (> 0.0).
-    Across the inverted hemisphere (|roll| > 90 deg), keeps full-strength pan (1.0)
+    Across the inverted hemisphere (|roll| >= 90 deg), keeps full-strength pan (1.0)
     toward the shortest roll back to upright so 180 deg never collapses to center.
+    Uses a continuous C0 ramp from ``level_enter_deg`` to avoid a step snap.
     """
-    if roll_deg is None or not math.isfinite(roll_deg):
-        return 0.0
-    mag_deg = abs(float(roll_deg))
-    if mag_deg <= level_enter_deg:
-        return 0.0
-    direction = -1.0 if roll_deg > 0.0 else 1.0
-    if mag_deg >= 90.0:
-        return direction
-    span = max(1.0, 90.0 - level_enter_deg)
-    norm = min(1.0, (mag_deg - level_enter_deg) / span)
-    pan_mag = 0.22 + 0.78 * (norm ** 0.70)
-    return max(-1.0, min(1.0, direction * pan_mag))
+    return roll_guidance_pan_ramp(
+        roll_deg,
+        level_enter_deg=level_enter_deg,
+        committed_inverted_pan_sign=committed_inverted_pan_sign,
+    )
 
 
 def compute_pitch_guidance_bend(
     pitch_deg: float | None,
     *,
     target_pitch_deg: float = 0.0,
+    pitch_band: tuple[float, float] | None = None,
 ) -> float:
-    """Map pitch error (-90..+90 deg) to smooth pure-sine pitch_bend (0.66 .. 1.50)."""
-    if pitch_deg is None or not math.isfinite(pitch_deg):
+    """Map pitch error (-90..+90 deg) to symmetric logarithmic semitone pitch_bend (+-7 st)."""
+    if pitch_deg is None or isinstance(pitch_deg, bool) or not math.isfinite(pitch_deg):
         return 1.0
-    err = max(-90.0, min(90.0, float(pitch_deg) - float(target_pitch_deg)))
-    if abs(err) < 0.75:
-        return 1.0
-    mag = (abs(err) / 90.0) ** 0.75
-    if err > 0.0:
-        return min(1.50, 1.0 + mag * 0.50)
-    return max(0.66, 1.0 - mag * 0.34)
+    p = float(pitch_deg)
+    if pitch_band is not None:
+        lo, hi = float(pitch_band[0]), float(pitch_band[1])
+        if lo <= p <= hi:
+            err = 0.0
+        elif p < lo:
+            err = p - lo
+        else:
+            err = p - hi
+    else:
+        err = p - float(target_pitch_deg)
+    return semitone_pitch_bend(
+        err,
+        max_deg=90.0,
+        max_semitones=7.0,
+        exponent=0.72,
+        deadzone_deg=0.75,
+        min_bend=0.65,
+        max_bend=1.52,
+    )
 
 
 class SynthizerHorizonBackend:
@@ -288,6 +312,7 @@ class HorizonAudioBeacon:
         self._enabled = False
         self._docked = False
         self._landed = False
+        self._suspended = False
         self._gui_focus: int | None = 0
         self._dashboard_open = False
         self._foreground = True
@@ -296,6 +321,8 @@ class HorizonAudioBeacon:
         self._pitch_deg: float | None = None
         self._roll_deg: float | None = None
         self._target_pitch_deg = 0.0
+        self._pitch_band: tuple[float, float] | None = None
+        self._inverted_pan_sign: float | None = None
         self._last_sample_ns: int | None = None
         self._has_been_tilted = False
         self._is_level = False
@@ -377,10 +404,37 @@ class HorizonAudioBeacon:
         return (
             not self._docked
             and not self._landed
+            and not self._suspended
             and not self._dashboard_open
             and self._foreground
             and self._gui_focus in (None, 0)
         )
+
+    def _pitch_error_deg_locked(self, pitch_deg: float | None) -> float:
+        if pitch_deg is None or not math.isfinite(pitch_deg):
+            return 0.0
+        p = float(pitch_deg)
+        if self._pitch_band is not None:
+            lo, hi = self._pitch_band
+            if lo <= p <= hi:
+                return 0.0
+            return abs(p - lo) if p < lo else abs(p - hi)
+        return abs(p - self._target_pitch_deg)
+
+    def _reevaluate_level_locked(self) -> None:
+        pitch_err = self._pitch_error_deg_locked(self._pitch_deg)
+        roll_err = abs(self._roll_deg) if self._roll_deg is not None else 0.0
+        if self._is_level:
+            if roll_err > self._level_exit_deg or pitch_err > self._level_exit_deg:
+                self._is_level = False
+                self._has_been_tilted = True
+        else:
+            if roll_err > self._level_enter_deg or pitch_err > self._level_enter_deg:
+                self._has_been_tilted = True
+            elif roll_err <= self._level_enter_deg and pitch_err <= self._level_enter_deg:
+                self._is_level = True
+                if self._has_been_tilted and self._enabled and self._context_allows_locked():
+                    self._pending_chime = True
 
     @property
     def enabled(self) -> bool:
@@ -393,6 +447,7 @@ class HorizonAudioBeacon:
             with self._cond:
                 self._enabled = False
                 self._pending_chime = False
+                self._inverted_pan_sign = None
                 self._cond.notify_all()
             return False
         with self._lock:
@@ -416,19 +471,45 @@ class HorizonAudioBeacon:
             cur = self._enabled
         return self.set_enabled(not cur)
 
-    def set_target_pitch(self, target_pitch_deg: float = 0.0) -> None:
+    def set_pitch_guidance(
+        self,
+        target_pitch_deg: float = 0.0,
+        *,
+        band_min_deg: float | None = None,
+        band_max_deg: float | None = None,
+    ) -> None:
+        """Set target pitch or optional safe pitch band (e.g. Glide corridor) and re-evaluate level."""
         clamped = max(-60.0, min(60.0, float(target_pitch_deg)))
+        band: tuple[float, float] | None = None
+        if (
+            band_min_deg is not None
+            and band_max_deg is not None
+            and not isinstance(band_min_deg, bool)
+            and not isinstance(band_max_deg, bool)
+            and math.isfinite(float(band_min_deg))
+            and math.isfinite(float(band_max_deg))
+        ):
+            b0 = max(-80.0, min(80.0, float(band_min_deg)))
+            b1 = max(-80.0, min(80.0, float(band_max_deg)))
+            band = (min(b0, b1), max(b0, b1))
         with self._cond:
-            if clamped != self._target_pitch_deg:
+            if clamped != self._target_pitch_deg or band != self._pitch_band:
                 self._target_pitch_deg = clamped
+                self._pitch_band = band
+                if self._orbital_active:
+                    self._reevaluate_level_locked()
                 self._cond.notify_all()
+
+    def set_target_pitch(self, target_pitch_deg: float = 0.0) -> None:
+        self.set_pitch_guidance(target_pitch_deg, band_min_deg=None, band_max_deg=None)
 
     def update_context(
         self,
         *,
         docked: bool | None = None,
         landed: bool | None = None,
-        gui_focus: int | None = None,
+        suspended: bool | None = None,
+        gui_focus: Any = _UNSET,
         dashboard_open: bool | None = None,
         foreground: bool | None = None,
     ) -> None:
@@ -436,6 +517,7 @@ class HorizonAudioBeacon:
             prev = (
                 self._docked,
                 self._landed,
+                self._suspended,
                 self._gui_focus,
                 self._dashboard_open,
                 self._foreground,
@@ -444,7 +526,9 @@ class HorizonAudioBeacon:
                 self._docked = bool(docked)
             if landed is not None:
                 self._landed = bool(landed)
-            if gui_focus is not None or docked is not None:
+            if suspended is not None:
+                self._suspended = bool(suspended)
+            if gui_focus is not _UNSET:
                 self._gui_focus = gui_focus
             if dashboard_open is not None:
                 self._dashboard_open = bool(dashboard_open)
@@ -453,11 +537,13 @@ class HorizonAudioBeacon:
             changed = (
                 self._docked,
                 self._landed,
+                self._suspended,
                 self._gui_focus,
                 self._dashboard_open,
                 self._foreground,
             ) != prev
             if not self._context_allows_locked():
+                self._inverted_pan_sign = None
                 if self._pending_chime or self._pending_terrain_chime:
                     self._pending_chime = False
                     self._pending_terrain_chime = False
@@ -481,6 +567,7 @@ class HorizonAudioBeacon:
                 self._orbital_active = False
                 self._pitch_deg = None
                 self._roll_deg = None
+                self._inverted_pan_sign = None
                 self._is_level = False
                 self._has_been_tilted = False
                 self._pending_chime = False
@@ -491,6 +578,7 @@ class HorizonAudioBeacon:
             roll = getattr(snapshot, 'roll_deg', None)
             if pitch is None and roll is None:
                 self._orbital_active = False
+                self._inverted_pan_sign = None
                 self._cond.notify_all()
                 return
 
@@ -498,21 +586,8 @@ class HorizonAudioBeacon:
             self._pitch_deg = float(pitch) if pitch is not None else None
             self._roll_deg = float(roll) if roll is not None else None
             self._last_sample_ns = ts
-
-            pitch_err = abs((self._pitch_deg or 0.0) - self._target_pitch_deg) if self._pitch_deg is not None else 0.0
-            roll_err = abs(self._roll_deg) if self._roll_deg is not None else 0.0
-
-            if self._is_level:
-                if roll_err > self._level_exit_deg or pitch_err > self._level_exit_deg:
-                    self._is_level = False
-                    self._has_been_tilted = True
-            else:
-                if roll_err > self._level_enter_deg or pitch_err > self._level_enter_deg:
-                    self._has_been_tilted = True
-                elif roll_err <= self._level_enter_deg and pitch_err <= self._level_enter_deg:
-                    self._is_level = True
-                    if self._has_been_tilted and self._enabled and self._context_allows_locked():
-                        self._pending_chime = True
+            self._inverted_pan_sign = resolve_inverted_roll_sign(self._roll_deg, self._inverted_pan_sign)
+            self._reevaluate_level_locked()
             if self._enabled and self._context_allows_locked():
                 self._ensure_thread_locked()
             self._cond.notify_all()
@@ -533,8 +608,16 @@ class HorizonAudioBeacon:
             self._pending_chime = False
             fire_chime = True
 
-        pan = compute_roll_guidance_pan(self._roll_deg, level_enter_deg=self._level_enter_deg)
-        pitch_bend = compute_pitch_guidance_bend(self._pitch_deg, target_pitch_deg=self._target_pitch_deg)
+        pan = compute_roll_guidance_pan(
+            self._roll_deg,
+            level_enter_deg=self._level_enter_deg,
+            committed_inverted_pan_sign=self._inverted_pan_sign,
+        )
+        pitch_bend = compute_pitch_guidance_bend(
+            self._pitch_deg,
+            target_pitch_deg=self._target_pitch_deg,
+            pitch_band=self._pitch_band,
+        )
 
         if self._is_level:
             return 0.0, 0.0, 1.0, fire_chime
@@ -547,8 +630,9 @@ class HorizonAudioBeacon:
             gain *= mod
         return pan, gain, pitch_bend, fire_chime
 
-    def step_once(self, *, now_ns: int | None = None) -> None:
+    def step_once(self, *, now_ns: int | None = None, dt_s: float | None = None) -> None:
         ts = time.monotonic_ns() if now_ns is None else int(now_ns)
+        dt = DEFAULT_AUDIO_TICK_S if dt_s is None else float(dt_s)
         with self._backend_lock:
             with self._lock:
                 need_init = (
@@ -574,10 +658,13 @@ class HorizonAudioBeacon:
                 if t_gain == 0.0 and self._cur_gain < 0.01:
                     self._cur_gain = 0.0
                 else:
-                    g_alpha = 0.28 if t_gain > self._cur_gain else 0.22
+                    gain_tau = _TAU_HORIZON_GAIN_ATTACK_S if t_gain > self._cur_gain else _TAU_HORIZON_GAIN_DECAY_S
+                    g_alpha = exp_smoothing_alpha(dt, gain_tau)
                     self._cur_gain += (t_gain - self._cur_gain) * g_alpha
-                self._cur_pan += (t_pan - self._cur_pan) * 0.28
-                self._cur_pitch += (t_pitch - self._cur_pitch) * 0.24
+                pan_alpha = exp_smoothing_alpha(dt, _TAU_HORIZON_PAN_S)
+                pitch_alpha = exp_smoothing_alpha(dt, _TAU_HORIZON_PITCH_S)
+                self._cur_pan += (t_pan - self._cur_pan) * pan_alpha
+                self._cur_pitch += (t_pitch - self._cur_pitch) * pitch_alpha
                 pan_out = self._cur_pan
                 gain_out = self._cur_gain
                 pitch_out = self._cur_pitch
@@ -603,25 +690,36 @@ class HorizonAudioBeacon:
                     self._cond.notify_all()
 
     def _audio_loop(self) -> None:
+        last_tick_mono: float | None = None
         while not self._stop.is_set():
+            was_parked = False
             with self._cond:
                 while not self._stop.is_set() and not self._should_tick_locked():
+                    was_parked = True
                     self._cond.wait(timeout=0.5)
                 if self._stop.is_set():
                     break
-            self.step_once()
-            self._stop.wait(1.0 / 60.0)
+            now_mono = time.monotonic()
+            if was_parked or last_tick_mono is None:
+                dt_s = DEFAULT_AUDIO_TICK_S
+            else:
+                dt_s = now_mono - last_tick_mono
+            last_tick_mono = now_mono
+            self.step_once(dt_s=dt_s)
+            self._stop.wait(DEFAULT_AUDIO_TICK_S)
 
     def status(self) -> dict[str, Any]:
         with self._lock:
             return {
                 'enabled': self._enabled,
+                'suspended': self._suspended,
                 'orbital_active': self._orbital_active,
                 'is_level': self._is_level,
                 'inverted': bool(self._roll_deg is not None and abs(self._roll_deg) > INVERTED_DEG),
                 'pitch_deg': self._pitch_deg,
                 'roll_deg': self._roll_deg,
                 'target_pitch_deg': self._target_pitch_deg,
+                'pitch_band': self._pitch_band,
                 'pan': round(self._cur_pan, 3),
                 'gain': round(self._cur_gain, 3),
                 'chime_count': self._chime_count,
@@ -634,6 +732,7 @@ class HorizonAudioBeacon:
             self._closed = True
             self._enabled = False
             self._orbital_active = False
+            self._inverted_pan_sign = None
             self._pending_chime = False
             self._pending_terrain_chime = False
             self._stop.set()

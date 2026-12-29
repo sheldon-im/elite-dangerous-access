@@ -125,7 +125,7 @@ class _FakePJA:
     def update_context(self, **kw) -> None:
         self.contexts.append(dict(kw))
 
-    def on_hyperspace_arrival(self, *, star_class=None, ship_name=None) -> bool:
+    def on_hyperspace_arrival(self, *, star_class=None, ship_name=None, journal_corroborated=None) -> bool:
         if self.contexts and self.contexts[-1].get('escape_vector_active'):
             return False
         self.arrivals.append((star_class, ship_name))
@@ -311,7 +311,7 @@ class PostJumpArrivalRegressionTests(unittest.TestCase):
             def update_context(self, **kw):
                 self.contexts.append(kw)
 
-            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None):
+            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None, journal_corroborated=None):
                 self.arrivals.append((star_class, ship_name))
                 self.active = True
                 return True
@@ -384,7 +384,7 @@ class PostJumpArrivalRegressionTests(unittest.TestCase):
             def update_context(self, **kw):
                 self.contexts.append(kw)
 
-            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None):
+            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None, journal_corroborated=None):
                 self.arrivals.append((star_class, ship_name))
                 self.active = True
                 return True
@@ -449,7 +449,7 @@ class PostJumpArrivalRegressionTests(unittest.TestCase):
             def update_context(self, **kw):
                 self.gui_focus = kw.get('gui_focus')
 
-            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None):
+            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None, journal_corroborated=None):
                 if self.gui_focus not in (None, 0):
                     return False
                 self.arrivals.append((star_class, ship_name))
@@ -498,7 +498,7 @@ class PostJumpArrivalRegressionTests(unittest.TestCase):
             def update_context(self, **kw):
                 self.contexts.append(kw)
 
-            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None):
+            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None, journal_corroborated=None):
                 if self.active:
                     return False
                 self.arrivals.append((star_class, ship_name))
@@ -552,7 +552,7 @@ class PostJumpArrivalRegressionTests(unittest.TestCase):
             def update_context(self, **kw):
                 self.contexts.append(kw)
 
-            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None):
+            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None, journal_corroborated=None):
                 self.arrivals.append((star_class, ship_name))
                 self.active = True
                 return True
@@ -598,7 +598,7 @@ class PostJumpArrivalRegressionTests(unittest.TestCase):
             def update_context(self, **kw):
                 self.contexts.append(kw)
 
-            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None):
+            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None, journal_corroborated=None):
                 if self.contexts[-1].get('escape_vector_active'):
                     return False
                 self.arrivals.append((star_class, ship_name))

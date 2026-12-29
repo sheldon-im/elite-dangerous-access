@@ -16,6 +16,13 @@ from pathlib import Path
 from .. import i18n, runtime_common as common
 from ..alarm_settle import AlarmSettle
 from ..attitude_monitor import AttitudeSpeechMonitor
+from ..celestial_safety import (
+    CelestialSafetyArbiter,
+    CelestialSituationBuilder,
+    VALID_AUDIO_MODES,
+    VALID_DETOUR_POLICIES,
+    VALID_GUARD_MODES,
+)
 from ..combat_survival_monitor import CombatSurvivalMonitor
 from ..combat_tactical_monitor import CombatTacticalMonitor
 from ..docking_monitor import ManualDockingMonitor
@@ -29,6 +36,7 @@ from ..launcher_settings import LauncherSettings
 from ..mining_monitor import MiningMonitor
 from ..obstacle_avoidance import FlightTrajectoryRecorder, ObstacleAvoidanceAdvisor
 from ..planetary_monitor import PlanetaryFlightMonitor
+from ..post_jump_avoidance import normalize_post_jump_behavior
 from ..product_provider import ProviderStopProof, UnavailableMenuProvider
 from ..ship_computer_monitor import ShipComputerMonitor
 from ..spatial_beacon import audio_volume_percent_to_gain, set_synthizer_master_gain
@@ -173,13 +181,31 @@ class ProductWorker(
         self.mining_monitor = MiningMonitor()
         self._proximity_audio_enabled = init_settings.proximity_audio_enabled
         self._seamless_post_jump_beacon = init_settings.seamless_post_jump_beacon
+        self._celestial_guard_mode = getattr(init_settings, 'celestial_guard_mode', 'balanced')
+        if self._celestial_guard_mode not in VALID_GUARD_MODES:
+            self._celestial_guard_mode = 'balanced'
+        self._beacon_detour_policy = getattr(init_settings, 'beacon_detour_policy', 'auto')
+        if self._beacon_detour_policy not in VALID_DETOUR_POLICIES:
+            self._beacon_detour_policy = 'auto'
+        raw_cam = getattr(init_settings, 'celestial_audio_mode', None)
+        self._celestial_audio_mode = (
+            raw_cam if raw_cam in VALID_AUDIO_MODES
+            else ('auto' if self._proximity_audio_enabled else 'off')
+        )
+        self._proximity_audio_enabled = (self._celestial_audio_mode != 'off') and bool(self._proximity_audio_enabled)
+        self._post_jump_behavior = normalize_post_jump_behavior(
+            getattr(init_settings, 'post_jump_behavior', None),
+            enabled=init_settings.post_jump_avoidance_enabled,
+            seamless_dethrottle_only=init_settings.seamless_post_jump_beacon,
+        )
+        self._post_jump_avoidance_enabled = (self._post_jump_behavior != 'off')
+        self._seamless_post_jump_beacon = (self._post_jump_behavior == 'dethrottle_only')
         self._horizon_error_announced = False
         self._docking_error_announced = False
         self._proximity_error_announced = False
         self._proximity_error_spoken_beacon = None
         self.compass_align = None
         self.post_jump_avoidance = None
-        self._post_jump_avoidance_enabled = init_settings.post_jump_avoidance_enabled
         self._eddn_enabled = init_settings.eddn_enabled
         self.eddn_contributor = None
         self._pending_settings_ops: queue.SimpleQueue = queue.SimpleQueue()
@@ -198,6 +224,12 @@ class ProductWorker(
         self.galaxy_map_snap = None
         self.enhanced_router = EnhancedBeaconRouter()
         self.turn_countdown = TurnCountdownMonitor()
+        self.celestial_situation_builder = CelestialSituationBuilder()
+        self.celestial_safety_arbiter = CelestialSafetyArbiter()
+        self._latest_celestial_situation = None
+        self._latest_safety_decision = None
+        self._prev_safety_threat_off_axis_deg = None
+        self._last_celestial_speech_key = None
         self._enhanced_lock = threading.RLock()
         self._latest_enhanced_solution = None
         self._latest_raw_compass_snap = None

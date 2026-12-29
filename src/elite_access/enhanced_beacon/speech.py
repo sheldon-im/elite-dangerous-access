@@ -5,6 +5,11 @@ import re
 import time
 from typing import Any
 
+from native.core.compass_geometry import (
+    compass_display_horizontal_deg,
+    compass_lateral_arc_deg,
+)
+
 from ..i18n import format_degrees, pick, t
 from .models import _is_finite_number
 
@@ -81,6 +86,7 @@ def format_turn_directive(
     detour_active: bool = False,
     detour_kind: str | None = None,
     detour_reason: str | None = None,
+    detour_slew_converged: bool = True,
     concise: bool = False,
     jump_ready: bool = False,
     safe_disengage_ready: bool = False,
@@ -133,6 +139,7 @@ def format_turn_directive(
     el = float(raw_el) if _is_finite_number(raw_el) else 0.0
     off = max(1, int(round(float(raw_off)))) if _is_finite_number(raw_off) else 1
     in_front = bool(getattr(snapshot, 'in_front', True))
+    lat_deg, h_deg = compass_display_horizontal_deg(az, el)
 
     el_abs = int(round(abs(el)))
     if el >= 5.0:
@@ -143,11 +150,11 @@ def format_turn_directive(
         v_part = None
 
     if in_front:
-        az_abs = int(round(abs(az)))
-        if az >= 5.0:
-            h_part = t('오른쪽으로 {deg}', 'right {deg}', deg=format_degrees(az_abs))
-        elif az <= -5.0:
-            h_part = t('왼쪽으로 {deg}', 'left {deg}', deg=format_degrees(az_abs))
+        h_abs = int(round(abs(h_deg)))
+        if lat_deg >= 5.0:
+            h_part = t('오른쪽으로 {deg}', 'right {deg}', deg=format_degrees(h_abs))
+        elif lat_deg <= -5.0:
+            h_part = t('왼쪽으로 {deg}', 'left {deg}', deg=format_degrees(h_abs))
         else:
             h_part = None
 
@@ -157,20 +164,25 @@ def format_turn_directive(
             core = t('{h} 회전', 'Turn {h}', h=h_part)
         elif v_part:
             core = t('{v} 회전', 'Pitch {v}', v=v_part)
-        elif detour_active:
+        elif detour_active and detour_slew_converged:
             hold_txt = pick(
                 f'{_detour_prefix(detour_kind)} 방향 유지',
                 f'Hold {_detour_prefix(detour_kind).lower()} heading',
             )
             return f'{reason_txt}, {hold_txt}' if reason_txt else hold_txt
+        elif detour_active:
+            if abs(el) >= abs(lat_deg):
+                core = t('위로 {deg} 회전', 'Pitch up {deg}', deg=format_degrees(max(1, el_abs))) if el >= 0 else t('아래로 {deg} 회전', 'Pitch down {deg}', deg=format_degrees(max(1, el_abs)))
+            else:
+                core = t('오른쪽으로 {deg} 회전', 'Turn right {deg}', deg=format_degrees(max(1, int(round(abs(h_deg)))))) if h_deg >= 0 else t('왼쪽으로 {deg} 회전', 'Turn left {deg}', deg=format_degrees(max(1, int(round(abs(h_deg))))))
         else:
             core = pick('정면 정렬', 'Aligned ahead')
         return f'{prefix}{core}'
 
     # Rear hemisphere: give unmistakable turn direction + total angle
-    if 10.0 < az < 170.0:
+    if lat_deg >= 10.0:
         rear_core = t('오른쪽 뒤로 {deg} 회전', 'Turn right behind {deg}', deg=format_degrees(off))
-    elif -170.0 < az < -10.0:
+    elif lat_deg <= -10.0:
         rear_core = t('왼쪽 뒤로 {deg} 회전', 'Turn left behind {deg}', deg=format_degrees(off))
     else:
         rear_core = t('뒤로 {deg} 회전', 'Turn around {deg}', deg=format_degrees(off))
@@ -239,19 +251,20 @@ class TurnCountdownMonitor:
     @staticmethod
     def _format_step_callout(milestone_deg: int, *, az: float, el: float, in_front: bool) -> str:
         deg_s = format_degrees(milestone_deg)
+        lat_deg = compass_lateral_arc_deg(az, el)
         if not in_front:
-            if 10.0 < az < 170.0:
+            if lat_deg >= 10.0:
                 return t('오른쪽 뒤 {deg}', 'Right behind {deg}', deg=deg_s)
-            if -170.0 < az < -10.0:
+            if lat_deg <= -10.0:
                 return t('왼쪽 뒤 {deg}', 'Left behind {deg}', deg=deg_s)
             return t('뒤 {deg}', 'Behind {deg}', deg=deg_s)
-        if abs(el) > abs(az) * 1.25 and abs(el) >= 10.0:
+        if abs(el) > abs(lat_deg) * 1.25 and abs(el) >= 10.0:
             if el > 0.0:
                 return t('위로 {deg}', 'Up {deg}', deg=deg_s)
             return t('아래로 {deg}', 'Down {deg}', deg=deg_s)
-        if az >= 6.0:
+        if lat_deg >= 6.0:
             return t('오른쪽으로 {deg}', 'Right {deg}', deg=deg_s)
-        if az <= -6.0:
+        if lat_deg <= -6.0:
             return t('왼쪽으로 {deg}', 'Left {deg}', deg=deg_s)
         if el > 0.0:
             return t('위로 {deg}', 'Up {deg}', deg=deg_s)
@@ -268,6 +281,8 @@ class TurnCountdownMonitor:
         detour_reason: str | None = None,
         detour_entered: bool = False,
         path_just_cleared: bool = False,
+        detour_slew_converged: bool = True,
+        suppress_detour_transitions: bool = False,
         verbosity: str = 'normal',
         aligned_suppress_deg: float = 9.0,
         angular_speed_deg_s: float | None = None,
@@ -292,7 +307,7 @@ class TurnCountdownMonitor:
         in_front = bool(getattr(snapshot, 'in_front', True))
         aligned = bool(getattr(snapshot, 'aligned', False)) and not detour_active
 
-        # High-value state transitions fire even in quiet verbosity.
+        # High-value state transitions fire even in quiet verbosity (unless SafetyDecision handles them).
         if path_just_cleared:
             self._was_detour = False
             self._moving = False
@@ -303,6 +318,8 @@ class TurnCountdownMonitor:
             self._last_off = self._anchor_off = self._milestone_ref_off = off
             self._last_az = az
             self._last_el = el
+            if suppress_detour_transitions:
+                return None
             if aligned:
                 return (pick('경로 개방, 정면 정렬', 'Path clear, aligned ahead'), 62, 'beacon:path_clear')
             return (pick('경로 개방', 'Path clear'), 60, 'beacon:path_clear')
@@ -317,11 +334,14 @@ class TurnCountdownMonitor:
             self._last_off = self._anchor_off = self._milestone_ref_off = off
             self._last_az = az
             self._last_el = el
+            if suppress_detour_transitions:
+                return None
             text = format_turn_directive(
                 snapshot,
                 detour_active=True,
                 detour_kind=detour_kind,
                 detour_reason=detour_reason,
+                detour_slew_converged=detour_slew_converged,
                 concise=True,
             )
             if detour_reason in ('thermal', 'impact', 'ultra_close'):
@@ -396,6 +416,7 @@ class TurnCountdownMonitor:
                         snapshot,
                         detour_active=detour_active,
                         detour_kind=detour_kind,
+                        detour_slew_converged=detour_slew_converged,
                         concise=True,
                     )
                     return (text, 45, 'beacon:turn_settle')

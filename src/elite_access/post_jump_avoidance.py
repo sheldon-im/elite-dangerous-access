@@ -67,6 +67,24 @@ from .post_jump_avoidance_helpers import (
 )
 
 _UNSET = object()
+FLAGS_ZERO_EXIT_DEBOUNCE_S = 0.8
+REAR_STAR_SKIP_TURN_MAX_UZ = -0.35
+VALID_POST_JUMP_BEHAVIORS: tuple[str, ...] = ('off', 'dethrottle_only', 'dethrottle_and_turn')
+
+
+def normalize_post_jump_behavior(
+    behavior: Any,
+    *,
+    enabled: bool = True,
+    seamless_dethrottle_only: bool = False,
+) -> str:
+    if isinstance(behavior, str):
+        norm = behavior.strip().casefold()
+        if norm in VALID_POST_JUMP_BEHAVIORS:
+            return norm
+    if not enabled:
+        return 'off'
+    return 'dethrottle_only' if seamless_dethrottle_only else 'dethrottle_and_turn'
 
 
 class PostJumpAvoidanceAssist:
@@ -84,6 +102,7 @@ class PostJumpAvoidanceAssist:
         bindings: dict | None = None,
         enabled: bool = True,
         seamless_dethrottle_only: bool = False,
+        behavior: str | None = None,
         clock_ns: Callable[[], int] = time.perf_counter_ns,
     ) -> None:
         self._key_sender = key_sender
@@ -98,8 +117,14 @@ class PostJumpAvoidanceAssist:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
-        self._enabled = bool(enabled)
-        self._seamless_dethrottle_only = bool(seamless_dethrottle_only)
+        eff_behavior = normalize_post_jump_behavior(
+            behavior,
+            enabled=bool(enabled),
+            seamless_dethrottle_only=bool(seamless_dethrottle_only),
+        )
+        self._behavior = eff_behavior
+        self._enabled = (eff_behavior != 'off')
+        self._seamless_dethrottle_only = (eff_behavior == 'dethrottle_only')
         self._phase = 'idle'
         self._run_gen = 0
 
@@ -107,6 +132,9 @@ class PostJumpAvoidanceAssist:
         self._supercruise = False
         self._fsd_jump = False
         self._not_supercruise_since_s: float | None = None
+        self._flags_zero = False
+        self._flags_zero_since_s: float | None = None
+        self._journal_fsd_jump_corroborated = False
         self._scooping_fuel = False
         self._overheating = False
         self._interdicted = False
@@ -140,6 +168,7 @@ class PostJumpAvoidanceAssist:
         self._star_hazard_present = False
         self._star_behind_safe: bool | None = None
         self._star_clear_of_nose: bool | None = None
+        self._star_uz: float | None = None
         self._latest_radar_ns = 0
 
     @property
@@ -165,10 +194,38 @@ class PostJumpAvoidanceAssist:
         abort_spec = None
         with self._cond:
             self._enabled = bool(enabled)
-            if not self._enabled and self._phase != 'idle':
-                abort_spec = self._abort_locked('disabled')
+            if not self._enabled:
+                self._behavior = 'off'
+                if self._phase != 'idle':
+                    abort_spec = self._abort_locked('disabled')
+            elif self._behavior == 'off':
+                self._behavior = 'dethrottle_only' if self._seamless_dethrottle_only else 'dethrottle_and_turn'
             self._cond.notify_all()
             result = self._enabled
+        self._emit_abort(abort_spec)
+        return result
+
+    @property
+    def behavior(self) -> str:
+        with self._lock:
+            return self._behavior
+
+    def set_behavior(self, behavior: str) -> str:
+        norm = normalize_post_jump_behavior(
+            behavior,
+            enabled=True,
+            seamless_dethrottle_only=self._seamless_dethrottle_only,
+        )
+        abort_spec = None
+        with self._cond:
+            self._behavior = norm
+            self._enabled = (norm != 'off')
+            if norm != 'off':
+                self._seamless_dethrottle_only = (norm == 'dethrottle_only')
+            elif self._phase != 'idle':
+                abort_spec = self._abort_locked('disabled')
+            self._cond.notify_all()
+            result = self._behavior
         self._emit_abort(abort_spec)
         return result
 
@@ -180,6 +237,8 @@ class PostJumpAvoidanceAssist:
     def set_seamless_dethrottle_only(self, enabled: bool) -> bool:
         with self._cond:
             self._seamless_dethrottle_only = bool(enabled)
+            if self._enabled:
+                self._behavior = 'dethrottle_only' if self._seamless_dethrottle_only else 'dethrottle_and_turn'
             self._cond.notify_all()
             return self._seamless_dethrottle_only
 
@@ -239,7 +298,24 @@ class PostJumpAvoidanceAssist:
                 self._star_class = None
             self._transit_started_s = now_s
             self._last_arrival_s = None
+            self._journal_fsd_jump_corroborated = False
+            self._flags_zero = False
+            self._flags_zero_since_s = None
+            self._star_uz = None
             self._last_reason = None
+            self._cond.notify_all()
+
+    def on_journal_fsd_jump(
+        self,
+        *,
+        star_class: str | None = None,
+        ts_mono: float | None = None,
+    ) -> None:
+        """Corroborate hyperspace arrival from Journal ``FSDJump``."""
+        with self._cond:
+            self._journal_fsd_jump_corroborated = True
+            if isinstance(star_class, str) and star_class.strip():
+                self._star_class = star_class.strip()
             self._cond.notify_all()
 
     def on_hyperspace_arrival(
@@ -247,6 +323,7 @@ class PostJumpAvoidanceAssist:
         *,
         star_class: str | None = None,
         ship_name: str | None = None,
+        journal_corroborated: bool | None = None,
     ) -> bool:
         with self._cond:
             if not self._enabled or self._stop.is_set():
@@ -255,6 +332,8 @@ class PostJumpAvoidanceAssist:
                 self._ship_name = ship_name.strip()
             if isinstance(star_class, str) and star_class.strip():
                 self._star_class = star_class.strip()
+            if journal_corroborated is True:
+                self._journal_fsd_jump_corroborated = True
             now_ns = self._clock_ns()
             now_s = now_ns / 1_000_000_000.0
             if self._phase in self._ACTIVE_PHASES:
@@ -283,6 +362,8 @@ class PostJumpAvoidanceAssist:
             self._impact_evade_count = 0
             self._last_impact_hud_ns = 0
             self._not_supercruise_since_s = None
+            self._flags_zero = False
+            self._flags_zero_since_s = None
             self._last_reason = None
             self._ensure_thread_locked()
             self._cond.notify_all()
@@ -321,11 +402,15 @@ class PostJumpAvoidanceAssist:
             self._star_hazard_present = False
             self._star_behind_safe = None
             self._star_clear_of_nose = None
+            self._star_uz = None
             self._latest_radar_ns = 0
             self._last_reason = 'session_reset'
 
             self._supercruise = False
             self._fsd_jump = False
+            self._flags_zero = False
+            self._flags_zero_since_s = None
+            self._journal_fsd_jump_corroborated = False
             self._docked = False
             self._scooping_fuel = False
             self._overheating = False
@@ -340,6 +425,8 @@ class PostJumpAvoidanceAssist:
         docked: bool | None = None,
         supercruise: bool | None = None,
         fsd_jump: bool | None = None,
+        flags: int | None = None,
+        journal_fsd_jump: bool | None = None,
         scooping_fuel: bool | None = None,
         overheating: bool | None = None,
         interdicted: bool | None = None,
@@ -351,6 +438,16 @@ class PostJumpAvoidanceAssist:
         abort_spec = None
         with self._cond:
             now_s = self._clock_ns() / 1_000_000_000.0
+            if flags is not None:
+                is_zero = (type(flags) is int and flags == 0)
+                self._flags_zero = is_zero
+                if is_zero:
+                    if self._flags_zero_since_s is None:
+                        self._flags_zero_since_s = now_s
+                else:
+                    self._flags_zero_since_s = None
+            if journal_fsd_jump is True:
+                self._journal_fsd_jump_corroborated = True
             if docked is not None:
                 self._docked = bool(docked)
             if supercruise is not None:
@@ -405,10 +502,23 @@ class PostJumpAvoidanceAssist:
                 self._star_hazard_present = False
                 self._star_behind_safe = None
                 self._star_clear_of_nose = None
+                self._star_uz = None
             else:
                 self._star_hazard_present = bool(getattr(body, 'is_hazard', False))
                 self._star_behind_safe = bool(getattr(body, 'behind_safe', False))
                 self._star_clear_of_nose = bool(getattr(body, 'clear_of_nose', self._star_behind_safe))
+                bx = getattr(body, 'x', None)
+                by = getattr(body, 'y', None)
+                bz = getattr(body, 'z', None)
+                if (
+                    not isinstance(bx, bool) and isinstance(bx, (int, float))
+                    and not isinstance(by, bool) and isinstance(by, (int, float))
+                    and not isinstance(bz, bool) and isinstance(bz, (int, float))
+                ):
+                    bdist = math.sqrt(float(bx) ** 2 + float(by) ** 2 + float(bz) ** 2)
+                    self._star_uz = (float(bz) / bdist) if (math.isfinite(bdist) and bdist > 1e-5) else None
+                else:
+                    self._star_uz = None
             self._cond.notify_all()
 
     def _is_thermal_or_star_unsafe_locked(self, now_ns: int, hud) -> bool:
@@ -441,16 +551,22 @@ class PostJumpAvoidanceAssist:
             return 'escape_vector_priority'
         if self._dashboard_open:
             return 'dashboard_open'
-        if not self._foreground:
+        flags_zero_holding = bool(
+            self._flags_zero
+            and self._flags_zero_since_s is not None
+            and (now_s - self._flags_zero_since_s) < FLAGS_ZERO_EXIT_DEBOUNCE_S
+        )
+        if not self._foreground and not flags_zero_holding:
             return 'not_foreground'
         if self._gui_focus not in (None, 0):
             return 'panel_open'
-        if not self._supercruise and (now_s - self._maneuver_start_s) >= SUPERCRUISE_GRACE_S:
-            # Debounce Status.json supercruise=False briefly so transient read races never abort;
+        exit_debounce_s = max(NOT_SUPERCRUISE_DEBOUNCE_S, FLAGS_ZERO_EXIT_DEBOUNCE_S)
+        if not self._supercruise and not flags_zero_holding and (now_s - self._maneuver_start_s) >= SUPERCRUISE_GRACE_S:
+            # Debounce transient Status.json Flags=0x0 / supercruise=False for 0.8s;
             # genuine SupercruiseExit journal events abort immediately via on_supercruise_exit().
             if self._not_supercruise_since_s is None:
                 self._not_supercruise_since_s = now_s
-            if (now_s - self._not_supercruise_since_s) >= NOT_SUPERCRUISE_DEBOUNCE_S:
+            if (now_s - self._not_supercruise_since_s) >= exit_debounce_s:
                 return 'not_supercruise'
         return None
 
@@ -543,8 +659,30 @@ class PostJumpAvoidanceAssist:
                             # before burning PitchUp budget while ship controls are locked.
                             if (self._fsd_jump or not self._supercruise) and (now_s - self._maneuver_start_s) < SUPERCRUISE_GRACE_S:
                                 return None
-                            self._phase = 'pitch_away'
-                            self._phase_wait_until_s = 0.0
+                            radar_fresh_d = (
+                                self._latest_radar_ns > 0
+                                and (now_ns - self._latest_radar_ns) <= int(FRESH_RADAR_MAX_AGE_S * 1_000_000_000)
+                            )
+                            if (
+                                radar_fresh_d
+                                and self._star_uz is not None
+                                and self._star_uz <= REAR_STAR_SKIP_TURN_MAX_UZ
+                            ):
+                                # Star is already behind (uz <= -0.35): skip arrival pitch turn!
+                                unsafe_rear = self._is_thermal_or_star_unsafe_locked(now_ns, hud)
+                                if unsafe_rear and self._keys['cruise_speed'] is not None:
+                                    k, mods = self._keys['cruise_speed']
+                                    actions_to_send.append(('cruise_speed', k, mods, DETHROTTLE_TAP_S))
+                                    post_action = 'enter_clear_space'
+                                else:
+                                    self._phase = 'idle'
+                                    self._last_reason = 'cleared'
+                                    self._completed_count += 1
+                                    complete_outcome = 'cleared'
+                                    complete_cb = self._on_complete
+                            else:
+                                self._phase = 'pitch_away'
+                                self._phase_wait_until_s = 0.0
                         else:
                             self._phase = 'idle'
                             self._last_reason = 'dethrottle_only'
@@ -753,7 +891,9 @@ class PostJumpAvoidanceAssist:
         with self._lock:
             return {
                 'enabled': self._enabled,
+                'behavior': self._behavior,
                 'seamless_dethrottle_only': self._seamless_dethrottle_only,
+                'journal_corroborated': self._journal_fsd_jump_corroborated,
                 'active': self._phase in self._ACTIVE_PHASES,
                 'phase': self._phase,
                 'ship_name': self._ship_name,

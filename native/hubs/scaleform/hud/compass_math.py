@@ -4,13 +4,17 @@ from __future__ import annotations
 import math
 import re
 
+from native.core.compass_geometry import (
+    COMPASS_ALIGN_ENTER_DEG,
+    compass_display_horizontal_deg,
+    compass_lateral_arc_deg,
+)
 from native.hubs.scaleform._i18n import _format_degrees, _pick, _t
 from native.hubs.scaleform.hud.telemetry_format import format_distance_value
 from native.hubs.scaleform.models import CompassSnapshot
 
 
 COMPASS_RADIUS_TWIPS = 640.0
-COMPASS_ALIGN_ENTER_DEG = 6.5
 _DISPLAY_GEOM_PTR_OFFSET = 0x50
 
 # Verified live & via ABC disassembly on EliteDangerous64.exe 4.4.2.1 (components::CargoScoop.setCanister):
@@ -350,6 +354,7 @@ def format_compass_direction(
     az = float(snapshot.azimuth_deg)
     el = float(snapshot.elevation_deg)
     off = round(float(snapshot.off_axis_deg))
+    lat_deg, h_deg = compass_display_horizontal_deg(az, el)
 
     el_abs = round(abs(el))
     if el >= 5.0:
@@ -363,11 +368,11 @@ def format_compass_direction(
         is_level_el = True
 
     if snapshot.in_front:
-        az_abs = round(abs(az))
-        if az >= 5.0:
-            h_part = _t('오른쪽 {}', 'right {}', _format_degrees(az_abs))
-        elif az <= -5.0:
-            h_part = _t('왼쪽 {}', 'left {}', _format_degrees(az_abs))
+        h_abs = round(abs(h_deg))
+        if lat_deg >= 5.0:
+            h_part = _t('오른쪽 {}', 'right {}', _format_degrees(h_abs))
+        elif lat_deg <= -5.0:
+            h_part = _t('왼쪽 {}', 'left {}', _format_degrees(h_abs))
         else:
             h_part = _pick('좌우 정면', 'centered horizontally')
         if concise:
@@ -377,9 +382,9 @@ def format_compass_direction(
 
     # Behind hemisphere: state rear angle + horizontal/vertical hint clearly
     parts = [_t('뒤쪽 {}', 'behind {}', _format_degrees(off))]
-    if 10.0 < az < 170.0:
+    if lat_deg >= 10.0:
         parts.append(_pick('오른쪽', 'right'))
-    elif -170.0 < az < -10.0:
+    elif lat_deg <= -10.0:
         parts.append(_pick('왼쪽', 'left'))
     if not is_level_el:
         parts.append(v_part)

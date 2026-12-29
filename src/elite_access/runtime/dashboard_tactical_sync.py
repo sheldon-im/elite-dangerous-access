@@ -160,6 +160,8 @@ class DashboardTacticalSyncMixin:
                     callback=(self._on_compass_sample if want_stream else None),
                 )
 
+        docking_comp_now = bool(getattr(self, '_docking_computer_active', False))
+        sca_now = _is_true('flight.supercruise_assist')
         want_orbital_monitor = (
             in_game_now
             and isinstance(self.provider, UIProvider)
@@ -179,8 +181,11 @@ class DashboardTacticalSyncMixin:
                     interval_s=0.14,
                 )
             if not want_orbital_monitor:
-                if self.horizon_beacon is not None and callable(getattr(self.horizon_beacon, 'update_orbital', None)):
-                    self.horizon_beacon.update_orbital(None)
+                if self.horizon_beacon is not None:
+                    if callable(getattr(self.horizon_beacon, 'update_orbital', None)):
+                        self.horizon_beacon.update_orbital(None)
+                    if callable(getattr(self.horizon_beacon, 'set_pitch_guidance', None)):
+                        self.horizon_beacon.set_pitch_guidance(0.0)
                 if docked_now or landed_now or not near_planet_now:
                     self.attitude_monitor.reset()
                     self.planetary_monitor.reset()
@@ -203,6 +208,7 @@ class DashboardTacticalSyncMixin:
             self.horizon_beacon.update_context(
                 docked=docked_now,
                 landed=landed_now,
+                suspended=bool(sca_now or (docking_comp_now and not supercruise_now)),
                 gui_focus=gui_focus,
                 dashboard_open=dash_open,
                 foreground=beacons_fg,
@@ -269,7 +275,6 @@ class DashboardTacticalSyncMixin:
             sync_fss(gui_focus=gui_focus, in_game=in_game_now, dash_open=dash_open, foreground=beacons_fg)
 
         # Pure-RPM manual docking pad alignment monitor & audio beacon
-        docking_comp_now = bool(getattr(self, '_docking_computer_active', False))
         want_docking_monitor = (
             in_game_now
             and isinstance(self.provider, UIProvider)

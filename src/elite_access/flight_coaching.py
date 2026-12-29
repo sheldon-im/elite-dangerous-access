@@ -48,12 +48,13 @@ class ManeuverCoachingMonitor:
         waypoint_active: bool = False,
         supercruise: bool = False,
         docked: bool = False,
+        glide_mode: bool = False,
         verbosity: str = 'normal',
         now_mono: float | None = None,
         bindings: Any = None,
     ) -> list[tuple[str, int, str]]:
         """Evaluate normal-space Roll+Pitch maneuver and low-speed precision coaching cues."""
-        if docked or supercruise or verbosity == 'quiet':
+        if docked or supercruise or glide_mode or verbosity == 'quiet':
             self._roll_pitch_offset_since = None
             return []
 

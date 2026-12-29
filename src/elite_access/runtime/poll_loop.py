@@ -583,6 +583,9 @@ class PollLoopMixin:
                                 ev_payload.get('StarClass'),
                                 self._current_ship_name,
                             )
+                            self._pja_last_journal_fsd_jump_mono = arr_mono
+                            if self.post_jump_avoidance is not None:
+                                self.post_jump_avoidance.on_journal_fsd_jump(star_class=arr_cls, ts_mono=arr_mono)
                 consumed_msgs = self.controller.consume_official(event, item)
                 if source == 'journal' and isinstance(event, dict) and event.get('kind') == 'FSDJump':
                     defer_fn = getattr(self, '_maybe_defer_post_jump_overview', None)

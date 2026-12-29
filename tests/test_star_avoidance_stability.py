@@ -520,7 +520,7 @@ class StarAvoidanceStabilityTests(unittest.TestCase):
                     recent_jump_arrival=False, heat_pct=22.0, dest_is_primary_star=True, now_mono=11.0,
                 )
                 self.assertTrue(sol_hold.detour_active)
-                self.assertFalse(router._star_latched)
+                self.assertFalse(hasattr(router, '_star_latched'))
                 sol_clear = router.evaluate(
                     dest_belly, radar_snap=star_belly, supercruise=True, speed_text='30.0 km/s',
                     recent_jump_arrival=False, heat_pct=22.0, dest_is_primary_star=True, now_mono=11.85,
@@ -928,16 +928,17 @@ class StarAvoidanceStabilityTests(unittest.TestCase):
                     self.assertTrue(sol_detour.guided_snapshot.active)
                     self.assertTrue(beacon_seen[-1].active)
 
-                    # 3. Once star clears behind for >= 0.75s, path_clear fires and beacon silences!
+                    # 3. Once star clears behind, detour exits cleanly (path_just_cleared) and beacon silences!
                     rt._latest_radar_snap = star_behind
                     rt._latest_radar_snap_mono = time.monotonic()
-                    rt.enhanced_router._clear_since_mono = time.monotonic() - 1.0
                     beacon_seen.clear()
                     align_seen.clear()
                     sol_clear = rt._evaluate_enhanced_beacon(compass_snap=filtered, enqueue_speech=True)
                     self.assertFalse(sol_clear.detour_active)
                     self.assertTrue(sol_clear.path_just_cleared)
-                    self.assertIsNone(sol_clear.guided_snapshot)
+                    self.assertIsNotNone(sol_clear.guided_snapshot)
+                    self.assertFalse(sol_clear.guided_snapshot.active)
+                    self.assertEqual(sol_clear.guided_snapshot.source, 'auto_arrival_suppressed')
                     self.assertFalse(beacon_seen[-1].active)
                     self.assertFalse(align_seen[-1].active)
 

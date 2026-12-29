@@ -9,6 +9,34 @@ from dataclasses import dataclass
 import math
 import re
 
+from native.core.location_types import (
+    LOCATION_TARGET_TYPE_NAMES,
+    LT_TYPE_BELT_CLUSTER,
+    LT_TYPE_COMET,
+    LT_TYPE_CONFLICT_ZONE,
+    LT_TYPE_CONSTRUCTION_SITE,
+    LT_TYPE_CORIOLIS_STARPORT,
+    LT_TYPE_FLEET_CARRIER,
+    LT_TYPE_INSTALLATION_OR_OUTPOST,
+    LT_TYPE_LANDABLE_PLANET,
+    LT_TYPE_MEGASHIP,
+    LT_TYPE_NAV_BEACON,
+    LT_TYPE_NEARBY_SYSTEM,
+    LT_TYPE_ORBIS_OCELLUS_STARPORT,
+    LT_TYPE_OUTPOST,
+    LT_TYPE_PLANET,
+    LT_TYPE_RES_SITE,
+    LT_TYPE_RING_OR_BELT,
+    LT_TYPE_STAR,
+    LT_TYPE_STARPORT_GENERIC,
+    LT_TYPE_SURFACE_PORT,
+    LT_TYPE_SURFACE_SETTLEMENT,
+    LT_TYPE_USS_SIGNAL,
+    STELLAR_BODY_ID_MASK,
+    STELLAR_BODY_ID_SHIFT,
+    STELLAR_SYSTEM_ADDR_MASK,
+    split_body_address,
+)
 from native.core.pools import CobraComponentPoolSpec
 
 
@@ -151,32 +179,35 @@ SS_META_ALLEGIANCE_PTR_OFF = 0x38
 SS_META_GOVERNMENT_PTR_OFF = 0x40
 SS_META_ECONOMY_PTR_OFF = 0x48
 
-# 64-bit Stellar Forge BodyAddress bit masks
-STELLAR_SYSTEM_ADDR_MASK = 0x7FFFFFFFFFFFFF
-STELLAR_BODY_ID_SHIFT = 55
-STELLAR_BODY_ID_MASK = 0x1FF
-
-# Verified LocationTarget type codes (at lt_type_off = +0x188 on build 337337)
-LT_TYPE_NEARBY_SYSTEM = 0
-LT_TYPE_STAR = 1
-LT_TYPE_LANDABLE_PLANET = 2
-LT_TYPE_PLANET = 3
-LT_TYPE_COMET = 4
-LT_TYPE_RING_OR_BELT = 5
-LT_TYPE_CORIOLIS_STARPORT = 6
-LT_TYPE_ORBIS_OCELLUS_STARPORT = 7
-LT_TYPE_STARPORT_GENERIC = 8
-LT_TYPE_OUTPOST = 12
-LT_TYPE_FLEET_CARRIER = 14
-LT_TYPE_CONSTRUCTION_SITE = 17
-LT_TYPE_INSTALLATION_OR_OUTPOST = 18
-LT_TYPE_BELT_CLUSTER = 19
-LT_TYPE_USS_SIGNAL = 22
-LT_TYPE_NAV_BEACON = 23
-LT_TYPE_RES_SITE = 25
-LT_TYPE_MEGASHIP = 28
-LT_TYPE_SURFACE_PORT = 33
-LT_TYPE_SURFACE_SETTLEMENT = 36
+# (STELLAR_* masks, LT_TYPE_* constants, and split_body_address re-exported from native.core.location_types)
+_REEXPORTED_LOCATION_TYPES = (
+    LOCATION_TARGET_TYPE_NAMES,
+    LT_TYPE_BELT_CLUSTER,
+    LT_TYPE_COMET,
+    LT_TYPE_CONFLICT_ZONE,
+    LT_TYPE_CONSTRUCTION_SITE,
+    LT_TYPE_CORIOLIS_STARPORT,
+    LT_TYPE_FLEET_CARRIER,
+    LT_TYPE_INSTALLATION_OR_OUTPOST,
+    LT_TYPE_LANDABLE_PLANET,
+    LT_TYPE_MEGASHIP,
+    LT_TYPE_NAV_BEACON,
+    LT_TYPE_NEARBY_SYSTEM,
+    LT_TYPE_ORBIS_OCELLUS_STARPORT,
+    LT_TYPE_OUTPOST,
+    LT_TYPE_PLANET,
+    LT_TYPE_RES_SITE,
+    LT_TYPE_RING_OR_BELT,
+    LT_TYPE_STAR,
+    LT_TYPE_STARPORT_GENERIC,
+    LT_TYPE_SURFACE_PORT,
+    LT_TYPE_SURFACE_SETTLEMENT,
+    LT_TYPE_USS_SIGNAL,
+    STELLAR_BODY_ID_MASK,
+    STELLAR_BODY_ID_SHIFT,
+    STELLAR_SYSTEM_ADDR_MASK,
+    split_body_address,
+)
 
 # Status.json / StatusManager live Flags bit indices (for space_zone classification)
 STATUS_FLAG_DOCKED = 1 << 0
@@ -205,16 +236,6 @@ def classify_asteroid_content(content_value: float) -> str:
     if content_value > ASTEROID_CONTENT_MEDIUM_THRESHOLD:
         return 'Medium'
     return 'Low'
-
-
-def split_body_address(body_addr: int) -> tuple[int, int]:
-    """Split 64-bit Stellar Forge address into ``(system_address, body_id)``."""
-    if body_addr <= 0:
-        return 0, 0
-    return (
-        int(body_addr & STELLAR_SYSTEM_ADDR_MASK),
-        int((body_addr >> STELLAR_BODY_ID_SHIFT) & STELLAR_BODY_ID_MASK),
-    )
 
 
 def classify_space_zone(

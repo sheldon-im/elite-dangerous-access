@@ -338,6 +338,7 @@ class DashboardSyncMixin:
                     and gui_focus in (None, 0)
                     and not dash_open
                     and is_fg
+                    and getattr(self, '_celestial_guard_mode', 'balanced') != 'off'
                 ):
                     rad_snap = (
                         self.provider.latest_radar_snapshot(max_age_s=2.0)
@@ -525,8 +526,20 @@ class DashboardSyncMixin:
             n_gui = native_raw.get('GuiFocus') if native_sc_ready else None
             pja_sc_tri = True if native_sc_ready else supercruise_tri
             pja_fj_tri = False if native_sc_ready else fsd_jump_tri
+            eng_flags = getattr(self.engine, '_flags', None)
+            raw_pja_flags = (
+                native_raw['Flags']
+                if native_raw is not None
+                else (eng_flags if (type(eng_flags) is int and eng_flags >= 0) else None)
+            )
+            last_j_pja = float(getattr(self, '_pja_last_journal_fsd_jump_mono', -1e9))
+            j_corroborated = bool(
+                self._pending_fsd_jump_arrival is not None
+                or (last_j_pja > 0.0 and (now_m - last_j_pja) <= 15.0)
+            )
             self.post_jump_avoidance.update_context(
                 docked=False if native_sc_ready else docked_now, supercruise=pja_sc_tri, fsd_jump=pja_fj_tri,
+                flags=raw_pja_flags, journal_fsd_jump=j_corroborated,
                 scooping_fuel=bool(native_flags & (1 << 11)) if native_sc_ready else scooping_now,
                 overheating=bool(native_flags & (1 << 20)) if native_sc_ready else overheating_now,
                 interdicted=bool(native_flags & (1 << 23)) if native_sc_ready else interdicted_now,
@@ -534,8 +547,10 @@ class DashboardSyncMixin:
                 dashboard_open=dash_open, foreground=(is_fg and pja_in_game), escape_vector_active=want_escape_align,
             )
             fire_arr = None
+            was_pending_arr = False
             if pja_in_game and self._pending_fsd_jump_arrival is not None:
                 fire_arr, self._pending_fsd_jump_arrival = self._pending_fsd_jump_arrival, None
+                was_pending_arr = True
             elif (pja_in_game and jump_in_prog and (tunnel_seen or self._prev_fsd_jump_flag)
                   and pja_fj_tri is not True and pja_sc_tri is True):
                 fire_arr = (None, None)
@@ -545,6 +560,7 @@ class DashboardSyncMixin:
                 self._pja_native_trigger_ts_ns = max(trig_ts, native_ts_ns) if native_sc_ready else 0
                 if self.post_jump_avoidance.on_hyperspace_arrival(
                     star_class=fire_arr[0], ship_name=fire_arr[1] or self._current_ship_name,
+                    journal_corroborated=bool(was_pending_arr or j_corroborated),
                 ):
                     self.record('system', 'post_jump_avoidance_started', self.post_jump_avoidance.status())
             self.state['post_jump_avoidance'] = self.post_jump_avoidance.status()

@@ -75,10 +75,10 @@ The runtime combines strictly read-only process telemetry with official game fil
    - Discrete `Status.json` `Flags` / `Flags2` toggles speak immediately with minimal latency.
 5. **Runtime Coordinator, Monitors, Spatial Audio & UI (`src/elite_access/`):**
    - `src/elite_access/runtime/`: Modular `ProductWorker` orchestrating polling, hotkeys (`DashboardKeyGate` with OS flight-axis key-repeat suppression), speech delivery, and non-destructive attach/detach.
-   - Flight & Tactical Monitors: `flight_monitor.py`, `planetary_monitor.py`, `attitude_monitor.py`, `docking_monitor.py`, `ship_computer_monitor.py`, `post_jump_avoidance.py`, `obstacle_avoidance.py`, `combat_arbiter.py`, `combat_tactical_monitor.py`, `combat_survival_monitor.py`.
+   - Flight & Tactical Monitors: `flight_monitor.py`, `planetary_monitor.py`, `planetary_geometry.py`, `attitude_monitor.py`, `docking_monitor.py`, `ship_computer_monitor.py`, `celestial_safety/` (4-tier non-coercive safety arbiter), `post_jump_avoidance.py`, `obstacle_avoidance.py`, `combat_arbiter.py`, `combat_tactical_monitor.py`, `combat_survival_monitor.py`.
    - Exploration: `fss_guide.py` (what to say and where the beacon points), `fss_types.py` (signal type from the tuning bar), `fss_tone.py`, `runtime/fss_sync.py` (on and off with the screen, one announcement per find), and `exploration_speech.py` (journal scans, independent of the game build).
-   - Audio & Speech: `speech_service.py` (`prismatoid` -> NVDA) and shared `synthizer` HRTF context (`enhanced_beacon/`, `spatial_beacon.py`, `horizon_beacon.py`, `combat_audio.py`, `combat_sfx.py`).
-   - User Controls & Community Sharing: `dashboard.py` (`/` modal dashboard + 23 ship controls: 22 binding-backed + post-jump star safety toggle), `keyboard_preset.py` (`EliteAccessKeyboard` v2), `launcher_window.py` & `launcher_tabs.py` (`wxPython` GUI with integrated Elite Launcher tabs), `eddn_contributor.py` / `eddn_schemas.py` (strictly opt-in Live 4.x EDDN uploader), `i18n.py` (EN/KO).
+   - Audio & Speech: `speech_service.py` (`prismatoid` -> NVDA) and shared `synthizer` HRTF context (`_beacon_math.py`, `native/core/compass_geometry.py`, `enhanced_beacon/`, `spatial_beacon.py`, `horizon_beacon.py`, `combat_audio.py`, `combat_sfx.py`).
+   - User Controls & Community Sharing: `dashboard.py` (`/` modal dashboard + 26 ship and safety controls: 22 binding-backed + 4 celestial-safety settings), `keyboard_preset.py` (`EliteAccessKeyboard` v2), `launcher_window.py`, `launcher_safety_controls.py` & `launcher_tabs.py` (`wxPython` GUI with integrated Elite Launcher tabs), `eddn_contributor.py` / `eddn_schemas.py` (strictly opt-in Live 4.x EDDN uploader), `i18n.py` (EN/KO).
 
 ---
 

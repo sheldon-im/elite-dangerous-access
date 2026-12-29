@@ -560,6 +560,7 @@ class FlightStateMonitor:
         recent_impact: bool = False,
         suppress_destination_approach: bool = False,
         suppress_ship_flight_alerts: bool = False,
+        suppress_scoop_heat_alerts: bool = False,
         now_mono: float | None = None,
     ) -> list[tuple[str, int, str]]:
         """Return list of ``(text, priority, key)`` alerts for new live HUD edges."""
@@ -723,21 +724,22 @@ class FlightStateMonitor:
 
             # Fuel scooping milestones (50/75/90/100%) and scooping heat safety coaching
             if scooping_fuel:
-                heat_pct = parse_percent_value(getattr(snapshot, 'heat_text', None))
-                if heat_pct is not None:
-                    if heat_pct >= SCOOP_HEAT_DANGER_PCT and (now - self._last_scoop_heat_danger_at) >= 7.0:
-                        self._last_scoop_heat_danger_at = now
-                        self._last_scoop_heat_caution_at = now
-                        alerts.append((
-                            pick('열 위험, 즉시 항성에서 벗어나세요', 'Heat danger, pull away from the star immediately'),
-                            90, 'flight:scoop_heat_danger',
-                        ))
-                    elif heat_pct >= SCOOP_HEAT_CAUTION_PCT and (now - self._last_scoop_heat_caution_at) >= 10.0:
-                        self._last_scoop_heat_caution_at = now
-                        alerts.append((
-                            pick('연료 채취 중 열 상승, 항성에서 조금 멀어지세요', 'Heat rising while scooping, edge away from the star'),
-                            75, 'flight:scoop_heat_caution',
-                        ))
+                if not suppress_scoop_heat_alerts:
+                    heat_pct = parse_percent_value(getattr(snapshot, 'heat_text', None))
+                    if heat_pct is not None:
+                        if heat_pct >= SCOOP_HEAT_DANGER_PCT and (now - self._last_scoop_heat_danger_at) >= 7.0:
+                            self._last_scoop_heat_danger_at = now
+                            self._last_scoop_heat_caution_at = now
+                            alerts.append((
+                                pick('열 위험, 즉시 항성에서 벗어나세요', 'Heat danger, pull away from the star immediately'),
+                                90, 'flight:scoop_heat_danger',
+                            ))
+                        elif heat_pct >= SCOOP_HEAT_CAUTION_PCT and (now - self._last_scoop_heat_caution_at) >= 10.0:
+                            self._last_scoop_heat_caution_at = now
+                            alerts.append((
+                                pick('연료 채취 중 열 상승, 항성에서 조금 멀어지세요', 'Heat rising while scooping, edge away from the star'),
+                                75, 'flight:scoop_heat_caution',
+                            ))
                 if isinstance(fuel_ratio, (int, float)):
                     cur_pct = max(0.0, min(100.0, float(fuel_ratio) * 100.0))
                     if cur_pct > 30.0:
@@ -930,6 +932,7 @@ class FlightStateMonitor:
         waypoint_active: bool = False,
         supercruise: bool = False,
         docked: bool = False,
+        glide_mode: bool = False,
         verbosity: str = 'normal',
         now_mono: float | None = None,
         bindings: Any = None,
@@ -944,6 +947,7 @@ class FlightStateMonitor:
             waypoint_active=waypoint_active,
             supercruise=supercruise,
             docked=docked,
+            glide_mode=glide_mode,
             verbosity=verbosity,
             now_mono=now,
             bindings=bindings,

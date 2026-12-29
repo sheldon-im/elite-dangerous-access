@@ -838,20 +838,33 @@ class SoundscapeStabilityTests(unittest.TestCase):
         )
         rt.compass_align = SimpleNamespace(update_context=lambda **_k: None, update_compass=lambda _s: None)
         with use_language('ko'):
+            # Self-targeted primary star below Tier 3 emergency is non-detour under Wave 3.
+            sol_self = rt._evaluate_enhanced_beacon(compass_snap=dest_ahead, enqueue_speech=False)
+            self.assertFalse(sol_self.detour_active)
+            # Next-hop star-system route blocked by foreground star triggers detour + chime.
+            rt._latest_ship_state_snapshot = lambda: SimpleNamespace(
+                physics=None,
+                nav_target=ShipNavTargetView(locked_target_id=2, target_type_name='star_system', target_name='Alpha Centauri', distance_m=4.0e16),
+                best_speed_m_s=30_000.0,
+            )
             sol_rt = rt._evaluate_enhanced_beacon(compass_snap=dest_ahead, enqueue_speech=True)
             self.assertTrue(sol_rt.detour_alert_chime)
             self.assertEqual(len(warn_chimes), 1)
             q_items = []
             while not rt._enhanced_speech_queue.empty():
                 q_items.append(rt._enhanced_speech_queue.get_nowait())
-            self.assertTrue(any('초근접 위험' in it[0] and it[1] == 75 for it in q_items), msg=q_items)
+            self.assertTrue(
+                any('항성 우회' in it[0] and it[1] == 70 and it[2] == 'safety:detour_enter' for it in q_items),
+                msg=q_items,
+            )
 
-            # With 3D guide beacon OFF, danger override must NOT fire warning chime
+            # With 3D guide beacon OFF (< Tier 3), detour and warning chime both stay silent
             warn_chimes.clear()
             rt.enhanced_router.reset()
+            rt.celestial_safety_arbiter.reset()
             rt.spatial_beacon.enabled = False
             sol_off = rt._evaluate_enhanced_beacon(compass_snap=dest_ahead, enqueue_speech=True)
-            self.assertTrue(sol_off.detour_alert_chime)
+            self.assertFalse(sol_off.detour_alert_chime)
             self.assertEqual(warn_chimes, [])
 
 

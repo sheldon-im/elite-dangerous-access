@@ -5,35 +5,17 @@ import struct
 import time
 
 from elite_access.native_client import NativeReadError
-from native.core.build_profiles import resolve_location_targeting_offsets
+from native.core.build_profiles import resolve_cockpit_hud_offsets, resolve_location_targeting_offsets
 from native.core.memory import _is_plausible_user_ptr, _read_chunked
 from native.collector.packet_session import PacketAnchorChanged
 from .constants import (
     COMPASS_MODE_NAMES,
     LOCATION_TARGET_TYPE_NAMES,
-    _COCKPIT_HUD_VT_BY_BUILD,
-    _COCKPIT_INFO_CTRL_VT_BY_BUILD,
     resolve_cockpit_hud_vt,
     resolve_cockpit_info_ctrl_vt,
     resolve_info_bridge_vt,
-    _HUD_COMPASS_MODE_OFF,
-    _HUD_CRUISE_APPROACH_OFF,
-    _HUD_CRUISE_DIST_MAX_OFF,
-    _HUD_CRUISE_DIST_MIN_OFF,
-    _HUD_CRUISE_DIST_OFF,
-    _HUD_CRUISE_SPEED_MAX_OFF,
-    _HUD_CRUISE_SPEED_OFF,
-    _HUD_LTS_PTR_OFF,
-    _HUD_READ_SIZE,
-    _HUD_SAFE_DISENGAGE_OFF,
-    _HUD_SUBSPANS,
-    _HUD_TARGET_DIST_STR_OFF,
-    _HUD_TARGET_NAME_OFF,
-    _HUD_TARGET_SYSTEM_OFF,
-    _HUD_TARGET_TYPE_TOKEN_OFF,
     _INFO_BRIDGE_PTR_OFF,
     _INFO_BRIDGE_RES_PTR_OFF,
-    _INFO_BRIDGE_VT_BY_BUILD,
     _INFO_CTRL_READ_SIZE,
     _INFO_CTRL_SUBSPANS,
     _INFO_DANGER_VISIBLE_OFF,
@@ -53,7 +35,6 @@ from .constants import (
     _LT_BODY_ADDR_OFF,
     _LT_ID_OFF,
     _LT_RADIUS_F64_OFF,
-    _LT_TYPE_OFF,
     _MAX_SLAB_SCAN_BYTES,
     _SUB_OFF,
     _assemble_sparse_buffer,
@@ -143,11 +124,13 @@ class CockpitTelemetryMixin:
                                     eo = bitset_bytes + bidx * 16
                                     key_u64, lt_ptr = struct.unpack_from('<QQ', mbuf, eo)
                                     if (key_u64 & 0xFFFFFFFF) == want_u32 and _is_plausible_user_ptr(lt_ptr):
-                                        lt_raw = session.read(lt_ptr, 0x190, map_buf_ptr + eo + 8, lt_ptr, 0x240)
-                                        if len(lt_raw) >= _LT_TYPE_OFF + 4:
+                                        lt_type_off = lts_off.lt_type_off
+                                        lt_read_size = max(0x190, lt_type_off + 4)
+                                        lt_raw = session.read(lt_ptr, lt_read_size, map_buf_ptr + eo + 8, lt_ptr, 0x240)
+                                        if len(lt_raw) >= lt_type_off + 4:
                                             lt_id_check = struct.unpack_from('<i', lt_raw, _LT_ID_OFF)[0]
                                             if lt_id_check == locked_id:
-                                                lt_type_code = int(struct.unpack_from('<I', lt_raw, _LT_TYPE_OFF)[0])
+                                                lt_type_code = int(struct.unpack_from('<I', lt_raw, lt_type_off)[0])
                                                 lt_body_addr = int(struct.unpack_from('<Q', lt_raw, _LT_BODY_ADDR_OFF)[0])
                                                 lt_radius_m = _clean_float(
                                                     struct.unpack_from('<d', lt_raw, _LT_RADIUS_F64_OFF)[0],
@@ -174,22 +157,23 @@ class CockpitTelemetryMixin:
             and callable(getattr(session, 'read_batch', None))
         )
         hud_vt_rva = resolve_cockpit_hud_vt(str(build_id))
+        hud_off = resolve_cockpit_hud_offsets(str(build_id))
         info_vt_rva = resolve_cockpit_info_ctrl_vt(str(build_id))
         info_bridge_vt_rva = resolve_info_bridge_vt(str(build_id))
         hud_va = 0
         hud_buf: bytes | None = None
         cd_buf_shared: bytes | None = None
         pre_hud_va = 0
-        if hud_vt_rva is not None and 'CockpitDataComponent' in resolved_slabs:
+        if hud_vt_rva is not None and hud_off is not None and 'CockpitDataComponent' in resolved_slabs:
             cd_sp, cd_slab = resolved_slabs['CockpitDataComponent']
             expected_hud_vt = mb + hud_vt_rva
             pre_hud = prefetched.get('CockpitHUD') if prefetched else None
             if pre_hud is not None:
                 p_va, cand = pre_hud
                 if (
-                    len(cand) >= _HUD_READ_SIZE
+                    len(cand) >= hud_off.read_size
                     and struct.unpack_from('<Q', cand, 0)[0] == expected_hud_vt
-                    and (not lts_sub_va or struct.unpack_from('<Q', cand, _HUD_LTS_PTR_OFF)[0] == lts_sub_va)
+                    and (not lts_sub_va or struct.unpack_from('<Q', cand, hud_off.lts_ptr_off)[0] == lts_sub_va)
                 ):
                     hud_va = p_va
                     hud_buf = cand
@@ -199,25 +183,25 @@ class CockpitTelemetryMixin:
                 h_off = cached_hud[1]
                 try:
                     if use_batch:
-                        span_lim = h_off + _HUD_READ_SIZE + 0x200
+                        span_lim = h_off + hud_off.read_size + 0x200
                         owner_slot = mb + cd_sp.pool_rva + cd_sp.slab_offset
                         chunks = _read_batch_chunked(
                             session,
-                            [(cd_slab + h_off + off, sz, owner_slot, cd_slab, span_lim) for off, sz in _HUD_SUBSPANS],
+                            [(cd_slab + h_off + off, sz, owner_slot, cd_slab, span_lim) for off, sz in hud_off.subspans],
                         )
-                        cand = _assemble_sparse_buffer(_HUD_READ_SIZE, _HUD_SUBSPANS, chunks) or b''
+                        cand = _assemble_sparse_buffer(hud_off.read_size, hud_off.subspans, chunks) or b''
                     else:
                         cand = session.read(
                             cd_slab + h_off,
-                            _HUD_READ_SIZE,
+                            hud_off.read_size,
                             mb + cd_sp.pool_rva + cd_sp.slab_offset,
                             cd_slab,
-                            h_off + _HUD_READ_SIZE + 0x200,
+                            h_off + hud_off.read_size + 0x200,
                         )
                     if (
-                        len(cand) >= _HUD_READ_SIZE
+                        len(cand) >= hud_off.read_size
                         and struct.unpack_from('<Q', cand, 0)[0] == expected_hud_vt
-                        and (not lts_sub_va or struct.unpack_from('<Q', cand, _HUD_LTS_PTR_OFF)[0] == lts_sub_va)
+                        and (not lts_sub_va or struct.unpack_from('<Q', cand, hud_off.lts_ptr_off)[0] == lts_sub_va)
                     ):
                         hud_va = cd_slab + h_off
                         hud_buf = cand
@@ -237,21 +221,21 @@ class CockpitTelemetryMixin:
                 except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
                     _rethrow_if_packet_dead(session, exc)
                     cd_buf_shared = b''
-                limit = len(cd_buf_shared) - _HUD_READ_SIZE
+                limit = len(cd_buf_shared) - hud_off.read_size
                 fallback_off = -1
                 for off in range(0, max(0, limit + 1), 8):
                     if struct.unpack_from('<Q', cd_buf_shared, off)[0] != expected_hud_vt:
                         continue
-                    if lts_sub_va and struct.unpack_from('<Q', cd_buf_shared, off + _HUD_LTS_PTR_OFF)[0] == lts_sub_va:
+                    if lts_sub_va and struct.unpack_from('<Q', cd_buf_shared, off + hud_off.lts_ptr_off)[0] == lts_sub_va:
                         hud_va = cd_slab + off
-                        hud_buf = cd_buf_shared[off:off + _HUD_READ_SIZE]
+                        hud_buf = cd_buf_shared[off:off + hud_off.read_size]
                         self._comp_slot_cache['CockpitHUD'] = (cd_slab, off)
                         break
                     if fallback_off < 0:
                         fallback_off = off
                 if hud_buf is None and fallback_off >= 0 and not lts_sub_va:
                     hud_va = cd_slab + fallback_off
-                    hud_buf = cd_buf_shared[fallback_off:fallback_off + _HUD_READ_SIZE]
+                    hud_buf = cd_buf_shared[fallback_off:fallback_off + hud_off.read_size]
                     self._comp_slot_cache['CockpitHUD'] = (cd_slab, fallback_off)
 
         # 8. CockpitInfoPanelController (vt=0x5320db0) -> 1-hop ShipComputerView alerts + Scaleform res anchor
@@ -499,12 +483,12 @@ class CockpitTelemetryMixin:
             cruise_speed_m_s: float | None = None
             cruise_speed_max_m_s: float | None = None
 
-            if hud_buf is not None:
-                compass_mode = int(struct.unpack_from('<i', hud_buf, _HUD_COMPASS_MODE_OFF)[0])
-                name_ptr = struct.unpack_from('<Q', hud_buf, _HUD_TARGET_NAME_OFF)[0]
-                sys_ptr = struct.unpack_from('<Q', hud_buf, _HUD_TARGET_SYSTEM_OFF)[0]
-                dist_ptr = struct.unpack_from('<Q', hud_buf, _HUD_TARGET_DIST_STR_OFF)[0]
-                tok_ptr = struct.unpack_from('<Q', hud_buf, _HUD_TARGET_TYPE_TOKEN_OFF)[0]
+            if hud_buf is not None and hud_off is not None:
+                compass_mode = int(struct.unpack_from('<i', hud_buf, hud_off.compass_mode_off)[0])
+                name_ptr = struct.unpack_from('<Q', hud_buf, hud_off.target_name_off)[0]
+                sys_ptr = struct.unpack_from('<Q', hud_buf, hud_off.target_system_off)[0]
+                dist_ptr = struct.unpack_from('<Q', hud_buf, hud_off.target_dist_str_off)[0]
+                tok_ptr = struct.unpack_from('<Q', hud_buf, hud_off.target_type_token_off)[0]
                 if (
                     pre_hud_va
                     and hud_va == pre_hud_va
@@ -519,22 +503,22 @@ class CockpitTelemetryMixin:
                     target_name, raw_sys, dist_raw, target_type_token = _read_cobra_ref_strings_batch(
                         session,
                         [
-                            (hud_va + _HUD_TARGET_NAME_OFF, name_ptr, 108),
-                            (hud_va + _HUD_TARGET_SYSTEM_OFF, sys_ptr, 108),
-                            (hud_va + _HUD_TARGET_DIST_STR_OFF, dist_ptr, 108),
-                            (hud_va + _HUD_TARGET_TYPE_TOKEN_OFF, tok_ptr, 108),
+                            (hud_va + hud_off.target_name_off, name_ptr, 108),
+                            (hud_va + hud_off.target_system_off, sys_ptr, 108),
+                            (hud_va + hud_off.target_dist_str_off, dist_ptr, 108),
+                            (hud_va + hud_off.target_type_token_off, tok_ptr, 108),
                         ],
                     )
                 target_system = _parse_system_name_token(raw_sys)
                 distance_m = _parse_distance_token_m(dist_raw)
 
-                cruise_approach = bool(decode_cobra_xor_bool(hud_buf, _HUD_CRUISE_APPROACH_OFF))
-                target_closing = bool(decode_cobra_xor_bool(hud_buf, _HUD_SAFE_DISENGAGE_OFF))
-                cruise_dist_min_m = _clean_opt_float(decode_cobra_xor_float(hud_buf, _HUD_CRUISE_DIST_MIN_OFF), min_v=0.0, max_v=1e18)
-                cruise_dist_max_m = _clean_opt_float(decode_cobra_xor_float(hud_buf, _HUD_CRUISE_DIST_MAX_OFF), min_v=0.0, max_v=1e18)
-                cruise_speed_max_m_s = _clean_opt_float(decode_cobra_xor_float(hud_buf, _HUD_CRUISE_SPEED_MAX_OFF), min_v=0.0, max_v=1e15)
-                cruise_dist_m = _clean_opt_float(decode_cobra_xor_float(hud_buf, _HUD_CRUISE_DIST_OFF), min_v=0.0, max_v=1e18)
-                cruise_speed_m_s = _clean_opt_float(decode_cobra_xor_float(hud_buf, _HUD_CRUISE_SPEED_OFF), min_v=0.0, max_v=1e15)
+                cruise_approach = bool(decode_cobra_xor_bool(hud_buf, hud_off.cruise_approach_off))
+                target_closing = bool(decode_cobra_xor_bool(hud_buf, hud_off.safe_disengage_off))
+                cruise_dist_min_m = _clean_opt_float(decode_cobra_xor_float(hud_buf, hud_off.cruise_dist_min_off), min_v=0.0, max_v=1e18)
+                cruise_dist_max_m = _clean_opt_float(decode_cobra_xor_float(hud_buf, hud_off.cruise_dist_max_off), min_v=0.0, max_v=1e18)
+                cruise_speed_max_m_s = _clean_opt_float(decode_cobra_xor_float(hud_buf, hud_off.cruise_speed_max_off), min_v=0.0, max_v=1e15)
+                cruise_dist_m = _clean_opt_float(decode_cobra_xor_float(hud_buf, hud_off.cruise_dist_off), min_v=0.0, max_v=1e18)
+                cruise_speed_m_s = _clean_opt_float(decode_cobra_xor_float(hud_buf, hud_off.cruise_speed_off), min_v=0.0, max_v=1e15)
                 safe_disengage = bool(
                     cruise_approach
                     and cruise_dist_m is not None

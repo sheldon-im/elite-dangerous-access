@@ -1122,6 +1122,73 @@ class SpatialBeaconTests(unittest.TestCase):
         finally:
             beacon.close()
 
+    def test_abeam_hysteresis_rear_pitch_scale_and_update_context_preserves_gui_focus(self):
+        from elite_access.spatial_beacon import REAR_PITCH_SCALE
+
+        self.assertAlmostEqual(REAR_PITCH_SCALE, 0.92, places=4)
+        created: list[_FakeHrtfBackend] = []
+        beacon = SpatialCompassBeacon(
+            backend_factory=lambda *, solid_wav, chime_wav: (
+                created.append(_FakeHrtfBackend(solid_wav=solid_wav, chime_wav=chime_wav)) or created[-1]
+            ),
+            lazy_init=False,
+        )
+        try:
+            beacon.set_enabled(True)
+            # Establish front hemisphere cleanly (vy > 0.045), then oscillate around abeam (vy = +-0.03)
+            front = CompassSnapshot(
+                active=True, in_front=True, prev_dir=1,
+                vector=(0.95, 0.312, 0.0), azimuth_deg=71.8, elevation_deg=0.0,
+                off_axis_deg=71.8, aligned=False, validated=True,
+            )
+            beacon.update_compass(front)
+            self.assertTrue(beacon._target_in_front)
+            jitter_rear = CompassSnapshot(
+                active=True, in_front=False, prev_dir=3,
+                vector=(0.999, -0.03, 0.0), azimuth_deg=91.7, elevation_deg=0.0,
+                off_axis_deg=91.7, aligned=False, validated=True,
+            )
+            beacon.update_compass(jitter_rear)
+            self.assertTrue(beacon._target_in_front)
+            # Clear crossing past -0.045 switches to rear hemisphere
+            clear_rear = CompassSnapshot(
+                active=True, in_front=False, prev_dir=3,
+                vector=(0.995, -0.10, 0.0), azimuth_deg=95.7, elevation_deg=0.0,
+                off_axis_deg=95.7, aligned=False, validated=True,
+            )
+            beacon.update_compass(clear_rear)
+            self.assertFalse(beacon._target_in_front)
+
+            # Rear pitch contrast preserved (up=+30 vs down=-30 distinct after REAR_PITCH_SCALE=0.92)
+            up_rear = CompassSnapshot(
+                active=True, in_front=False, prev_dir=3,
+                vector=(0.0, -0.866, 0.5), azimuth_deg=180.0, elevation_deg=30.0,
+                off_axis_deg=150.0, aligned=False, validated=True,
+            )
+            beacon.update_compass(up_rear)
+            for _ in range(15):
+                beacon.step_once()
+            pitch_up = created[0].calls[-1][2]
+            dn_rear = CompassSnapshot(
+                active=True, in_front=False, prev_dir=3,
+                vector=(0.0, -0.866, -0.5), azimuth_deg=180.0, elevation_deg=-30.0,
+                off_axis_deg=150.0, aligned=False, validated=True,
+            )
+            beacon.update_compass(dn_rear)
+            for _ in range(15):
+                beacon.step_once()
+            pitch_dn = created[0].calls[-1][2]
+            self.assertGreater(pitch_up, 1.05)
+            self.assertLess(pitch_dn, 0.80)
+
+            # _UNSET sentinel: update_context(docked=False) must NOT clobber active gui_focus=2
+            beacon.update_context(gui_focus=2)
+            beacon.update_context(docked=False)
+            with beacon._lock:
+                self.assertEqual(beacon._gui_focus, 2)
+        finally:
+            beacon.close()
+
 
 if __name__ == '__main__':
     unittest.main()

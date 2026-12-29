@@ -255,6 +255,17 @@ class DashboardInputBoostGuardAndDockingHotkeyTests(unittest.TestCase):
                 self.assertFalse(gate.handle_key(vk, False, live_modifiers=(False, False, False)))
                 self.assertTrue(gate.commands.empty())
 
+    def test_left_alt_x_celestial_bypass_in_flight_hotkey_map(self) -> None:
+        from elite_access.dashboard_input import FLIGHT_HOTKEY_MAP
+
+        self.assertEqual(FLIGHT_HOTKEY_MAP.get('x'), 'celestial_bypass')
+        gate = DashboardKeyGate()
+        self.assertFalse(gate.handle_key(0xA4, True, live_modifiers=(True, False, False), alt_sides=(True, False)))
+        self.assertTrue(gate.handle_key(ord('X'), True, live_modifiers=(True, False, False), alt_sides=(True, False)))
+        self.assertTrue(gate.handle_key(ord('X'), False, live_modifiers=(True, False, False), alt_sides=(True, False)))
+        self.assertFalse(gate.handle_key(0xA4, False, live_modifiers=(False, False, False), alt_sides=(False, False)))
+        self.assertEqual(gate.commands.get_nowait(), 'hud:celestial_bypass')
+
     def test_toggle_slash_and_numpad_divide_suppress_os_autorepeat(self) -> None:
         for toggle_vk in (VK_OEM_2, VK_DIVIDE):
             with self.subTest(toggle_vk=toggle_vk):

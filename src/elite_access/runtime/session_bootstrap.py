@@ -8,6 +8,12 @@ import uuid
 from dataclasses import asdict
 from pathlib import Path
 
+from native.core.location_types import (
+    LT_TYPE_LANDABLE_PLANET,
+    LT_TYPE_PLANET,
+    LT_TYPE_SURFACE_PORT,
+    LT_TYPE_SURFACE_SETTLEMENT,
+)
 from native.hubs.build_support import native_data_flow_kinds
 from .. import runtime_common as common
 from ..accessibility import AccessibilityEngine
@@ -29,6 +35,7 @@ from ..ui import UIProvider
 from ..windows import processes
 from ..windows_input_observer import WindowsInputObserver
 from .constants import PRODUCT_ACTIVE
+from .celestial_safety_sync import _reset_celestial_safety_state
 from .game_attach import _verify_session_executable
 from .lifecycle import _prune_old_sessions
 from .official_readers import select_official_readers
@@ -350,6 +357,7 @@ class SessionBootstrapMixin:
         reset_enh = getattr(self, '_reset_enhanced_beacon_state', None)
         if callable(reset_enh):
             reset_enh(close_soundscape=True)
+        _reset_celestial_safety_state(self, reset_bypass=True)
         if getattr(self, 'flight_alert_audio', None) is None:
             self.flight_alert_audio = FlightAlertAudio()
         self.flight_monitor.reset()
@@ -408,6 +416,8 @@ class SessionBootstrapMixin:
             bindings=self.bindings,
             post_jump_avoidance_getter=self._get_post_jump_avoidance_enabled,
             on_toggle_post_jump_avoidance=self._toggle_post_jump_avoidance,
+            celestial_settings_getter=getattr(self, '_get_celestial_settings', None),
+            on_cycle_celestial_setting=getattr(self, '_cycle_celestial_setting', None),
             runtime_module_faults_getter=self.ship_computer_monitor.runtime_module_faults,
             ship_messages_getter=self.ship_computer_monitor.recent_messages,
             orbital_snapshot_getter=self._latest_orbital_snapshot,
@@ -448,12 +458,13 @@ class SessionBootstrapMixin:
         )
         self.post_jump_avoidance = PostJumpAvoidanceAssist(
             key_sender=self._send_align_key,
-            human_input_probe=self._flight_input_probe,
+            human_input_probe=getattr(self, '_flight_steering_probe', None) or getattr(self, '_human_input_probe', None),
             on_complete=self._on_post_jump_complete,
             on_abort=self._on_post_jump_abort,
             bindings=self.bindings,
             enabled=self._post_jump_avoidance_enabled,
             seamless_dethrottle_only=bool(getattr(self, '_seamless_post_jump_beacon', True)),
+            behavior=getattr(self, '_post_jump_behavior', None),
             clock_ns=avoid_clock,
         )
         if jdir is not None:
@@ -498,6 +509,15 @@ class SessionBootstrapMixin:
             self.notice(warning)
         return True
 
+    @staticmethod
+    def _clean_enrichment_text(raw: object) -> str:
+        if not isinstance(raw, str):
+            return ''
+        text = raw.strip()
+        if not text or text.startswith('$') or text.startswith('&'):
+            return ''
+        return text
+
     def _native_status_enrichment(self) -> dict[str, object] | None:
         """Enrich native RAM Status payloads with live Destination and BodyName from RAM hubs."""
         extra: dict[str, object] = {}
@@ -534,15 +554,65 @@ class SessionBootstrapMixin:
                     dest['Body'] = raw_bid
             extra['Destination'] = dest
 
+        raw_flags = getattr(getattr(ship_snap, 'status', None), 'flags', None)
+        has_lat_long = (
+            isinstance(raw_flags, int)
+            and not isinstance(raw_flags, bool)
+            and bool(raw_flags & (1 << 21))
+        )
+
+        cur_sys = ''
+        cur_body = ''
+        journal_cleared_body = False
+        engine = getattr(self, 'engine', None)
+        if engine is not None:
+            read_val = getattr(self, '_read_valid_state', None)
+            if callable(read_val):
+                sys_val = read_val('location.system')
+                if isinstance(sys_val, str):
+                    cur_sys = self._clean_enrichment_text(sys_val)
+            read_state = getattr(engine, 'read_state', None)
+            if callable(read_state):
+                try:
+                    body_entry = read_state('location.body')
+                except Exception:
+                    body_entry = None
+                if body_entry is not None:
+                    ev_status = getattr(body_entry, 'status', None)
+                    ev_val = getattr(body_entry, 'value', None)
+                    ev_src = getattr(body_entry, 'source', None)
+                    if ev_status == 'current' and isinstance(ev_val, str):
+                        cur_body = self._clean_enrichment_text(ev_val)
+                    elif ev_val is None and (
+                        ev_src == 'journal'
+                        or any(
+                            getattr(ev, 'source', None) == 'journal'
+                            and getattr(ev, 'value', None) is None
+                            and not getattr(ev, 'invalidated', False)
+                            for ev in (getattr(body_entry, 'evidence', ()) or ())
+                        )
+                    ):
+                        journal_cleared_body = True
+
         body_name = ''
         if loc is not None:
-            raw_bn = getattr(loc, 'body_name', '')
-            if isinstance(raw_bn, str) and raw_bn.strip():
-                body_name = raw_bn.strip()
-        if not body_name:
-            orb_bn = getattr(self, '_last_orbital_body_name', None)
-            if isinstance(orb_bn, str) and orb_bn.strip():
-                body_name = orb_bn.strip()
+            loc_bn = self._clean_enrichment_text(getattr(loc, 'body_name', ''))
+            loc_sys = self._clean_enrichment_text(getattr(loc, 'star_system', ''))
+            sys_ok = (not cur_sys) or (not loc_sys) or (loc_sys.casefold() == cur_sys.casefold())
+            body_ok = (not cur_body) or (loc_bn.casefold() == cur_body.casefold())
+            if loc_bn and sys_ok and body_ok and not journal_cleared_body:
+                body_name = loc_bn
+
+        if not body_name and has_lat_long and nav_t is not None and getattr(nav_t, 'has_locked_target', False):
+            lt_type = getattr(nav_t, 'target_type_code', None)
+            cand = ''
+            if lt_type in (LT_TYPE_SURFACE_PORT, LT_TYPE_SURFACE_SETTLEMENT):
+                cand = self._clean_enrichment_text(getattr(nav_t, 'target_type_token', ''))
+            elif lt_type in (LT_TYPE_LANDABLE_PLANET, LT_TYPE_PLANET):
+                cand = self._clean_enrichment_text(getattr(nav_t, 'target_name', ''))
+            if cand and (not cur_body or cand.casefold() == cur_body.casefold()):
+                body_name = cand
+
         if body_name:
             extra['BodyName'] = body_name
         return extra or None

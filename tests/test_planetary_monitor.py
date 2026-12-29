@@ -1089,6 +1089,437 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
         self.assertTrue(any(k == 'planet:landing_guide' for _, _, k in res_td.alerts))
         self.assertFalse(any(k == 'planet:landing_gear' for _, _, k in res_td.alerts))
 
+    def test_slope_driven_glide_prep_dive_priority_and_drp_overspeed_ko_en(self):
+        from elite_access.planetary_monitor import DIVE_WINDOW_PRIORITY
+
+        for lang, prep_phrase, over_phrase in (
+            ('ko', '곧 하강 구간, 감속 준비, 수평 유지', '하강 과속, 스로틀을 줄이세요'),
+            ('en', 'Approaching descent corridor, prepare to slow down, hold level', 'Descent too fast, reduce throttle'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                mon = PlanetaryFlightMonitor()
+                # Start far away at alt=54km, dist=180km (slope=17.5 deg)
+                mon.update(
+                    _orb(pitch=0.0), body_name='EQ Pegasi B 2', altitude_m=54_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='180km', speed='3.40km/s'),
+                    compass_snap=_cmp(in_front=True, el=-18.0), now_mono=0.0,
+                )
+                # 150km at alt=54km (slope=21.1 deg < 25 deg): must NOT emit planet:glide_prep yet
+                r_150 = mon.update(
+                    _orb(pitch=0.0), body_name='EQ Pegasi B 2', altitude_m=54_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='150km', speed='3.40km/s'),
+                    compass_snap=_cmp(in_front=True, el=-21.0), now_mono=2.0,
+                )
+                self.assertFalse(any(k == 'planet:glide_prep' for _, _, k in r_150.alerts))
+
+                # 125km at alt=54km (slope=25.6 deg): emits planet:glide_prep ONCE
+                r_prep = mon.update(
+                    _orb(pitch=0.0), body_name='EQ Pegasi B 2', altitude_m=54_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='125km', speed='3.40km/s'),
+                    compass_snap=_cmp(in_front=True, el=-26.0), now_mono=4.0,
+                )
+                prep_alerts = [(t, p, k) for t, p, k in r_prep.alerts if k == 'planet:glide_prep']
+                self.assertEqual(len(prep_alerts), 1)
+                self.assertEqual(prep_alerts[0][0], prep_phrase)
+
+                # Does not repeat at 118km (slope=27.2 deg)
+                r_prep2 = mon.update(
+                    _orb(pitch=0.0), body_name='EQ Pegasi B 2', altitude_m=54_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='118km', speed='3.30km/s'),
+                    compass_snap=_cmp(in_front=True, el=-27.0), now_mono=5.0,
+                )
+                self.assertFalse(any(k == 'planet:glide_prep' for _, _, k in r_prep2.alerts))
+
+                # Entering dive corridor (alt=54km, dist=100km -> slope=32.7 deg): priority == 100
+                r_dive = mon.update(
+                    _orb(pitch=0.0), body_name='EQ Pegasi B 2', altitude_m=54_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='100km', speed='3.20km/s'),
+                    compass_snap=_cmp(in_front=True, el=-33.0), now_mono=7.0,
+                )
+                dive_alerts = [(t, p, k) for t, p, k in r_dive.alerts if k == 'planet:glide_window']
+                self.assertEqual(len(dive_alerts), 1)
+                self.assertEqual(dive_alerts[0][1], DIVE_WINDOW_PRIORITY)
+                self.assertEqual(DIVE_WINDOW_PRIORITY, 100)
+
+                # Backing out to slope < 18 deg re-arms planet:glide_prep
+                mon.update(
+                    _orb(pitch=0.0), body_name='EQ Pegasi B 2', altitude_m=54_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='200km', speed='3.00km/s'),
+                    compass_snap=_cmp(in_front=True, el=-15.0), now_mono=25.0,
+                )
+                r_rearm = mon.update(
+                    _orb(pitch=0.0), body_name='EQ Pegasi B 2', altitude_m=54_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='125km', speed='3.00km/s'),
+                    compass_snap=_cmp(in_front=True, el=-26.0), now_mono=27.0,
+                )
+                self.assertTrue(any(k == 'planet:glide_prep' for _, _, k in r_rearm.alerts))
+
+                # DRP overspeed guard: high speed in 25..45km nose-down Orbital Cruise
+                r_hi_alt = mon.update(
+                    _orb(pitch=-35.0), body_name='EQ Pegasi B 2', altitude_m=55_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='100km', speed='3.60km/s'),
+                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=30.0,
+                )
+                self.assertFalse(any(k == 'planet:drp_overspeed' for _, _, k in r_hi_alt.alerts))
+
+                r_lvl = mon.update(
+                    _orb(pitch=0.0), body_name='EQ Pegasi B 2', altitude_m=38_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='70km', speed='3.60km/s'),
+                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=31.0,
+                )
+                self.assertFalse(any(k == 'planet:drp_overspeed' for _, _, k in r_lvl.alerts))
+
+                r_safe_spd = mon.update(
+                    _orb(pitch=-35.0), body_name='EQ Pegasi B 2', altitude_m=38_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='70km', speed='2.40km/s'),
+                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=32.0,
+                )
+                self.assertFalse(any(k == 'planet:drp_overspeed' for _, _, k in r_safe_spd.alerts))
+
+                r_fast = mon.update(
+                    _orb(pitch=-35.0), body_name='EQ Pegasi B 2', altitude_m=38_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='70km', speed='3.60km/s'),
+                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=33.0,
+                )
+                ov_alerts = [(t, p, k) for t, p, k in r_fast.alerts if k == 'planet:drp_overspeed']
+                self.assertEqual(len(ov_alerts), 1)
+                self.assertEqual(ov_alerts[0][0], over_phrase)
+                self.assertEqual(ov_alerts[0][1], CRITICAL)
+
+                # Lower band (<= 36km, > 2.6km/s) after cooldown
+                r_low_fast = mon.update(
+                    _orb(pitch=-35.0), body_name='EQ Pegasi B 2', altitude_m=34_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='60km', speed='2.80km/s'),
+                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=42.0,
+                )
+                self.assertTrue(any(k == 'planet:drp_overspeed' for _, _, k in r_low_fast.alerts))
+
+                # Must NOT fire in Glide mode
+                r_glide = mon.update(
+                    _orb(pitch=-35.0), body_name='EQ Pegasi B 2', altitude_m=30_000.0,
+                    supercruise=False, glide_mode=True, hud_snap=_hud(cruise_dist='50km', speed='3.60km/s'),
+                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=52.0,
+                )
+                self.assertFalse(any(k == 'planet:drp_overspeed' for _, _, k in r_glide.alerts))
+
+    def test_hold_level_bounded_to_250km_orbital_cruise_band(self):
+        mon = PlanetaryFlightMonitor()
+        # High-altitude approach (750km): hold_level must be False
+        r_hi = mon.update(
+            _orb(pitch=0.0), body_name='EQ Pegasi B 2', altitude_m=750_000.0,
+            supercruise=True, hud_snap=_hud(cruise_dist='910km'),
+            compass_snap=_cmp(in_front=True, el=60.0), now_mono=0.0,
+        )
+        self.assertFalse(r_hi.hold_level)
+        r_hi2 = mon.update(
+            _orb(pitch=0.0), body_name='EQ Pegasi B 2', altitude_m=720_000.0,
+            supercruise=True, hud_snap=_hud(cruise_dist='905km'),
+            compass_snap=_cmp(in_front=True, el=65.0), now_mono=1.0,
+        )
+        self.assertFalse(r_hi2.hold_level)
+        # Inside <= 250km Orbital Cruise band: hold_level engages
+        r_oc = mon.update(
+            _orb(pitch=0.0), body_name='EQ Pegasi B 2', altitude_m=150_000.0,
+            supercruise=True, hud_snap=_hud(cruise_dist='600km'),
+            compass_snap=_cmp(in_front=True, el=-10.0), now_mono=5.0,
+        )
+        self.assertTrue(r_oc.hold_level)
+
+    def test_universal_spherical_geometry_scale_invariance_across_body_sizes(self):
+        from elite_access.planetary_geometry import (
+            compute_planetary_approach_geometry,
+            is_in_orbital_cruise_band,
+        )
+
+        # Three completely different worlds: tiny moon (200 km), EQ Pegasi B 2 (1,314.7 km), super-Earth (15,000 km)
+        cases = (
+            ('Tiny Moon', 200_000.0, 40_000.0, 80_000.0),
+            ('EQ Pegasi B 2', 1_314_723.0, 210_000.0, 450_000.0),
+            ('Super Earth', 15_000_000.0, 1_000_000.0, 5_000_000.0),
+        )
+        for name, r_m, alt_in_m, alt_out_m in cases:
+            with self.subTest(body=name):
+                self.assertTrue(is_in_orbital_cruise_band(alt_in_m, r_m))
+                self.assertFalse(is_in_orbital_cruise_band(alt_out_m, r_m))
+
+                r_km = r_m / 1000.0
+                h_km = alt_in_m / 1000.0
+                d_hor = (h_km * (2.0 * r_km + h_km)) ** 0.5
+
+                # 1. Exact horizon occlusion beyond d_hor
+                g_occ = compute_planetary_approach_geometry(alt_in_m, d_hor * 1.15, r_m)
+                assert g_occ is not None
+                self.assertTrue(g_occ.target_occluded)
+                self.assertLess(g_occ.surface_glide_deg, 0.0)
+
+                # 2. Strict sequence as slant distance decreases from horizon to overhead:
+                #    occluded -> glide_prep -> glide_window (prio 100) -> overhead
+                mon = PlanetaryFlightMonitor()
+                mon.update(
+                    _orb(pitch=0.0), body_name=name, altitude_m=alt_in_m, planet_radius_m=r_m,
+                    supercruise=True, hud_snap=_hud(cruise_dist=f'{d_hor * 1.25:.1f}km'),
+                    compass_snap=_cmp(in_front=True, el=-20.0), now_mono=0.0,
+                )
+                seen_events: list[str] = []
+                seen_dive_prio = None
+                for step in range(1, 200):
+                    frac = 1.25 - step * 0.006
+                    d_km = d_hor * frac
+                    if d_km <= max(1.0, h_km):
+                        break
+                    res = mon.update(
+                        _orb(pitch=0.0), body_name=name, altitude_m=alt_in_m, planet_radius_m=r_m,
+                        supercruise=True, hud_snap=_hud(cruise_dist=f'{d_km:.1f}km'),
+                        compass_snap=_cmp(in_front=True, el=-20.0), now_mono=float(step) * 2.0,
+                    )
+                    for _txt, prio, key in res.alerts:
+                        if key in ('planet:target_occluded', 'planet:glide_prep', 'planet:glide_window', 'planet:overhead'):
+                            if not seen_events or seen_events[-1] != key:
+                                seen_events.append(key)
+                            if key == 'planet:glide_window':
+                                seen_dive_prio = prio
+
+                self.assertIn('planet:target_occluded', seen_events)
+                self.assertIn('planet:glide_prep', seen_events)
+                self.assertIn('planet:glide_window', seen_events)
+                self.assertIn('planet:overhead', seen_events)
+                self.assertEqual(seen_dive_prio, 100)
+                idx_occ = seen_events.index('planet:target_occluded')
+                idx_prep = seen_events.index('planet:glide_prep')
+                idx_dive = seen_events.index('planet:glide_window')
+                idx_over = seen_events.index('planet:overhead')
+                self.assertTrue(idx_occ < idx_prep < idx_dive < idx_over, msg=str(seen_events))
+
+                # 3. Above 0.28 * R: hold_level stays False and overhead never fires
+                mon_out = PlanetaryFlightMonitor()
+                res_out = mon_out.update(
+                    _orb(pitch=0.0), body_name=name, altitude_m=alt_out_m, planet_radius_m=r_m,
+                    supercruise=True, hud_snap=_hud(cruise_dist=f'{alt_out_m / 1000.0 * 1.1:.1f}km'),
+                    compass_snap=_cmp(in_front=True, el=-65.0), now_mono=1.0,
+                )
+                self.assertFalse(res_out.hold_level)
+                self.assertFalse(any(k == 'planet:overhead' for _, _, k in res_out.alerts))
+
+    def test_planetary_cue_result_emits_dive_target_pitch_and_glide_band_and_forwards_to_horizon(self):
+        import queue
+        import threading
+        from datetime import datetime, timezone
+        from elite_access.accessibility import AccessibilityEngine
+        from elite_access.attitude_monitor import AttitudeSpeechMonitor
+        from elite_access.planetary_monitor import GLIDE_SAFE_PITCH_BAND
+        from elite_access.runtime import ProductWorker
+        from elite_access.trace import Observation
+
+        mon = PlanetaryFlightMonitor()
+        # Seed outside dive corridor (150km alt, 400km dist on R=2000km -> shallow angle)
+        res_level = mon.update(
+            _orb(pitch=0.0), body_name='TestMoon', altitude_m=150_000.0, planet_radius_m=2_000_000.0,
+            supercruise=True, hud_snap=_hud(cruise_dist='400km'),
+            compass_snap=_cmp(in_front=True, el=-20.0), now_mono=0.0,
+        )
+        self.assertEqual(res_level.target_pitch_deg, 0.0)
+        self.assertIsNone(res_level.pitch_band)
+
+        # Enter dive corridor (~240km dist at 150km alt -> ~36 deg dive)
+        res_dive = mon.update(
+            _orb(pitch=0.0), body_name='TestMoon', altitude_m=150_000.0, planet_radius_m=2_000_000.0,
+            supercruise=True, hud_snap=_hud(cruise_dist='240km'),
+            compass_snap=_cmp(in_front=True, el=-35.0), now_mono=2.0,
+        )
+        self.assertTrue(-45.0 <= res_dive.target_pitch_deg <= -30.0)
+        self.assertIsNone(res_dive.pitch_band)
+
+        # Enter Glide -> safe pitch band (-46..-12)
+        res_glide = mon.update(
+            _orb(pitch=-30.0), body_name='TestMoon', altitude_m=20_000.0, planet_radius_m=2_000_000.0,
+            supercruise=False, glide_mode=True, hud_snap=_hud(cruise_dist='30km'),
+            compass_snap=_cmp(in_front=True, el=-30.0), now_mono=4.0,
+        )
+        self.assertEqual(res_glide.target_pitch_deg, -30.0)
+        self.assertEqual(res_glide.pitch_band, GLIDE_SAFE_PITCH_BAND)
+
+        # Verify ProductWorker._poll_attitude_monitor forwards target_pitch & band to horizon_beacon
+        now = datetime(2026, 12, 29, 4, 0, 0, tzinfo=timezone.utc)
+        engine = AccessibilityEngine(now=lambda: now)
+        engine.consume(Observation('b', 's', 1, now.isoformat(), 'status', 'Status', {
+            'event': 'Status', 'timestamp': now.isoformat(),
+            'Flags': (1 << 24) | (1 << 21), 'BodyName': 'TestMoon', 'Altitude': 20000,
+        }))
+        w = ProductWorker.__new__(ProductWorker)
+        w.engine = engine
+        w.controller = SimpleNamespace(verbosity='normal')
+        w.provider = None
+        w.dashboard_gate = None
+        w.stop = threading.Event()
+        w._orbital_samples = queue.SimpleQueue()
+        w.attitude_monitor = AttitudeSpeechMonitor()
+        forwarded: list[tuple[float, float | None, float | None]] = []
+        w.horizon_beacon = SimpleNamespace(
+            set_pitch_guidance=lambda target, band_min_deg=None, band_max_deg=None: forwarded.append(
+                (target, band_min_deg, band_max_deg)
+            ),
+        )
+        w.compass_align = None
+        w._horizon_error_announced = False
+        w._orbital_hud_live = True
+        w._orbital_monitor_active = True
+        w._orbital_hold_level = False
+        w._last_orbital_body_name = None
+        w._last_status_planetary_poll_mono = 0.0
+        w._is_game_foreground = lambda: True
+        w.bindings = {}
+        w.planetary_monitor = SimpleNamespace(
+            update=lambda *_a, **_kw: SimpleNamespace(
+                alerts=(), terrain_ready_chime=False, hold_level=False,
+                target_pitch_deg=-30.0, pitch_band=GLIDE_SAFE_PITCH_BAND,
+            ),
+        )
+        w.deliver = lambda _msgs: None
+        w.record = lambda *_a: None
+        w._orbital_samples.put(_orb(pitch=-30.0, roll=0.0))
+        w._poll_attitude_monitor()
+        self.assertEqual(forwarded, [(-30.0, -46.0, -12.0)])
+
+    def test_committed_orbital_dive_latches_horizon_lock_chime_and_suppresses_mid_dive_overhead(self):
+        from elite_access.horizon_beacon import HorizonAudioBeacon
+        from elite_access.planetary_monitor import GLIDE_SAFE_PITCH_BAND
+
+        class _FakeBackend:
+            def __init__(self, **_kw):
+                self.calls = []
+                self.chimes = 0
+
+            def set_tone(self, pan, gain, pitch_bend):
+                self.calls.append((pan, gain, pitch_bend))
+
+            def play_level_chime(self):
+                self.chimes += 1
+
+            def play_terrain_ready_chime(self):
+                pass
+
+            def close(self):
+                pass
+
+        created = []
+        hb = HorizonAudioBeacon(
+            backend_factory=lambda **kw: (created.append(_FakeBackend(**kw)) or created[-1]),
+            lazy_init=False,
+        )
+        hb._ensure_thread_locked = lambda: None
+        mon = PlanetaryFlightMonitor()
+        try:
+            hb.set_enabled(True)
+            t_ns = 1_000_000_000
+            r_m = 2_113_923.0
+
+            def _sync(res, orb, now_ns):
+                if res.pitch_band is not None:
+                    hb.set_pitch_guidance(
+                        res.target_pitch_deg,
+                        band_min_deg=res.pitch_band[0],
+                        band_max_deg=res.pitch_band[1],
+                    )
+                else:
+                    hb.set_pitch_guidance(res.target_pitch_deg)
+                hb.update_orbital(orb, now_ns=now_ns)
+                for _ in range(25):
+                    hb.step_once(now_ns=now_ns)
+
+            # 1. Level OC cruise before dive corridor -> target 0.0, silent level tone
+            o1 = _orb(pitch=0.0, roll=0.0)
+            r1 = mon.update(
+                o1, body_name='WISE J004945 2', altitude_m=400_000.0, planet_radius_m=r_m,
+                supercruise=True, hud_snap=_hud(cruise_dist='950km'),
+                compass_snap=_cmp(in_front=True, el=-20.0), now_mono=0.0,
+            )
+            _sync(r1, o1, t_ns)
+            self.assertEqual(r1.target_pitch_deg, 0.0)
+            self.assertTrue(hb.status()['is_level'])
+            self.assertEqual(created[0].calls[-1][1], 0.0)
+
+            # 2. Enter dive corridor (exact live WISE J004945 2 numbers: 418.7km, 776km -> 40 deg)
+            t_ns += 200_000_000
+            o2 = _orb(pitch=0.0, roll=0.0)
+            r2 = mon.update(
+                o2, body_name='WISE J004945 2', altitude_m=418_689.0, planet_radius_m=r_m,
+                supercruise=True, hud_snap=_hud(cruise_dist='776km'),
+                compass_snap=_cmp(in_front=True, el=-35.0), now_mono=3.0,
+            )
+            _sync(r2, o2, t_ns)
+            self.assertTrue(any(k == 'planet:glide_window' and '40' in txt for txt, _, k in r2.alerts))
+            self.assertEqual(r2.target_pitch_deg, -40.0)
+            self.assertIsNone(r2.pitch_band)
+            self.assertFalse(hb.status()['is_level'])
+            self.assertGreater(created[0].calls[-1][1], 0.1)
+
+            # 3. Pilot pitches down to -40.6 deg, roll -2.68 deg -> chime ONCE + fade to silence!
+            t_ns += 200_000_000
+            o3 = _orb(pitch=-40.61, roll=-2.68)
+            r3 = mon.update(
+                o3, body_name='WISE J004945 2', altitude_m=136_786.0, planet_radius_m=r_m,
+                supercruise=True, hud_snap=_hud(cruise_dist='200km'),
+                compass_snap=_cmp(in_front=True, el=-4.5), now_mono=20.0,
+            )
+            _sync(r3, o3, t_ns)
+            self.assertEqual(r3.target_pitch_deg, -40.0)
+            self.assertEqual(hb.status()['chime_count'], 1)
+            self.assertTrue(hb.status()['is_level'])
+            self.assertEqual(created[0].calls[-1][1], 0.0)
+
+            # 4. Mid-dive & near-DRP where ship_dive_deg > 50 deg: stay latched, silent, NO overhead warning!
+            for idx, (alt_m, dist_s, pitch_v, roll_v) in enumerate([
+                (89_197.0, '122km', -40.7, -3.0),
+                (47_950.0, '62km', -40.83, -3.55),
+            ]):
+                t_ns += 200_000_000
+                o_mid = _orb(pitch=pitch_v, roll=roll_v)
+                r_mid = mon.update(
+                    o_mid, body_name='WISE J004945 2', altitude_m=alt_m, planet_radius_m=r_m,
+                    supercruise=True, hud_snap=_hud(cruise_dist=dist_s),
+                    compass_snap=_cmp(in_front=True, el=-10.0), now_mono=26.0 + idx * 9.0,
+                )
+                _sync(r_mid, o_mid, t_ns)
+                self.assertFalse(r_mid.hold_level)
+                self.assertEqual(r_mid.target_pitch_deg, -40.0)
+                self.assertFalse(any(k == 'planet:overhead' for _, _, k in r_mid.alerts))
+                self.assertEqual(hb.status()['chime_count'], 1)
+                self.assertEqual(created[0].calls[-1][1], 0.0)
+
+            # 5. Seamless transition into silent Glide safe band (-46..-12)
+            t_ns += 200_000_000
+            o_gl = _orb(pitch=-40.0, roll=-2.0)
+            r_gl = mon.update(
+                o_gl, body_name='WISE J004945 2', altitude_m=16_913.0, planet_radius_m=r_m,
+                supercruise=False, glide_mode=True, hud_snap=_hud(cruise_dist='24km'),
+                compass_snap=_cmp(in_front=True, el=-35.0), now_mono=50.0,
+            )
+            _sync(r_gl, o_gl, t_ns)
+            self.assertEqual(r_gl.pitch_band, GLIDE_SAFE_PITCH_BAND)
+            self.assertTrue(hb.status()['is_level'])
+            self.assertEqual(hb.status()['chime_count'], 1)
+            self.assertEqual(created[0].calls[-1][1], 0.0)
+
+            # 6. Pulling nose back to level (pitch=0) while past 50 deg clears latch and warns overhead!
+            mon_lvl = PlanetaryFlightMonitor()
+            mon_lvl.update(
+                _orb(pitch=-40.0, roll=0.0), body_name='WISE J004945 2',
+                altitude_m=418_689.0, planet_radius_m=r_m,
+                supercruise=True, hud_snap=_hud(cruise_dist='776km'),
+                compass_snap=_cmp(in_front=True, el=-35.0), now_mono=0.0,
+            )
+            r_abort = mon_lvl.update(
+                _orb(pitch=0.0, roll=0.0), body_name='WISE J004945 2',
+                altitude_m=47_950.0, planet_radius_m=r_m,
+                supercruise=True, hud_snap=_hud(cruise_dist='55km'),
+                compass_snap=_cmp(in_front=True, el=-65.0), now_mono=20.0,
+            )
+            self.assertEqual(r_abort.target_pitch_deg, 0.0)
+            self.assertTrue(r_abort.hold_level)
+            self.assertTrue(any(k == 'planet:overhead' for _, _, k in r_abort.alerts))
+        finally:
+            hb.close()
+
 
 if __name__ == '__main__':
     unittest.main()

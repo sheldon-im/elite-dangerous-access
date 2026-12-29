@@ -116,11 +116,13 @@ class StateCatalogTests(unittest.TestCase):
         self.assertIsNone(self.engine.read_state('suit.oxygen').value)
 
     def test_position_requires_valid_coordinates_flag(self):
-        self.engine.consume(self.status(Flags=1<<24,Latitude=30,Longitude=120,Altitude=100,Heading=90))
+        self.engine.consume(self.status(Flags=1<<24,Latitude=30,Longitude=120,Altitude=100,Heading=90,PlanetRadius=1314723.0))
         self.assertEqual(self.engine.read_state('position.latitude').status,'not_applicable')
-        self.engine.consume(self.status(Flags=(1<<24)|(1<<21),Latitude=30,Longitude=120,Altitude=100,Heading=90))
+        self.assertEqual(self.engine.read_state('position.planet_radius').status,'not_applicable')
+        self.engine.consume(self.status(Flags=(1<<24)|(1<<21),Latitude=30,Longitude=120,Altitude=100,Heading=90,PlanetRadius=1314723.0))
         self.assertEqual(self.engine.read_state('position.latitude').value,30)
         self.assertEqual(self.engine.read_state('position.heading').value,90)
+        self.assertEqual(self.engine.read_state('position.planet_radius').value,1314723.0)
 
     def test_journal_explicit_transitions_are_only_briefly_current_without_world_continuity(self):
         self.engine.consume(self.journal('Music',StarSystem='not-a-location'))

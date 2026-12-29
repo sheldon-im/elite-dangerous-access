@@ -156,6 +156,23 @@ class AttitudeSpeechMonitorTests(unittest.TestCase):
                     self.assertNotEqual(hud_read, beacon_cmd)
                 self.assertEqual(_fmt_pitch_deg(0.0), format_pitch_korean(0.0))
 
+    def test_heading_callouts_suppressed_near_vertical_gimbal_pole(self):
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                mon = AttitudeSpeechMonitor()
+                mon.update(_orb(pitch=85.0, roll=0.0, heading=10.0), now_mono=0.0)
+                # Large heading jumps at pitch=+85 deg must emit NO heading step or settle callouts
+                self.assertEqual(mon.update(_orb(pitch=85.0, roll=0.0, heading=95.0), now_mono=0.5), [])
+                self.assertEqual(mon.update(_orb(pitch=85.0, roll=0.0, heading=190.0), now_mono=1.0), [])
+                self.assertEqual(mon.update(_orb(pitch=85.0, roll=0.0, heading=190.0), now_mono=1.5), [])
+                # Same at steep dive pitch=-82 deg (pitch readout allowed, heading still suppressed)
+                mon.update(_orb(pitch=-82.0, roll=0.0, heading=20.0), now_mono=2.0)
+                dive_alerts = mon.update(_orb(pitch=-82.0, roll=0.0, heading=140.0), now_mono=2.5)
+                self.assertFalse(any(('방위' in txt or 'Heading' in txt) for txt, _, _ in dive_alerts))
+                # Leaving gimbal pole to pitch=+20 deg must NOT burst stale heading steps
+                exit_alerts = mon.update(_orb(pitch=20.0, roll=0.0, heading=142.0), now_mono=3.0)
+                self.assertFalse(any(('방위' in txt or 'Heading' in txt) for txt, _, _ in exit_alerts))
+
 
 if __name__ == '__main__':
     unittest.main()

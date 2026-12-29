@@ -93,6 +93,24 @@ def _finite_rgba(r: float, g: float, b: float, a: float) -> bool:
     )
 
 
+def classify_danger_rgba(rgba: tuple[float, float, float, float] | None) -> bool:
+    """Return True when a radar sphere RGBA matches live crimson exclusion danger."""
+    if not isinstance(rgba, (tuple, list)) or len(rgba) != 4:
+        return False
+    vals: list[float] = []
+    for comp in rgba:
+        if isinstance(comp, bool) or not isinstance(comp, (int, float)):
+            return False
+        f = float(comp)
+        if not math.isfinite(f):
+            return False
+        vals.append(f)
+    r, g, b, a = vals
+    if not _finite_rgba(r, g, b, a):
+        return False
+    return r >= 0.20 and g <= 0.05
+
+
 def compute_star_escape_vector(
     x: float,
     y: float,
@@ -201,6 +219,8 @@ class RadarSphere:
     escape_local_ruf: tuple[float, float, float]
     escape_direction_code: str
     behind_safe: bool
+    body_class: str = 'unknown'
+    is_danger_rgba: bool = False
 
     @property
     def clear_of_nose(self) -> bool:
@@ -215,6 +235,8 @@ class RadarSphere:
         return {
             'kind': self.kind,
             'is_hazard': self.is_hazard,
+            'body_class': self.body_class,
+            'is_danger_rgba': self.is_danger_rgba,
             'xyz': [round(self.x, 3), round(self.y, 3), round(self.z, 3)],
             'radius': round(self.radius, 3),
             'distance_norm': round(self.distance_norm, 3),
@@ -224,6 +246,24 @@ class RadarSphere:
             'behind_safe': self.behind_safe,
             'clear_of_nose': self.clear_of_nose,
         }
+
+
+@dataclass(frozen=True)
+class RadarCelestialEntry:
+    """One native ``radar_obj + 0x90`` celestial entry (stride ``0xD0``)."""
+
+    entry_kind: int
+    icon_type: int
+    body_class: str
+    scale: float
+    x: float
+    y: float
+    z: float
+    has_sphere: bool
+    radius: float
+    rgba: tuple[float, float, float, float]
+    is_danger_rgba: bool
+    style: int
 
 
 @dataclass(frozen=True)
@@ -296,6 +336,7 @@ class RadarSnapshot:
     raw_blip_count: int = 0
     raw_sphere_count: int = 0
     raw_bracket_count: int = 0
+    celestial_entries: tuple[RadarCelestialEntry, ...] = ()
 
     @property
     def aim_position(self) -> tuple[float, float, float] | None:

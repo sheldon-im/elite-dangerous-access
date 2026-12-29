@@ -6,7 +6,7 @@ import struct
 from typing import Any
 
 from elite_access.native_client import NativeReadError
-from native.core.build_profiles import resolve_cargo_bay_offsets
+from native.core.build_profiles import resolve_cargo_bay_offsets, resolve_cockpit_hud_offsets
 from native.hubs.ship_state.bridges.collision import _is_orthonormal_basis
 from native.core.memory import _is_plausible_user_ptr, _read_chunked
 from native.collector.packet_session import PacketAnchorChanged
@@ -57,20 +57,9 @@ from .constants import (
     _HEAT_MGR_MAX_OFF,
     _HEAT_MGR_PTR_OFF,
     _HEAT_MGR_SUBSPANS,
-    _HEAT_MGR_VT_BY_BUILD,
     resolve_heat_mgr_vt,
     _HEAT_RATIO_OFF,
-    _HUD_COMPASS_MODE_OFF,
-    _HUD_LTS_PTR_OFF,
-    _HUD_READ_SIZE,
-    _HUD_SUBSPANS,
-    _HUD_TARGET_DIST_STR_OFF,
-    _HUD_TARGET_NAME_OFF,
-    _HUD_TARGET_SYSTEM_OFF,
-    _HUD_TARGET_TYPE_TOKEN_OFF,
     _INFO_BRIDGE_PTR_OFF,
-    _INFO_CTRL_READ_SIZE,
-    _INFO_CTRL_SUBSPANS,
     _MAX_SLAB_SCAN_BYTES,
     _MIN_SLAB_SCAN_BYTES,
     _NIGHT_VISION_OFF,
@@ -436,6 +425,7 @@ class ShipTelemetryReaderMixin:
 
         pre_hud = prefetched.get('CockpitHUD')
         pre_info = prefetched.get('CockpitInfoPanelController')
+        hud_off = resolve_cockpit_hud_offsets(str(build_id)) if pre_hud is not None else None
         prefetched_dep: dict[str, Any] = {}
         if use_batch:
             w2_reqs: list[tuple[int, int, int, int, int]] = []
@@ -465,13 +455,13 @@ class ShipTelemetryReaderMixin:
                 if _is_plausible_user_ptr(br_ptr):
                     w2_reqs.append((br_ptr, 0x18, info_va + _INFO_BRIDGE_PTR_OFF, br_ptr, 0x40))
                     w2_tags.append(('bridge_raw', 1))
-            if pre_hud is not None:
+            if pre_hud is not None and hud_off is not None:
                 hud_va, hud_buf = pre_hud
                 for key_nm, off in (
-                    ('hud_name', _HUD_TARGET_NAME_OFF),
-                    ('hud_sys', _HUD_TARGET_SYSTEM_OFF),
-                    ('hud_dist', _HUD_TARGET_DIST_STR_OFF),
-                    ('hud_tok', _HUD_TARGET_TYPE_TOKEN_OFF),
+                    ('hud_name', hud_off.target_name_off),
+                    ('hud_sys', hud_off.target_system_off),
+                    ('hud_dist', hud_off.target_dist_str_off),
+                    ('hud_tok', hud_off.target_type_token_off),
                 ):
                     s_ptr = struct.unpack_from('<Q', hud_buf, off)[0]
                     if _is_plausible_user_ptr(s_ptr):

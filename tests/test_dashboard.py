@@ -804,6 +804,56 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('ctrl.landing_gear', fighter_items)
         self.assertNotIn('ctrl.srv_handbrake', fighter_items)
 
+    def test_4_axis_celestial_safety_dashboard_cycle_controls_ko_en(self):
+        from elite_access.dashboard import DashboardItem
+        from elite_access.dashboard_safety_items import (
+            build_celestial_safety_dashboard_items,
+            handle_celestial_safety_dashboard_action,
+        )
+
+        state = {
+            'celestial_guard_mode': 'balanced',
+            'post_jump_behavior': 'dethrottle_only',
+            'beacon_detour_policy': 'auto',
+            'celestial_audio_mode': 'auto',
+        }
+        cycles = {
+            'celestial_guard_mode': ('off', 'alert_only', 'balanced', 'assisted'),
+            'post_jump_behavior': ('off', 'dethrottle_only', 'dethrottle_and_turn'),
+            'beacon_detour_policy': ('never', 'emergency_only', 'auto'),
+            'celestial_audio_mode': ('off', 'emergency_only', 'auto'),
+        }
+
+        def _cycle(key: str) -> str:
+            opts = cycles[key]
+            nxt = opts[(opts.index(state[key]) + 1) % len(opts)]
+            state[key] = nxt
+            return nxt
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                items = build_celestial_safety_dashboard_items(
+                    DashboardItem,
+                    celestial_settings_getter=lambda: dict(state),
+                    on_cycle_celestial_setting=_cycle,
+                )
+                self.assertEqual(
+                    [it.id for it in items],
+                    [
+                        'ctrl.celestial_guard_mode',
+                        'ctrl.post_jump_behavior',
+                        'ctrl.beacon_detour_policy',
+                        'ctrl.celestial_audio_mode',
+                    ],
+                )
+                for it in items:
+                    spoken = handle_celestial_safety_dashboard_action(
+                        it.action_name,
+                        on_cycle_celestial_setting=_cycle,
+                    )
+                    self.assertIsNotNone(spoken)
+                    self.assertIn(':', spoken)
+
 
 if __name__ == '__main__':
     unittest.main()

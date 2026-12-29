@@ -317,9 +317,12 @@ class ColliderSoundscapeEngine:
         self._wav_assets: dict[str, bytes] | None = None
 
         self._docked = False
+        self._landed = False
         self._gui_focus: int | None = 0
         self._dashboard_open = False
         self._foreground = True
+        self._sca_active = False
+        self._celestial_audio_allowed = True
 
         self._target_colliders: tuple[ColliderPoint, ...] = ()
         self._last_update_ns: int | None = None
@@ -388,8 +391,10 @@ class ColliderSoundscapeEngine:
         return (
             self._enabled
             and not self._docked
+            and not self._landed
             and not self._dashboard_open
             and self._foreground
+            and not self._sca_active
             and self._gui_focus in (None, 0)
         )
 
@@ -445,26 +450,55 @@ class ColliderSoundscapeEngine:
         self,
         *,
         docked: bool | None = None,
+        landed: bool | None = None,
         gui_focus: Any = _UNSET,
         dashboard_open: bool | None = None,
         foreground: bool | None = None,
+        sca_active: bool | None = None,
+        celestial_audio_allowed: bool | None = None,
     ) -> None:
         with self._cond:
             was_ticking = self._should_tick_locked()
-            prev = (self._docked, self._gui_focus, self._dashboard_open, self._foreground)
+            prev = (
+                self._docked,
+                self._landed,
+                self._gui_focus,
+                self._dashboard_open,
+                self._foreground,
+                self._sca_active,
+                self._celestial_audio_allowed,
+            )
             if docked is not None:
                 self._docked = bool(docked)
+            if landed is not None:
+                self._landed = bool(landed)
             if gui_focus is not _UNSET:
                 self._gui_focus = gui_focus
             if dashboard_open is not None:
                 self._dashboard_open = bool(dashboard_open)
             if foreground is not None:
                 self._foreground = bool(foreground)
+            if sca_active is not None:
+                self._sca_active = bool(sca_active)
+            if celestial_audio_allowed is not None:
+                self._celestial_audio_allowed = bool(celestial_audio_allowed)
+                if not self._celestial_audio_allowed:
+                    self._target_colliders = tuple(
+                        c for c in self._target_colliders if c.kind not in ('hazard_star', 'planet_body')
+                    )
             cleared_oneshots = False
             if not self._context_allows_locked() and self._pending_oneshots:
                 self._pending_oneshots.clear()
                 cleared_oneshots = True
-            changed = (self._docked, self._gui_focus, self._dashboard_open, self._foreground) != prev
+            changed = (
+                self._docked,
+                self._landed,
+                self._gui_focus,
+                self._dashboard_open,
+                self._foreground,
+                self._sca_active,
+                self._celestial_audio_allowed,
+            ) != prev
             now_ticking = self._should_tick_locked()
             if now_ticking:
                 self._ensure_thread_locked()
@@ -476,7 +510,14 @@ class ColliderSoundscapeEngine:
             if self._closed:
                 return
             was_ticking = self._should_tick_locked()
-            new_colliders = tuple(colliders[:self._max_emitters])
+            filtered: list[ColliderPoint] = []
+            for c in colliders:
+                if getattr(c, 'kind', None) in ('hazard_star', 'planet_body') and not self._celestial_audio_allowed:
+                    continue
+                filtered.append(c)
+                if len(filtered) >= self._max_emitters:
+                    break
+            new_colliders = tuple(filtered)
             changed = new_colliders != self._target_colliders
             self._target_colliders = new_colliders
             self._last_update_ns = time.monotonic_ns()
@@ -498,7 +539,12 @@ class ColliderSoundscapeEngine:
     def play_detour_warning_chime(self, *, now_mono: float | None = None) -> bool:
         now = time.monotonic() if now_mono is None else float(now_mono)
         with self._cond:
-            if self._closed or self._backend_error is not None or not self._context_allows_locked():
+            if (
+                self._closed
+                or self._backend_error is not None
+                or not self._context_allows_locked()
+                or not self._celestial_audio_allowed
+            ):
                 return False
             if (now - self._last_detour_warn_mono) < DETOUR_WARNING_COOLDOWN_S:
                 return False

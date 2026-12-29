@@ -13,7 +13,14 @@ import uuid
 
 from . import i18n
 from .launcher_help import _SHORTCUT_HELP_EN, _SHORTCUT_HELP_KO
-from .launcher_settings import LauncherSettings, settings_path
+from .launcher_settings import (
+    LauncherSettings,
+    VALID_BEACON_DETOUR_POLICIES,
+    VALID_CELESTIAL_AUDIO_MODES,
+    VALID_CELESTIAL_GUARD_MODES,
+    VALID_POST_JUMP_BEHAVIORS,
+    settings_path,
+)
 from .runtime import PRODUCT_ACTIVE, PRODUCT_OWNER_EXIT_PENDING, PRODUCT_RECOVERY, PRODUCT_STOPPED
 
 
@@ -40,6 +47,31 @@ _LANGUAGE_LABELS: dict[str, tuple[str, str]] = {
     'en': ('English', 'English'),
 }
 
+_CELESTIAL_GUARD_MODE_LABELS: dict[str, tuple[str, str]] = {
+    'off': ('끄기 (off)', 'Off'),
+    'alert_only': ('경고만 (alert_only)', 'Alerts Only'),
+    'balanced': ('균형 (balanced, 기본값)', 'Balanced (Default)'),
+    'assisted': ('적극 보조 (assisted)', 'Assisted'),
+}
+
+_POST_JUMP_BEHAVIOR_LABELS: dict[str, tuple[str, str]] = {
+    'off': ('끄기 (off)', 'Off'),
+    'dethrottle_only': ('자동 감속만 (dethrottle_only, 기본값)', 'Dethrottle Only (Default)'),
+    'dethrottle_and_turn': ('감속 및 회피 선회 (dethrottle_and_turn)', 'Dethrottle & Turn'),
+}
+
+_BEACON_DETOUR_POLICY_LABELS: dict[str, tuple[str, str]] = {
+    'never': ('우회 안 함 (never)', 'Never Detour'),
+    'emergency_only': ('비상 시만 (emergency_only)', 'Emergency Only'),
+    'auto': ('자동 (auto, 기본값)', 'Auto (Default)'),
+}
+
+_CELESTIAL_AUDIO_MODE_LABELS: dict[str, tuple[str, str]] = {
+    'off': ('끄기 (off)', 'Off'),
+    'emergency_only': ('비상 시만 (emergency_only)', 'Emergency Only'),
+    'auto': ('자동 (auto, 기본값)', 'Auto (Default)'),
+}
+
 # Explicit Korean lookup aliases retained for backward compatibility.
 PHASE_LABELS_KR: dict[str, str] = {key: pair[0] for key, pair in _PHASE_LABELS.items()}
 VERBOSITY_LABELS_KR: dict[str, str] = {key: pair[0] for key, pair in _VERBOSITY_LABELS.items()}
@@ -58,6 +90,26 @@ def verbosity_label(verbosity: str, *, lang: str | None = None) -> str:
 def language_label(code: str, *, lang: str | None = None) -> str:
     pair = _LANGUAGE_LABELS.get(code)
     return i18n.pick(pair[0], pair[1], lang=lang) if pair is not None else code
+
+
+def celestial_guard_mode_label(mode: str, *, lang: str | None = None) -> str:
+    pair = _CELESTIAL_GUARD_MODE_LABELS.get(mode)
+    return i18n.pick(pair[0], pair[1], lang=lang) if pair is not None else mode
+
+
+def post_jump_behavior_label(behavior: str, *, lang: str | None = None) -> str:
+    pair = _POST_JUMP_BEHAVIOR_LABELS.get(behavior)
+    return i18n.pick(pair[0], pair[1], lang=lang) if pair is not None else behavior
+
+
+def beacon_detour_policy_label(policy: str, *, lang: str | None = None) -> str:
+    pair = _BEACON_DETOUR_POLICY_LABELS.get(policy)
+    return i18n.pick(pair[0], pair[1], lang=lang) if pair is not None else policy
+
+
+def celestial_audio_mode_label(mode: str, *, lang: str | None = None) -> str:
+    pair = _CELESTIAL_AUDIO_MODE_LABELS.get(mode)
+    return i18n.pick(pair[0], pair[1], lang=lang) if pair is not None else mode
 
 
 def audio_volume_label(percent: int, *, lang: str | None = None) -> str:
@@ -315,6 +367,14 @@ def render_launcher_status_text(
             volume=audio_volume_label(settings.audio_volume_percent),
         ),
         i18n.t(
+            '천체 안전: 가드={guard}, 도약 후={pja}, 우회={detour}, 오디오={audio}',
+            'Celestial safety: guard={guard}, post-jump={pja}, detour={detour}, audio={audio}',
+            guard=celestial_guard_mode_label(settings.celestial_guard_mode),
+            pja=post_jump_behavior_label(settings.post_jump_behavior),
+            detour=beacon_detour_policy_label(settings.beacon_detour_policy),
+            audio=celestial_audio_mode_label(settings.celestial_audio_mode),
+        ),
+        i18n.t(
             'EDDN 커뮤니티 기여: {eddn}',
             'EDDN community sharing: {eddn}',
             eddn=(
@@ -333,9 +393,66 @@ def render_launcher_status_text(
 
 def merge_launcher_settings(current: LauncherSettings, **updates: Any) -> LauncherSettings:
     merged = current.to_dict()
+    post_jump_keys = {'post_jump_behavior', 'post_jump_avoidance_enabled', 'seamless_post_jump_beacon'}
+    audio_keys = {'celestial_audio_mode', 'proximity_audio_enabled'}
     for key, val in updates.items():
-        if val is not None:
-            merged[key] = val
+        if val is None or key in post_jump_keys or key in audio_keys:
+            continue
+        merged[key] = val
+
+    raw_pjb = updates.get('post_jump_behavior')
+    if isinstance(raw_pjb, str) and raw_pjb in VALID_POST_JUMP_BEHAVIORS:
+        merged['post_jump_behavior'] = raw_pjb
+        merged['post_jump_avoidance_enabled'] = raw_pjb != 'off'
+        merged['seamless_post_jump_beacon'] = raw_pjb == 'dethrottle_only'
+    elif 'post_jump_avoidance_enabled' in updates or 'seamless_post_jump_beacon' in updates:
+        raw_pja = updates.get('post_jump_avoidance_enabled')
+        raw_seam = updates.get('seamless_post_jump_beacon')
+        pja = raw_pja if isinstance(raw_pja, bool) else current.post_jump_avoidance_enabled
+        seam = raw_seam if isinstance(raw_seam, bool) else None
+        if not pja:
+            merged['post_jump_behavior'] = 'off'
+            merged['post_jump_avoidance_enabled'] = False
+            merged['seamless_post_jump_beacon'] = False
+        elif seam is not None:
+            pjb = 'dethrottle_only' if seam else 'dethrottle_and_turn'
+            merged['post_jump_behavior'] = pjb
+            merged['post_jump_avoidance_enabled'] = True
+            merged['seamless_post_jump_beacon'] = seam
+        elif current.post_jump_behavior == 'off':
+            merged['post_jump_behavior'] = 'dethrottle_only'
+            merged['post_jump_avoidance_enabled'] = True
+            merged['seamless_post_jump_beacon'] = True
+        else:
+            merged['post_jump_behavior'] = current.post_jump_behavior
+            merged['post_jump_avoidance_enabled'] = True
+            merged['seamless_post_jump_beacon'] = current.post_jump_behavior == 'dethrottle_only'
+
+    raw_cam = updates.get('celestial_audio_mode')
+    if isinstance(raw_cam, str) and raw_cam in VALID_CELESTIAL_AUDIO_MODES:
+        merged['celestial_audio_mode'] = raw_cam
+        merged['proximity_audio_enabled'] = raw_cam != 'off'
+    elif isinstance(updates.get('proximity_audio_enabled'), bool):
+        prox = updates['proximity_audio_enabled']
+        if not prox:
+            merged['celestial_audio_mode'] = 'off'
+            merged['proximity_audio_enabled'] = False
+        elif current.celestial_audio_mode == 'off':
+            merged['celestial_audio_mode'] = 'auto'
+            merged['proximity_audio_enabled'] = True
+        else:
+            merged['celestial_audio_mode'] = current.celestial_audio_mode
+            merged['proximity_audio_enabled'] = True
+
+    if 'celestial_guard_mode' in updates and updates['celestial_guard_mode'] is not None:
+        cgm = updates['celestial_guard_mode']
+        if isinstance(cgm, str) and cgm in VALID_CELESTIAL_GUARD_MODES:
+            merged['celestial_guard_mode'] = cgm
+    if 'beacon_detour_policy' in updates and updates['beacon_detour_policy'] is not None:
+        bdp = updates['beacon_detour_policy']
+        if isinstance(bdp, str) and bdp in VALID_BEACON_DETOUR_POLICIES:
+            merged['beacon_detour_policy'] = bdp
+
     return LauncherSettings.from_mapping(merged)
 
 
@@ -355,20 +472,20 @@ def format_worker_attach_log(pid: int, *, reconnecting: bool) -> str:
 
 def format_settings_saved_log(settings: LauncherSettings) -> str:
     horizon_txt = i18n.pick('켜짐', 'on') if settings.horizon_beacon_enabled else i18n.pick('꺼짐', 'off')
-    proximity_txt = i18n.pick('켜짐', 'on') if settings.proximity_audio_enabled else i18n.pick('꺼짐', 'off')
-    avoid_txt = i18n.pick('켜짐', 'on') if settings.post_jump_avoidance_enabled else i18n.pick('꺼짐', 'off')
     mining_txt = i18n.pick('켜짐', 'on') if settings.mining_sonar_enabled else i18n.pick('꺼짐', 'off')
     eddn_txt = i18n.pick('켜짐', 'on') if settings.eddn_enabled else i18n.pick('꺼짐', 'off')
     update_txt = i18n.pick('켜짐', 'on') if settings.auto_check_updates else i18n.pick('꺼짐', 'off')
     return i18n.t(
-        '설정을 저장했습니다 (안내량={verbosity}, 언어={language}, 오디오 음량={volume}%, 수평 유도음={horizon}, 근접 오디오 알림={proximity}, 항성 자동 회피={post_jump}, 채굴 소나={mining_sonar}, EDDN 기여={eddn}, 자동 업데이트 확인={auto_update}).',
-        'Settings saved (verbosity={verbosity}, language={language}, audio volume={volume}%, horizon beacon={horizon}, proximity audio={proximity}, post-jump avoidance={post_jump}, mining sonar={mining_sonar}, EDDN={eddn}, auto-update check={auto_update}).',
+        '설정을 저장했습니다 (안내량={verbosity}, 언어={language}, 오디오 음량={volume}%, 수평 유도음={horizon}, 천체 가드={guard}, 도약 후={post_jump}, 비콘 우회={detour}, 천체 오디오={audio}, 채굴 소나={mining_sonar}, EDDN 기여={eddn}, 자동 업데이트 확인={auto_update}).',
+        'Settings saved (verbosity={verbosity}, language={language}, audio volume={volume}%, horizon beacon={horizon}, celestial guard={guard}, post-jump={post_jump}, detour policy={detour}, celestial audio={audio}, mining sonar={mining_sonar}, EDDN={eddn}, auto-update check={auto_update}).',
         verbosity=settings.verbosity,
         language=language_label(settings.language),
         volume=settings.audio_volume_percent,
         horizon=horizon_txt,
-        proximity=proximity_txt,
-        post_jump=avoid_txt,
+        guard=settings.celestial_guard_mode,
+        post_jump=settings.post_jump_behavior,
+        detour=settings.beacon_detour_policy,
+        audio=settings.celestial_audio_mode,
         mining_sonar=mining_txt,
         eddn=eddn_txt,
         auto_update=update_txt,

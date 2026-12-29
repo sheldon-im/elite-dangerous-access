@@ -32,6 +32,7 @@ from .launcher_settings import (
     VALID_LANGUAGES,
     VALID_VERBOSITIES,
 )
+from .launcher_safety_controls import LauncherSafetyControls
 from .launcher_tabs import EliteLauncherTabs
 from .launcher_uia_proxy import LauncherUiaProxy
 from . import updater as _updater
@@ -289,6 +290,9 @@ class LauncherFrame(wx.Frame):
         )
         for chk in self._setting_checkboxes:
             set_sizer.Add(chk, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+        self.safety_controls = LauncherSafetyControls(
+            self.settings_box, set_sizer, on_change=self._on_safety_control_changed, wx_mod=wx,
+        )
         root.Add(set_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         # 4. Tools & keyboard preset
@@ -457,6 +461,7 @@ class LauncherFrame(wx.Frame):
         self.log_box.SetLabel(i18n.pick('최근 활동 로그', 'Recent Activity Log'))
         self.log_ctrl.SetName(i18n.pick('최근 활동 로그', 'Recent Activity Log'))
 
+        self.safety_controls.refresh_language()
         self.launcher_tabs.refresh_language()
         self._panel.Layout()
         self._outer.Layout()
@@ -534,6 +539,7 @@ class LauncherFrame(wx.Frame):
         ):
             if chk.GetValue() != val:
                 chk.SetValue(val)
+        self.safety_controls.apply_settings(snap.settings)
 
     def _on_toggle(self, _evt: wx.CommandEvent) -> None:
         snap = self.controller.snapshot()
@@ -575,7 +581,7 @@ class LauncherFrame(wx.Frame):
             self.controller.update_setting(audio_volume_percent=VALID_AUDIO_VOLUMES[sel])
 
     def _on_checkbox_changed(self, _evt: wx.CommandEvent) -> None:
-        self.controller.update_setting(
+        updated = self.controller.update_setting(
             horizon_beacon_enabled=bool(self.chk_horizon.GetValue()),
             proximity_audio_enabled=bool(self.chk_proximity.GetValue()),
             post_jump_avoidance_enabled=bool(self.chk_post_jump.GetValue()),
@@ -584,6 +590,13 @@ class LauncherFrame(wx.Frame):
             eddn_enabled=bool(self.chk_eddn.GetValue()),
             auto_check_updates=bool(self.chk_auto_check_updates.GetValue()),
         )
+        self.safety_controls.apply_settings(updated)
+
+    def _on_safety_control_changed(self, updates: dict[str, Any]) -> None:
+        updated = self.controller.update_setting(**updates)
+        self.chk_proximity.SetValue(updated.proximity_audio_enabled)
+        self.chk_post_jump.SetValue(updated.post_jump_avoidance_enabled)
+        self.safety_controls.apply_settings(updated)
 
     def _on_preset_apply(self, _evt: wx.CommandEvent) -> None:
         try:

@@ -256,7 +256,7 @@ class ProductWorkerInGameGateTests(unittest.TestCase):
                     'suppressed': self.suppressed,
                 }
 
-            def update_context(self, *, docked=None, landed=None, gui_focus=None, dashboard_open=None, foreground=None) -> None:
+            def update_context(self, *, docked=None, landed=None, suspended=None, gui_focus=None, dashboard_open=None, foreground=None) -> None:
                 if docked is not None:
                     self.docked = bool(docked)
                 if gui_focus is not None:

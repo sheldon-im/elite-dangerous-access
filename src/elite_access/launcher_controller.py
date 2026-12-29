@@ -353,6 +353,10 @@ class LauncherController:
         auto_check_updates: bool | None = None,
         mining_sonar_enabled: bool | None = None,
         audio_volume_percent: int | None = None,
+        celestial_guard_mode: str | None = None,
+        post_jump_behavior: str | None = None,
+        beacon_detour_policy: str | None = None,
+        celestial_audio_mode: str | None = None,
     ) -> LauncherSettings:
         with self._lock:
             updated = merge_launcher_settings(
@@ -368,6 +372,10 @@ class LauncherController:
                 auto_check_updates=auto_check_updates,
                 mining_sonar_enabled=mining_sonar_enabled,
                 audio_volume_percent=audio_volume_percent,
+                celestial_guard_mode=celestial_guard_mode,
+                post_jump_behavior=post_jump_behavior,
+                beacon_detour_policy=beacon_detour_policy,
+                celestial_audio_mode=celestial_audio_mode,
             )
             self._settings = save_launcher_settings(self.project, updated)
             self._settings_revision += 1

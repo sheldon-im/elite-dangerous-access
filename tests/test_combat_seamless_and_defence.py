@@ -234,12 +234,12 @@ class SeamlessBeaconAndDefenceFallbackTests(unittest.TestCase):
                 )
 
         class _DummyEnh(EnhancedBeaconSyncMixin):
-            def __init__(self, *, combat=False, interdicted=False, escape=False):
+            def __init__(self, *, combat=False, interdicted=False, escape=False, beacon_enabled=True):
                 self._enhanced_lock = threading.RLock()
                 self.stop = threading.Event()
                 self.enhanced_router = _FakeRouter()
                 self.collider_soundscape = _FakeSoundscape()
-                self.spatial_beacon = SimpleNamespace(enabled=False, set_duck_scale=lambda _s: None, update_compass=lambda _c, **_kw: None)
+                self.spatial_beacon = SimpleNamespace(enabled=beacon_enabled, set_duck_scale=lambda _s: None, update_compass=lambda _c, **_kw: None)
                 self.compass_align = None
                 self.turn_countdown = None
                 self.engine = SimpleNamespace(read_state=lambda _s: SimpleNamespace(status='current', value=False, evidence=()))

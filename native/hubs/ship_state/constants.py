@@ -6,7 +6,42 @@ import re
 import struct
 
 from elite_access.native_client import NativeReadError
-from native.core.build_profiles import resolve_cargo_bay_offsets, resolve_location_targeting_offsets
+from native.core.build_profiles import (
+    resolve_cargo_bay_offsets,
+    resolve_cockpit_hud_offsets,
+    resolve_location_targeting_offsets,
+)
+from native.core.location_types import (
+    LOCATION_TARGET_TYPE_NAMES,
+    LT_TYPE_BELT_CLUSTER,
+    LT_TYPE_COMET,
+    LT_TYPE_CONFLICT_ZONE,
+    LT_TYPE_CONSTRUCTION_SITE,
+    LT_TYPE_CORIOLIS_STARPORT,
+    LT_TYPE_FLEET_CARRIER,
+    LT_TYPE_INSTALLATION_OR_OUTPOST,
+    LT_TYPE_LANDABLE_PLANET,
+    LT_TYPE_MEGASHIP,
+    LT_TYPE_NAV_BEACON,
+    LT_TYPE_NEARBY_SYSTEM,
+    LT_TYPE_ORBIS_OCELLUS_STARPORT,
+    LT_TYPE_OUTPOST,
+    LT_TYPE_PLANET,
+    LT_TYPE_RES_SITE,
+    LT_TYPE_RING_OR_BELT,
+    LT_TYPE_STAR,
+    LT_TYPE_STARPORT_GENERIC,
+    LT_TYPE_SURFACE_PORT,
+    LT_TYPE_SURFACE_SETTLEMENT,
+    LT_TYPE_USS_SIGNAL,
+    is_orbital_station_target_type,
+    is_planetary_body_target_type,
+    is_ring_or_res_target_type,
+    is_star_or_jump_target_type,
+    is_surface_settlement_or_port,
+    is_surface_target_type,
+    split_body_address,
+)
 from native.core.memory import (
     _COMP_ENTITY_OFFSET,
     _MAX_SLAB_SCAN_BYTES,
@@ -439,15 +474,38 @@ COMPASS_MODE_NAMES: dict[int, str] = {
     9: 'targeted_ship',
 }
 
-LOCATION_TARGET_TYPE_NAMES: dict[int, str] = {
-    0: 'star_system',
-    1: 'star',
-    2: 'planet',
-    4: 'station_or_belt',
-    6: 'outpost_or_port',
-    8: 'starport',
-    25: 'surface_or_signal',
-}
+# (LOCATION_TARGET_TYPE_NAMES & LT_TYPE_* imported from native.core.location_types)
+_REEXPORTED_LOCATION_TYPES = (
+    LOCATION_TARGET_TYPE_NAMES,
+    LT_TYPE_BELT_CLUSTER,
+    LT_TYPE_COMET,
+    LT_TYPE_CONFLICT_ZONE,
+    LT_TYPE_CONSTRUCTION_SITE,
+    LT_TYPE_CORIOLIS_STARPORT,
+    LT_TYPE_FLEET_CARRIER,
+    LT_TYPE_INSTALLATION_OR_OUTPOST,
+    LT_TYPE_LANDABLE_PLANET,
+    LT_TYPE_MEGASHIP,
+    LT_TYPE_NAV_BEACON,
+    LT_TYPE_NEARBY_SYSTEM,
+    LT_TYPE_ORBIS_OCELLUS_STARPORT,
+    LT_TYPE_OUTPOST,
+    LT_TYPE_PLANET,
+    LT_TYPE_RES_SITE,
+    LT_TYPE_RING_OR_BELT,
+    LT_TYPE_STAR,
+    LT_TYPE_STARPORT_GENERIC,
+    LT_TYPE_SURFACE_PORT,
+    LT_TYPE_SURFACE_SETTLEMENT,
+    LT_TYPE_USS_SIGNAL,
+    is_orbital_station_target_type,
+    is_planetary_body_target_type,
+    is_ring_or_res_target_type,
+    is_star_or_jump_target_type,
+    is_surface_settlement_or_port,
+    is_surface_target_type,
+    split_body_address,
+)
 
 # Live-verified FSD state codes across normal space -> charge -> hyperspace -> supercruise -> cooldown -> drop
 FSD_STATE_NAMES: dict[int, str] = {
@@ -536,12 +594,13 @@ def _prefetch_ship_components(
         cd_sp, cd_slab = resolved_slabs['CockpitDataComponent']
         cd_owner = mb + cd_sp.pool_rva + cd_sp.slab_offset
         hud_vt = resolve_cockpit_hud_vt(str(build_id))
+        hud_off = resolve_cockpit_hud_offsets(str(build_id))
         c_hud = comp_slot_cache.get('CockpitHUD')
-        if hud_vt is not None and c_hud is not None and c_hud[0] == cd_slab:
+        if hud_vt is not None and hud_off is not None and c_hud is not None and c_hud[0] == cd_slab:
             h_off = c_hud[1]
-            for off, sz in _HUD_SUBSPANS:
-                w1_reqs.append((cd_slab + h_off + off, sz, cd_owner, cd_slab, h_off + _HUD_READ_SIZE + 0x200))
-            w1_meta.append(('CockpitHUD', cd_slab, h_off, _HUD_READ_SIZE, _HUD_SUBSPANS, mb + hud_vt, False))
+            for off, sz in hud_off.subspans:
+                w1_reqs.append((cd_slab + h_off + off, sz, cd_owner, cd_slab, h_off + hud_off.read_size + 0x200))
+            w1_meta.append(('CockpitHUD', cd_slab, h_off, hud_off.read_size, hud_off.subspans, mb + hud_vt, False))
         info_vt = resolve_cockpit_info_ctrl_vt(str(build_id))
         c_info = comp_slot_cache.get('CockpitInfoPanelController')
         if info_vt is not None and c_info is not None and c_info[0] == cd_slab:

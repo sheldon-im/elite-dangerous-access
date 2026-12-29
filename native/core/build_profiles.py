@@ -159,6 +159,8 @@ def compute_content_sha256(payload: Mapping[str, Any]) -> str:
 
 
 _LEGACY_BUILD_ED5A = 'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63'
+_LEGACY_BUILD_337337 = 'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd'
+_LEGACY_BUILD_AB68 = 'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e'
 _SUB_OBJECT_OFFSET = 0x58
 
 
@@ -186,6 +188,40 @@ class LocationTargetingOffsets:
     map_buf_off: int
     locked_id_off: int
     read_size: int
+    lt_type_off: int = 0x188
+
+
+@dataclass(frozen=True)
+class CockpitHudOffsets:
+    """Resolved per-build struct offsets for CockpitHUD sub-object."""
+
+    lts_ptr_off: int
+    target_name_off: int
+    target_system_off: int
+    target_dist_str_off: int
+    target_type_token_off: int
+    compass_mode_off: int
+    cruise_dist_min_off: int
+    cruise_dist_max_off: int
+    cruise_speed_max_off: int
+    cruise_dist_off: int
+    cruise_speed_off: int
+    safe_disengage_off: int
+    cruise_approach_off: int
+    read_size: int
+
+    @property
+    def subspans(self) -> tuple[tuple[int, int], ...]:
+        return (
+            (0x00, 8),
+            (self.lts_ptr_off, 8),
+            (self.target_name_off, self.target_type_token_off - self.target_name_off + 0x10),
+            (self.compass_mode_off, 4),
+            (self.cruise_dist_min_off, self.cruise_speed_max_off - self.cruise_dist_min_off + 0x08),
+            (self.cruise_dist_off, self.cruise_speed_off - self.cruise_dist_off + 0x08),
+            (self.safe_disengage_off, 2),
+            (self.cruise_approach_off, 2),
+        )
 
 
 _LEGACY_CARGO_BAY_OFFSETS_BY_BUILD: dict[str, CargoBayOffsets] = {
@@ -209,7 +245,31 @@ _LEGACY_LOCATION_TARGETING_OFFSETS_BY_BUILD: dict[str, LocationTargetingOffsets]
         map_buf_off=_SUB_OBJECT_OFFSET + 0x2D0,
         locked_id_off=_SUB_OBJECT_OFFSET + 0x38C,
         read_size=0x420,
+        lt_type_off=0x184,
     ),
+}
+
+_LEGACY_COCKPIT_HUD_OFFSETS = CockpitHudOffsets(
+    lts_ptr_off=0x270,
+    target_name_off=0xC68,
+    target_system_off=0xC70,
+    target_dist_str_off=0xC90,
+    target_type_token_off=0xCA0,
+    compass_mode_off=0x1084,
+    cruise_dist_min_off=0x10E8,
+    cruise_dist_max_off=0x1108,
+    cruise_speed_max_off=0x1128,
+    cruise_dist_off=0x1168,
+    cruise_speed_off=0x1188,
+    safe_disengage_off=0x1208,
+    cruise_approach_off=0x1228,
+    read_size=0x1240,
+)
+
+_LEGACY_COCKPIT_HUD_OFFSETS_BY_BUILD: dict[str, CockpitHudOffsets] = {
+    _LEGACY_BUILD_ED5A: _LEGACY_COCKPIT_HUD_OFFSETS,
+    _LEGACY_BUILD_337337: _LEGACY_COCKPIT_HUD_OFFSETS,
+    _LEGACY_BUILD_AB68: _LEGACY_COCKPIT_HUD_OFFSETS,
 }
 
 
@@ -562,6 +622,12 @@ def resolve_location_targeting_offsets(
         assert cnt_rel is not None and cap_rel is not None and buf_rel is not None and lock_rel is not None
         if cap_rel != cnt_rel + 8 or buf_rel != cnt_rel + 16:
             return None
+        if 'lt_type_off' in lts:
+            lt_type_off = _opt_nonneg_int(lts, 'lt_type_off')
+            if lt_type_off is None or lt_type_off <= 0 or lt_type_off + 4 > 0x240:
+                return None
+        else:
+            lt_type_off = 0x188
         cnt_off = _SUB_OBJECT_OFFSET + cnt_rel
         cap_off = _SUB_OBJECT_OFFSET + cap_rel
         buf_off = _SUB_OBJECT_OFFSET + buf_rel
@@ -573,8 +639,107 @@ def resolve_location_targeting_offsets(
             map_buf_off=buf_off,
             locked_id_off=lock_off,
             read_size=read_size,
+            lt_type_off=lt_type_off,
         )
     return _LEGACY_LOCATION_TARGETING_OFFSETS_BY_BUILD.get(build_id) if isinstance(build_id, str) else None
+
+
+def resolve_cockpit_hud_offsets(
+    build_id: str | None,
+    *,
+    profile: BuildProfile | None = None,
+) -> CockpitHudOffsets | None:
+    """Resolve verified CockpitHUD sub-object offsets for ``build_id``.
+
+    Uses ``profile`` (or cached bundled profile) when present, falls back to the
+    verified legacy table for ``ed5a8f8c``, ``acfbf3b2``, and ``ab682e9a`` when
+    no profile exists, and fails closed (``None``) on partial, out-of-bounds,
+    non-monotonic, or unknown builds.
+    """
+    if profile is None:
+        if not is_valid_build_id(build_id):
+            return None
+        profile = get_cached_build_profile(build_id)
+    if profile is not None:
+        ch = profile.struct_offsets.get('cockpit_hud')
+        if not isinstance(ch, Mapping):
+            return None
+        lts_ptr_off = _opt_nonneg_int(ch, 'lts_ptr_off')
+        target_name_off = _opt_nonneg_int(ch, 'target_name_off')
+        target_system_off = _opt_nonneg_int(ch, 'target_system_off')
+        target_dist_str_off = _opt_nonneg_int(ch, 'target_dist_str_off')
+        target_type_token_off = _opt_nonneg_int(ch, 'target_type_token_off')
+        compass_mode_off = _opt_nonneg_int(ch, 'compass_mode_off')
+        cruise_dist_min_off = _opt_nonneg_int(ch, 'cruise_dist_min_off')
+        cruise_dist_max_off = _opt_nonneg_int(ch, 'cruise_dist_max_off')
+        cruise_speed_max_off = _opt_nonneg_int(ch, 'cruise_speed_max_off')
+        cruise_dist_off = _opt_nonneg_int(ch, 'cruise_dist_off')
+        cruise_speed_off = _opt_nonneg_int(ch, 'cruise_speed_off')
+        safe_disengage_off = _opt_nonneg_int(ch, 'safe_disengage_off')
+        cruise_approach_off = _opt_nonneg_int(ch, 'cruise_approach_off')
+        read_size = _opt_nonneg_int(ch, 'read_size')
+        if None in (
+            lts_ptr_off,
+            target_name_off,
+            target_system_off,
+            target_dist_str_off,
+            target_type_token_off,
+            compass_mode_off,
+            cruise_dist_min_off,
+            cruise_dist_max_off,
+            cruise_speed_max_off,
+            cruise_dist_off,
+            cruise_speed_off,
+            safe_disengage_off,
+            cruise_approach_off,
+            read_size,
+        ):
+            return None
+        assert lts_ptr_off is not None
+        assert target_name_off is not None and target_system_off is not None
+        assert target_dist_str_off is not None and target_type_token_off is not None
+        assert compass_mode_off is not None
+        assert cruise_dist_min_off is not None and cruise_dist_max_off is not None and cruise_speed_max_off is not None
+        assert cruise_dist_off is not None and cruise_speed_off is not None
+        assert safe_disengage_off is not None and cruise_approach_off is not None
+        assert read_size is not None
+        if read_size < 0x100:
+            return None
+        if lts_ptr_off < 0x08 or compass_mode_off < 0x08 or safe_disengage_off < 0x08 or cruise_approach_off < 0x08:
+            return None
+        if not (0x08 <= target_name_off <= target_system_off <= target_dist_str_off <= target_type_token_off):
+            return None
+        if not (0x08 <= cruise_dist_min_off <= cruise_dist_max_off <= cruise_speed_max_off):
+            return None
+        if not (0x08 <= cruise_dist_off <= cruise_speed_off):
+            return None
+        if (
+            lts_ptr_off + 8 > read_size
+            or target_type_token_off + 0x10 > read_size
+            or compass_mode_off + 4 > read_size
+            or cruise_speed_max_off + 8 > read_size
+            or cruise_speed_off + 8 > read_size
+            or safe_disengage_off + 2 > read_size
+            or cruise_approach_off + 2 > read_size
+        ):
+            return None
+        return CockpitHudOffsets(
+            lts_ptr_off=lts_ptr_off,
+            target_name_off=target_name_off,
+            target_system_off=target_system_off,
+            target_dist_str_off=target_dist_str_off,
+            target_type_token_off=target_type_token_off,
+            compass_mode_off=compass_mode_off,
+            cruise_dist_min_off=cruise_dist_min_off,
+            cruise_dist_max_off=cruise_dist_max_off,
+            cruise_speed_max_off=cruise_speed_max_off,
+            cruise_dist_off=cruise_dist_off,
+            cruise_speed_off=cruise_speed_off,
+            safe_disengage_off=safe_disengage_off,
+            cruise_approach_off=cruise_approach_off,
+            read_size=read_size,
+        )
+    return _LEGACY_COCKPIT_HUD_OFFSETS_BY_BUILD.get(build_id) if isinstance(build_id, str) else None
 
 
 __all__ = [
@@ -582,6 +747,7 @@ __all__ = [
     'BuildProfile',
     'BuildProfileError',
     'CargoBayOffsets',
+    'CockpitHudOffsets',
     'LocationTargetingOffsets',
     'MAX_PROFILE_BYTES',
     'PoolEntry',
@@ -594,6 +760,7 @@ __all__ = [
     'load_build_profile_from_file',
     'parse_hex_int',
     'resolve_cargo_bay_offsets',
+    'resolve_cockpit_hud_offsets',
     'resolve_location_targeting_offsets',
     'validate_profile_dict',
 ]

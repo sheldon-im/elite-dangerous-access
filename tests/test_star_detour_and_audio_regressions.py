@@ -27,12 +27,21 @@ from native.hubs.scaleform.models import CompassSnapshot
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _sphere(x: float, y: float, z: float, radius: float, *, is_hazard: bool = False) -> RadarSphere:
+def _sphere(
+    x: float,
+    y: float,
+    z: float,
+    radius: float,
+    *,
+    is_hazard: bool = False,
+    body_class: str = 'unknown',
+) -> RadarSphere:
     dist = math.sqrt(x * x + y * y + z * z)
     esc_vec, esc_code, behind_safe = compute_star_escape_vector(x, y, z)
     return RadarSphere(
         kind=('hazard_body' if is_hazard else 'body'),
         is_hazard=is_hazard,
+        body_class=body_class,
         x=x,
         y=y,
         z=z,
@@ -267,8 +276,9 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         rt_off._fresh_heat_pct = lambda: None
         rt_off._latest_radar_snap = RadarSnapshot(visible=True, spheres=(star, planet))
         rt_off._evaluate_enhanced_beacon(compass_snap=dest, enqueue_speech=False, from_callback=True)
+        # Under Wave 3, beacon OFF suppresses all celestial audio below Tier 3 emergency.
         self.assertTrue(all(c.kind != 'hazard_star' for c in sc_off[-1]))
-        self.assertTrue(any(c.kind == 'planet_body' for c in sc_off[-1]))
+        self.assertTrue(all(c.kind != 'planet_body' for c in sc_off[-1]))
 
         # 2) spatial_beacon ON + detour_active -> hazard_star soundscape plays, proximity_beacon yields
         rt_on, sc_on, _bc_on, _al_on = _make_worker(beacon_enabled=True, rad_snap=rad, overheating=True, heat_pct=85.0)
@@ -334,9 +344,15 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
             self.assertIn('Star detour', delivered[-1])
 
     def test_activate_seamless_beacon_refreshes_radar_and_detour_immediately(self):
-        star = _sphere(-1.5, -0.5, 3.8, 0.38, is_hazard=False)
+        # Within Wave 3's 14 deg entry clearance margin (~2.9 deg clearance).
+        star = _sphere(-0.6, -0.2, 3.8, 0.45, is_hazard=False, body_class='star')
         rad = RadarSnapshot(visible=True, spheres=(star,))
         rt, _sc, _bc, _al = _make_worker(beacon_enabled=False, rad_snap=rad, supercruise=True)
+        rt._latest_raw_compass_snap = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(0.0, 1.0, 0.0), azimuth_deg=0.0, elevation_deg=0.0,
+            off_axis_deg=0.0, aligned=True, validated=True,
+        )
         rt.spatial_beacon.set_enabled = lambda v: setattr(rt.spatial_beacon, 'enabled', v)
         rt.spatial_beacon.status = lambda: {'enabled': rt.spatial_beacon.enabled, 'backend_error': None}
         rt._ensure_beacon_and_align = lambda: None
