@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Mapping
+from typing import Any, Mapping
+
+from native.core.build_profiles import get_cached_build_profile
 
 BUILD_ID = 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae'
 IMAGE_SIZE = 105_758_720
@@ -130,43 +132,55 @@ class ScaleformBuildProfile:
         return dict(self.component_vtable_rvas)
 
 
-_PROFILE_4502 = ScaleformBuildProfile(
-    build_id=BUILD_ID,
-    image_size=IMAGE_SIZE,
-    vt=MappingProxyType(dict(VT)),
-    focus_domain_vt=MappingProxyType(dict(FOCUS_DOMAIN_VT)),
-    vt_class=VT_CLASS,
-    vt_global=VT_GLOBAL,
-    vt_global_traits=VT_GLOBAL_TRAITS,
-    vt_class_traits=VT_CLASS_TRAITS,
-    resource_vtable_rva=RESOURCE_VTABLE_RVA,
-    manager_vtable_rva=MANAGER_VTABLE_RVA,
-    component_vtable_rvas=COMPONENT_VTABLE_RVAS,
-    button_group_vtable_rva=BUTTON_GROUP_VTABLE_RVA,
-    text_instance_vtable=TEXT_INSTANCE_VTABLE,
-    text_bridge_vtable=TEXT_BRIDGE_VTABLE,
-    vector_object_vtable=VECTOR_OBJECT_VTABLE,
-    vector_storage_vtable=VECTOR_STORAGE_VTABLE,
-    input_callback_interface_vtable=INPUT_CALLBACK_INTERFACE_VTABLE,
-    input_callback_registry_vtable=INPUT_CALLBACK_REGISTRY_VTABLE,
-    as3_traits_vtable=AS3_TRAITS_VTABLE,
-    display_as3_vtables=DISPLAY_AS3_VTABLES,
-    registry_rva=REGISTRY_RVA,
-    descriptor_rva=DESCRIPTOR_RVA,
-    descriptor_vtable_rva=DESCRIPTOR_VTABLE_RVA,
-    callback_rva=CALLBACK_RVA,
-)
+def _scaleform_profile_from_mapping(build_id: str, raw: Mapping[str, Any]) -> ScaleformBuildProfile:
+    return ScaleformBuildProfile(
+        build_id=build_id,
+        image_size=int(raw['image_size']),
+        vt=MappingProxyType(dict(raw['vt'])),
+        focus_domain_vt=MappingProxyType(dict(raw['focus_domain_vt'])),
+        vt_class=int(raw['vt_class']),
+        vt_global=int(raw['vt_global']),
+        vt_global_traits=int(raw['vt_global_traits']),
+        vt_class_traits=int(raw['vt_class_traits']),
+        resource_vtable_rva=int(raw['resource_vtable_rva']),
+        manager_vtable_rva=int(raw['manager_vtable_rva']),
+        component_vtable_rvas=tuple((int(off), int(vt)) for off, vt in raw['component_vtable_rvas']),
+        button_group_vtable_rva=int(raw['button_group_vtable_rva']),
+        text_instance_vtable=int(raw['text_instance_vtable']),
+        text_bridge_vtable=int(raw['text_bridge_vtable']),
+        vector_object_vtable=int(raw['vector_object_vtable']),
+        vector_storage_vtable=int(raw['vector_storage_vtable']),
+        input_callback_interface_vtable=int(raw['input_callback_interface_vtable']),
+        input_callback_registry_vtable=int(raw['input_callback_registry_vtable']),
+        as3_traits_vtable=int(raw['as3_traits_vtable']),
+        display_as3_vtables=tuple(int(x) for x in raw['display_as3_vtables']),
+        registry_rva=int(raw['registry_rva']),
+        descriptor_rva=int(raw['descriptor_rva']),
+        descriptor_vtable_rva=int(raw['descriptor_vtable_rva']),
+        callback_rva=int(raw['callback_rva']),
+    )
 
-KNOWN_SCALEFORM_PROFILES_BY_BUILD: dict[str, ScaleformBuildProfile] = {
-    BUILD_ID: _PROFILE_4502,
-}
+
+KNOWN_SCALEFORM_PROFILES_BY_BUILD: dict[str, ScaleformBuildProfile] = {}
 
 
 def resolve_scaleform_profile(build_id: str | None) -> ScaleformBuildProfile | None:
     """Return the verified ``ScaleformBuildProfile`` for ``build_id``, failing closed."""
     if not isinstance(build_id, str) or not build_id:
         return None
-    return KNOWN_SCALEFORM_PROFILES_BY_BUILD.get(build_id)
+    override = KNOWN_SCALEFORM_PROFILES_BY_BUILD.get(build_id)
+    if override is not None:
+        return override
+    profile = get_cached_build_profile(build_id)
+    if profile is None:
+        return None
+    sf_raw = getattr(profile, 'scaleform_profile', None)
+    if not isinstance(sf_raw, Mapping):
+        return None
+    try:
+        return _scaleform_profile_from_mapping(profile.build_id, sf_raw)
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def is_scaleform_build_supported(build_id: str | None) -> bool:

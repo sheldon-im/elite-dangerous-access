@@ -30,8 +30,61 @@ _REQUIRED_SECTIONS = (
     'scalars',
     'bridges',
     'scaleform_vtables',
+    'scaleform_profile',
     'struct_offsets',
 )
+_SCALEFORM_VT_KEYS: tuple[str, ...] = (
+    'activity',
+    'activity_80',
+    'activity_a8',
+    'wrapper',
+    'handle',
+    'resource',
+    'holder',
+    'movie',
+    'script_root',
+    'container',
+    'text',
+    'movieclip_bridge',
+)
+_SCALEFORM_FOCUS_DOMAIN_VT_KEYS: tuple[str, ...] = (
+    'file',
+    'abc',
+    'namespace',
+    'domain',
+    'class_descriptor',
+    'instance_traits',
+    'class',
+    'class_object_traits',
+)
+_SCALEFORM_SCALAR_KEYS: tuple[str, ...] = (
+    'vt_class',
+    'vt_global',
+    'vt_global_traits',
+    'vt_class_traits',
+    'resource_vtable_rva',
+    'manager_vtable_rva',
+    'button_group_vtable_rva',
+    'text_instance_vtable',
+    'text_bridge_vtable',
+    'vector_object_vtable',
+    'vector_storage_vtable',
+    'input_callback_interface_vtable',
+    'input_callback_registry_vtable',
+    'as3_traits_vtable',
+    'registry_rva',
+    'descriptor_rva',
+    'descriptor_vtable_rva',
+    'callback_rva',
+)
+_SCALEFORM_PROFILE_KEYS: frozenset[str] = frozenset({
+    'image_size',
+    'vt',
+    'focus_domain_vt',
+    'component_vtable_rvas',
+    'display_as3_vtables',
+    *_SCALEFORM_SCALAR_KEYS,
+})
 _ALLOWED_TOP_LEVEL_KEYS = frozenset({
     'schema_version',
     'build_id',
@@ -94,6 +147,7 @@ class BuildProfile:
     scalars: dict[str, int]
     bridges: dict[str, Any]
     scaleform_vtables: dict[str, int | tuple[int, ...]]
+    scaleform_profile: dict[str, Any]
     struct_offsets: dict[str, int | dict[str, int]]
 
     def to_body_dict(self) -> dict[str, Any]:
@@ -113,6 +167,7 @@ class BuildProfile:
                 k: ([hex(x) for x in v] if isinstance(v, tuple) else hex(v))
                 for k, v in sorted(self.scaleform_vtables.items())
             },
+            'scaleform_profile': _encode_scaleform_profile(self.scaleform_profile),
             'struct_offsets': _encode_nested_hex(self.struct_offsets),
         }
 
@@ -281,6 +336,19 @@ def _freeze_value(value: Any) -> Any:
     return value
 
 
+def _encode_scaleform_profile(sf: Mapping[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        'image_size': int(sf['image_size']),
+        'vt': {k: hex(v) for k, v in sorted(sf['vt'].items())},
+        'focus_domain_vt': {k: hex(v) for k, v in sorted(sf['focus_domain_vt'].items())},
+        'component_vtable_rvas': [[hex(off), hex(vt)] for off, vt in sf['component_vtable_rvas']],
+        'display_as3_vtables': [hex(x) for x in sf['display_as3_vtables']],
+    }
+    for k in _SCALEFORM_SCALAR_KEYS:
+        out[k] = hex(sf[k])
+    return out
+
+
 def _encode_nested_hex(value: Any) -> Any:
     if isinstance(value, bool) or value is None or isinstance(value, str):
         return value
@@ -384,6 +452,100 @@ def _parse_scaleform_vtables(raw: Any) -> dict[str, int | tuple[int, ...]]:
     return out
 
 
+def _parse_scaleform_profile(
+    raw: Any,
+    scaleform_vtables: Mapping[str, int | tuple[int, ...]],
+) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise BuildProfileError('invalid_section:scaleform_profile')
+    for k in sorted(raw.keys()):
+        if not isinstance(k, str) or k not in _SCALEFORM_PROFILE_KEYS:
+            raise BuildProfileError(f'unexpected_scaleform_profile_key:{k}')
+    for k in sorted(_SCALEFORM_PROFILE_KEYS):
+        if k not in raw:
+            raise BuildProfileError(f'missing_scaleform_profile_field:{k}')
+
+    image_size = raw.get('image_size')
+    if type(image_size) is not int or image_size <= 0:
+        raise BuildProfileError('invalid_scaleform_profile:image_size')
+
+    vt_raw = raw.get('vt')
+    if not isinstance(vt_raw, Mapping):
+        raise BuildProfileError('invalid_scaleform_profile:vt')
+    for k in sorted(vt_raw.keys()):
+        if k not in _SCALEFORM_VT_KEYS:
+            raise BuildProfileError(f'unexpected_scaleform_profile_vt:{k}')
+    vt: dict[str, int] = {}
+    for k in _SCALEFORM_VT_KEYS:
+        if k not in vt_raw:
+            raise BuildProfileError(f'missing_scaleform_profile_vt:{k}')
+        vt[k] = parse_hex_int(vt_raw[k], field=f'scaleform_profile.vt.{k}')
+
+    fd_raw = raw.get('focus_domain_vt')
+    if not isinstance(fd_raw, Mapping):
+        raise BuildProfileError('invalid_scaleform_profile:focus_domain_vt')
+    for k in sorted(fd_raw.keys()):
+        if k not in _SCALEFORM_FOCUS_DOMAIN_VT_KEYS:
+            raise BuildProfileError(f'unexpected_scaleform_profile_focus_domain_vt:{k}')
+    focus_domain_vt: dict[str, int] = {}
+    for k in _SCALEFORM_FOCUS_DOMAIN_VT_KEYS:
+        if k not in fd_raw:
+            raise BuildProfileError(f'missing_scaleform_profile_focus_domain_vt:{k}')
+        focus_domain_vt[k] = parse_hex_int(fd_raw[k], field=f'scaleform_profile.focus_domain_vt.{k}')
+
+    comp_raw = raw.get('component_vtable_rvas')
+    if not isinstance(comp_raw, (list, tuple)) or not comp_raw:
+        raise BuildProfileError('invalid_scaleform_profile:component_vtable_rvas')
+    comp_pairs: list[tuple[int, int]] = []
+    for idx, pair in enumerate(comp_raw):
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise BuildProfileError(f'invalid_component_vtable_pair:{idx}')
+        off_i = parse_hex_int(pair[0], field=f'scaleform_profile.component_vtable_rvas[{idx}][0]')
+        vt_i = parse_hex_int(pair[1], field=f'scaleform_profile.component_vtable_rvas[{idx}][1]')
+        comp_pairs.append((off_i, vt_i))
+
+    disp_raw = raw.get('display_as3_vtables')
+    if not isinstance(disp_raw, (list, tuple)) or not disp_raw:
+        raise BuildProfileError('invalid_scaleform_profile:display_as3_vtables')
+    display_as3_vtables = tuple(
+        parse_hex_int(item, field=f'scaleform_profile.display_as3_vtables[{idx}]')
+        for idx, item in enumerate(disp_raw)
+    )
+
+    out: dict[str, Any] = {
+        'image_size': image_size,
+        'vt': vt,
+        'focus_domain_vt': focus_domain_vt,
+        'component_vtable_rvas': tuple(comp_pairs),
+        'display_as3_vtables': display_as3_vtables,
+    }
+    for k in _SCALEFORM_SCALAR_KEYS:
+        out[k] = parse_hex_int(raw[k], field=f'scaleform_profile.{k}')
+
+    if vt['resource'] != out['resource_vtable_rva']:
+        raise BuildProfileError('inconsistent_scaleform_profile:resource_vtable_rva')
+
+    parity_map = {
+        'UIResource': vt['resource'],
+        'ScaleformContainer': vt['container'],
+        'ScaleformTextField': vt['text'],
+        'ScaleformMovieClipBridge': vt['movieclip_bridge'],
+        'ScaleformTextBridge': out['text_bridge_vtable'],
+        'UIManager': out['manager_vtable_rva'],
+        'UIButtonGroup': out['button_group_vtable_rva'],
+        'UIInputInterface': out['input_callback_interface_vtable'],
+        'UIInputRegistry': out['input_callback_registry_vtable'],
+        'as3_traits_vtable': out['as3_traits_vtable'],
+    }
+    for vt_name, expected_val in parity_map.items():
+        if vt_name in scaleform_vtables and scaleform_vtables[vt_name] != expected_val:
+            raise BuildProfileError(f'inconsistent_scaleform_profile:{vt_name}')
+    if 'display_as3_vtables' in scaleform_vtables:
+        if scaleform_vtables['display_as3_vtables'] != display_as3_vtables:
+            raise BuildProfileError('inconsistent_scaleform_profile:display_as3_vtables')
+    return out
+
+
 def validate_profile_dict(
     raw: Any,
     *,
@@ -426,6 +588,7 @@ def validate_profile_dict(
     if not isinstance(bridges, dict):
         raise BuildProfileError('invalid_section:bridges')
     scaleform_vtables = _parse_scaleform_vtables(raw['scaleform_vtables'])
+    scaleform_profile = _parse_scaleform_profile(raw['scaleform_profile'], scaleform_vtables)
     struct_offsets = _parse_nested_hex(raw['struct_offsets'], field='struct_offsets')
     if not isinstance(struct_offsets, dict):
         raise BuildProfileError('invalid_section:struct_offsets')
@@ -446,6 +609,7 @@ def validate_profile_dict(
         scalars=_freeze_value(scalars),
         bridges=_freeze_value(bridges),
         scaleform_vtables=_freeze_value(scaleform_vtables),
+        scaleform_profile=_freeze_value(scaleform_profile),
         struct_offsets=_freeze_value(struct_offsets),
     )
 
