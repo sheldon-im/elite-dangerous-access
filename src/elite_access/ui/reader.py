@@ -12,6 +12,7 @@ from ..product_provider import ProductContext, ProviderStopProof
 from . import collector_loader as _loader
 from .collector_loader import _accepts_kwarg
 from .fss_polling import read_fss_from_reader as _read_fss_from_reader
+from .vtable_scanner import AsyncVtableScanner
 
 _UNSET = object()
 
@@ -25,6 +26,8 @@ class _DefaultScaleformReader:
         if proj_str not in sys.path:
             sys.path.insert(0, proj_str)
         self._session = None
+        self._vtable_scanner: AsyncVtableScanner | None = None
+        self._scanner_ident: tuple[int, int, str, str] | None = None
         self._close_pending = False
         self._cache = None
         self._root_hub = None
@@ -37,6 +40,12 @@ class _DefaultScaleformReader:
         self._ds_context_root_class: str | None = None
 
     def _ensure_session(self, context: ProductContext):
+        cur_ident = (context.pid, context.creation, context.build_id, context.executable)
+        if self._session is not None and self._scanner_ident is not None and self._scanner_ident != cur_ident:
+            proof = self.close()
+            if not proof.complete:
+                from ..native_client import NativeReadError
+                raise NativeReadError(f'collector_close_incomplete:{proof.detail}')
         if self._session is not None:
             if (self._session.packet_id is not None and not self._session.connection_failed
                     and not self._session.closed and not self._close_pending
@@ -61,6 +70,12 @@ class _DefaultScaleformReader:
 
             collector, actual_sha = _loader._resolve_collector_binary(self.project)
             self._collector_sha = actual_sha
+            if self._vtable_scanner is not None:
+                if not self._vtable_scanner.close():
+                    self._close_pending = True
+                    from ..native_client import NativeReadError
+                    raise NativeReadError('collector_close_incomplete:ui_provider_close_incomplete')
+                self._vtable_scanner = None
             out_log = None
             if os.environ.get('ELITE_ACCESS_RAW_COLLECTOR_LOG') == '1':
                 out_dir = self.project / 'runtime' / 'ui-handler' / context.session_id
@@ -74,6 +89,9 @@ class _DefaultScaleformReader:
             session.max_pipeline_reads = 128
             session.max_pipeline_bytes = 12288
             session.__enter__()
+            self._scanner_ident = cur_ident
+            self._vtable_scanner = AsyncVtableScanner(self.project, context, collector_path=collector)
+            session.scan_coordinator = self._vtable_scanner
             self._session = session
             self._cache = UISessionCache(session.module_base)
             if self._ship_hub is not None:
@@ -228,19 +246,14 @@ class _DefaultScaleformReader:
         last_log_index: int | None = None,
         max_attempts: int = 2,
     ):
-        session, cache = self._ensure_session(context)
+        session = self._ensure_session(context)[0]
         hub = self._ensure_ship_hub()
-        game = {
-            'pid': context.pid,
-            'creation': context.creation,
-            'path': context.executable,
-            'build_id': context.build_id,
-        }
+        game = self._game_dict(context)
         for _attempt in range(max(1, int(max_attempts))):
             snapshot = hub.read_ship_computer(
                 session,
                 game,
-                cache=cache,
+                cache=self._cache,
                 last_log_index=last_log_index,
             )
             if snapshot is not None:
@@ -281,6 +294,13 @@ class _DefaultScaleformReader:
     def read_fss(self, context: ProductContext, *, with_text: bool = True):
         return _read_fss_from_reader(self, context, with_text=with_text)
 
+    @staticmethod
+    def _game_dict(context: ProductContext, *, include_build: bool = True) -> dict:
+        game = {'pid': context.pid, 'creation': context.creation, 'path': context.executable}
+        if include_build:
+            game['build_id'] = context.build_id
+        return game
+
     def _ensure_ship_hub(self):
         if self._ship_hub is None:
             self._ship_hub = _loader._ship_state_hub_mod().ShipStateHub()
@@ -304,12 +324,7 @@ class _DefaultScaleformReader:
         """Read unified read-only DataFlowSnapshot + delta events via DataFlowHub."""
         session, _cache = self._ensure_session(context)
         hub = self._ensure_data_hub()
-        game = {
-            'pid': context.pid,
-            'creation': context.creation,
-            'path': context.executable,
-            'build_id': context.build_id,
-        }
+        game = self._game_dict(context)
         snap = hub.read_snapshot(
             session,
             game,
@@ -338,12 +353,7 @@ class _DefaultScaleformReader:
         """Read only GalaxyMapCamera + hover/selection state via DataFlowHub."""
         session, _cache = self._ensure_session(context)
         hub = self._ensure_data_hub()
-        game = {
-            'pid': context.pid,
-            'creation': context.creation,
-            'path': context.executable,
-            'build_id': context.build_id,
-        }
+        game = self._game_dict(context)
         cam = hub.read_galaxy_map_camera(session, game)
         if cam is None:
             return None
@@ -396,12 +406,7 @@ class _DefaultScaleformReader:
         """Read 2-tier pure in-memory UniverseSnapshot + delta events via UniverseHub."""
         session, _cache = self._ensure_session(context)
         hub = self._ensure_universe_hub()
-        game = {
-            'pid': context.pid,
-            'creation': context.creation,
-            'path': context.executable,
-            'build_id': context.build_id,
-        }
+        game = self._game_dict(context)
         if collision_snapshot is None:
             eff_collision = None
         elif collision_snapshot is _UNSET:
@@ -451,12 +456,7 @@ class _DefaultScaleformReader:
     ):
         session, _cache = self._ensure_session(context)
         hub = self._ensure_ship_hub()
-        game = {
-            'pid': context.pid,
-            'creation': context.creation,
-            'path': context.executable,
-            'build_id': context.build_id,
-        }
+        game = self._game_dict(context)
         snapshot = hub.read_docking(
             session,
             game,
@@ -505,13 +505,7 @@ class _DefaultScaleformReader:
     def read_collision_spatial(self, context: ProductContext):
         session, _cache = self._ensure_session(context)
         hub = self._ensure_ship_hub()
-        game = {
-            'pid': context.pid,
-            'creation': context.creation,
-            'path': context.executable,
-            'build_id': context.build_id,
-        }
-        snapshot = hub.read_collision(session, game)
+        snapshot = hub.read_collision(session, self._game_dict(context))
         if snapshot is None:
             return None
         return snapshot, time.monotonic_ns()
@@ -519,13 +513,7 @@ class _DefaultScaleformReader:
     def read_radar_snapshot(self, context: ProductContext):
         session, _cache = self._ensure_session(context)
         hub = self._ensure_ship_hub()
-        game = {
-            'pid': context.pid,
-            'creation': context.creation,
-            'path': context.executable,
-            'build_id': context.build_id,
-        }
-        snapshot = hub.read_radar(session, game)
+        snapshot = hub.read_radar(session, self._game_dict(context))
         if snapshot is None:
             return None
         return snapshot, time.monotonic_ns()
@@ -539,13 +527,7 @@ class _DefaultScaleformReader:
         """Read live StatusManager directly from RAM (~0.16ms) via ShipStateHub."""
         session, _cache = self._ensure_session(context)
         hub = self._ensure_ship_hub()
-        game = {
-            'pid': context.pid,
-            'creation': context.creation,
-            'path': context.executable,
-            'build_id': context.build_id,
-        }
-        snap = hub.read_status(session, game)
+        snap = hub.read_status(session, self._game_dict(context))
         if snap is None:
             return None
         return snap, time.monotonic_ns()
@@ -564,15 +546,9 @@ class _DefaultScaleformReader:
         """Read unified direct-memory ShipStateSnapshot via ShipStateHub."""
         session, _cache = self._ensure_session(context)
         hub = self._ensure_ship_hub()
-        game = {
-            'pid': context.pid,
-            'creation': context.creation,
-            'path': context.executable,
-            'build_id': context.build_id,
-        }
         snap = hub.read_snapshot(
             session,
-            game,
+            self._game_dict(context),
             include_status=include_status,
             include_collision=include_collision,
             include_docking=include_docking,
@@ -630,12 +606,7 @@ class _DefaultScaleformReader:
         from native.collector.packet_session import PacketAnchorChanged
         from ..native_client import NativeReadError
 
-        game = {
-            'pid': context.pid,
-            'creation': context.creation,
-            'path': context.executable,
-            'build_id': context.build_id,
-        }
+        game = self._game_dict(context)
         attempts = max(1, int(max_attempts))
         budget_ms = max(100, int(timeout_ms))
         last_err: Exception | None = None
@@ -746,6 +717,7 @@ class _DefaultScaleformReader:
 
     def close(self) -> ProviderStopProof:
         session = self._session
+        scanner = self._vtable_scanner
         self._cache = None
         self._ds_context_cache.clear()
         self._ds_context_root_class = None
@@ -763,24 +735,35 @@ class _DefaultScaleformReader:
         if self._universe_hub is not None:
             self._universe_hub.invalidate()
             self._universe_hub = None
-        if session is None:
+        if session is None and scanner is None:
+            self._scanner_ident = None
             self._close_pending = False
             return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='ui_provider_collector_not_opened')
-        try:
-            session.__exit__(None, None, None)
-        except Exception as error:
-            self._close_pending = True
-            return ProviderStopProof(detail='ui_provider_close_' + type(error).__name__)
-        if (
-            getattr(session, 'child', None) is not None
-            or (
-                getattr(session, 'reader_thread', None) is not None
-                and session.reader_thread.is_alive()
-            )
-            or getattr(session, 'closed', True) is not True
-        ):
+        scanner_ok = True
+        if scanner is not None:
+            scanner_ok = scanner.close(timeout=2.0)
+            if scanner_ok:
+                self._vtable_scanner = None
+        if session is not None:
+            try:
+                session.__exit__(None, None, None)
+            except Exception as error:
+                self._close_pending = True
+                return ProviderStopProof(detail='ui_provider_close_' + type(error).__name__)
+            if (
+                getattr(session, 'child', None) is not None
+                or (
+                    getattr(session, 'reader_thread', None) is not None
+                    and session.reader_thread.is_alive()
+                )
+                or getattr(session, 'closed', True) is not True
+            ):
+                self._close_pending = True
+                return ProviderStopProof(pending_jobs=1, detail='ui_provider_close_incomplete')
+            self._session = None
+        if not scanner_ok:
             self._close_pending = True
             return ProviderStopProof(pending_jobs=1, detail='ui_provider_close_incomplete')
-        self._session = None
+        self._scanner_ident = None
         self._close_pending = False
         return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='read_only_collector_closed_no_game_exit_requested')
