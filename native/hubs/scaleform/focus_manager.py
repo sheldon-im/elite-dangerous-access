@@ -163,54 +163,131 @@ def _resolve_ancestors_fast(
                 return ancestors, sec_name, sec_label, pop_label, f_idx
             cache.ancestor_chains.pop(cache_key, None)
 
-    # Cold walk from foc_node.parent up to root_display (1 read per hop, then batched metadata).
+    # Cold walk from foc_node.parent up to root_display (1 repeating chase or 1 read per hop, then batched metadata).
     raw_chain: list[dict[str, Any]] = []
     seen: set[int] = {foc_node['address']}
     cur = parent_addr
     slot = first_owner_slot
     expected_vt = module_base + VT['container']
     reached_root = False
-    while cur and len(raw_chain) < 32:
-        if (cur & 7) or cur in seen:
-            return None
-        seen.add(cur)
+    session = getattr(io, 'session', None) or io
+    root_node = graph.nodes.get(root_display)
+    stage_addr = root_node.get('parent') if isinstance(root_node, dict) else None
+    has_stage_stop = type(stage_addr) is int and stage_addr > 0
+    if (
+        getattr(session, 'supports_chase', False) is True
+        and callable(getattr(session, 'chase', None))
+        and (has_stage_stop or getattr(session, '_packet_fast_mode', False) is True)
+    ):
+        chase_spec = {
+            'start_kind': 'heap',
+            'start_addr': parent_addr,
+            'owner_slot': first_owner_slot,
+            'expected_owner': parent_addr,
+            'span': 0xe8,
+            'max_hops': 32,
+            'stop_addr': stage_addr if has_stage_stop else 0,
+            'repeat': True,
+            'soft': not has_stage_stop,
+            'steps': (
+                {
+                    'next_off': 0x38,
+                    'span': 0xe8,
+                    'expected_vtable_rva': VT['container'],
+                    'captures': ((0, 0x78),),
+                },
+            ),
+        }
         try:
-            hdr = io.read(cur, 0x78, slot, cur, 0xe8)
+            call_fn = getattr(io, 'call', None)
+            ch_res = (
+                call_fn('chase', [32], lambda: session.chase(chase_spec))
+                if callable(call_fn)
+                else session.chase(chase_spec)
+            )
         except (NativeReadError, UIReadAborted, PacketAnchorChanged):
             raise
         except Exception:
             return None
-        vt = struct.unpack_from('<Q', hdr, 0)[0]
-        if vt != expected_vt:
+        for hop in ch_res.get('hops') or ():
+            addr = number(hop['addr'])
+            if not addr or (addr & 7) or addr in seen:
+                return None
+            seen.add(addr)
+            caps = hop.get('captures') or ()
+            if not caps or len(caps[0]) < 0x78:
+                return None
+            hdr = caps[0]
+            if struct.unpack_from('<Q', hdr, 0)[0] != expected_vt:
+                return None
+            par = struct.unpack_from('<Q', hdr, 0x38)[0]
+            flags = hdr[0x6a:0x6e]
+            own_vis = bool(int.from_bytes(flags[:2], 'little') & 0x4000)
+            if not own_vis:
+                return None
+            b_idx = flags[3]
+            extra = struct.unpack_from('<Q', hdr, 0x70)[0]
+            raw_chain.append({
+                'address': addr,
+                'owner_slot': number(hop['owner_slot']),
+                'vtable_rva': VT['container'],
+                'parent': par,
+                'bridge_index': b_idx,
+                'extra': extra,
+                'name': None,
+                'cls': None,
+                'as3': 0,
+                'as3_slot': 0,
+                'focused_index_off': None,
+                'focused_index': None,
+            })
+            if addr == root_display:
+                reached_root = True
+                break
+        if not reached_root:
             return None
-        par = struct.unpack_from('<Q', hdr, 0x38)[0]
-        flags = hdr[0x6a:0x6e]
-        own_vis = bool(int.from_bytes(flags[:2], 'little') & 0x4000)
-        if not own_vis:
+    else:
+        while cur and len(raw_chain) < 32:
+            if (cur & 7) or cur in seen:
+                return None
+            seen.add(cur)
+            try:
+                hdr = io.read(cur, 0x78, slot, cur, 0xe8)
+            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                raise
+            except Exception:
+                return None
+            vt = struct.unpack_from('<Q', hdr, 0)[0]
+            if vt != expected_vt:
+                return None
+            par = struct.unpack_from('<Q', hdr, 0x38)[0]
+            flags = hdr[0x6a:0x6e]
+            own_vis = bool(int.from_bytes(flags[:2], 'little') & 0x4000)
+            if not own_vis:
+                return None
+            b_idx = flags[3]
+            extra = struct.unpack_from('<Q', hdr, 0x70)[0]
+            raw_chain.append({
+                'address': cur,
+                'owner_slot': slot,
+                'vtable_rva': VT['container'],
+                'parent': par,
+                'bridge_index': b_idx,
+                'extra': extra,
+                'name': None,
+                'cls': None,
+                'as3': 0,
+                'as3_slot': 0,
+                'focused_index_off': None,
+                'focused_index': None,
+            })
+            if cur == root_display:
+                reached_root = True
+                break
+            slot = cur + 0x38
+            cur = par
+        if not reached_root:
             return None
-        b_idx = flags[3]
-        extra = struct.unpack_from('<Q', hdr, 0x70)[0]
-        raw_chain.append({
-            'address': cur,
-            'owner_slot': slot,
-            'vtable_rva': VT['container'],
-            'parent': par,
-            'bridge_index': b_idx,
-            'extra': extra,
-            'name': None,
-            'cls': None,
-            'as3': 0,
-            'as3_slot': 0,
-            'focused_index_off': None,
-            'focused_index': None,
-        })
-        if cur == root_display:
-            reached_root = True
-            break
-        slot = cur + 0x38
-        cur = par
-    if not reached_root:
-        return None
 
     # Batch-read non-null extra->name_node pointers for all ancestors.
     extra_idxs = [i for i, e in enumerate(raw_chain) if e['extra'] and not (e['extra'] & 7)]

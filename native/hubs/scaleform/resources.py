@@ -187,6 +187,82 @@ def _read_resource_chain_fast(io, module_base: int, resource: int, resource_slot
     if manager is not None:
         _valid_ptr(manager, 'manager')
 
+    session = getattr(io, 'session', None) or io
+    if getattr(session, 'supports_chase', False) is True and callable(getattr(session, 'chase', None)):
+        steps = (
+            {
+                'next_off': 0x3a8,
+                'span': 0x3b0,
+                'expected_vtable_rva': VT['resource'],
+                'captures': ((0x100, 8),) if manager is not None else (),
+            },
+            {
+                'next_off': 0x18,
+                'span': 0x20,
+                'expected_vtable_rva': VT['holder'],
+            },
+            {
+                'next_off': 0x18,
+                'span': 0x20,
+                'expected_vtable_rva': VT['movie'],
+            },
+            {
+                'next_off': 0x198,
+                'span': 0x1a0,
+                'expected_vtable_rva': VT['script_root'],
+                'backlink_off': 0x10,
+                'backlink_mode': 'prev_node',
+            },
+            {
+                'next_off': 0x110,
+                'span': 0x118,
+                'expected_vtable_rva': _STAGE_VTABLE_RVA,
+            },
+            {
+                'next_off': 0xFFFFFFFF,
+                'span': 0xe8,
+                'expected_vtable_rva': VT['container'],
+                'backlink_off': 0x38,
+                'backlink_mode': 'prev_node',
+                'captures': ((0x6a, 4),),
+            },
+        )
+        chase_spec = {
+            'start_kind': 'heap',
+            'start_addr': resource,
+            'owner_slot': resource_slot,
+            'expected_owner': resource,
+            'span': 0x3b0,
+            'max_hops': 6,
+            'steps': steps,
+        }
+        call_fn = getattr(io, 'call', None)
+        res = (
+            call_fn('chase', [6], lambda: session.chase(chase_spec))
+            if callable(call_fn)
+            else session.chase(chase_spec)
+        )
+        hops = res.get('hops') or ()
+        if res.get('stop_reason') != 'completed' or len(hops) != 6:
+            raise ValueError('registered_ui_resource_chain_incomplete')
+        if manager is not None:
+            res_mgr = struct.unpack('<Q', hops[0]['captures'][0])[0]
+            if res_mgr != manager:
+                raise ValueError('registered_ui_resource_manager_mismatch')
+        holder = _valid_ptr(number(hops[1]['addr']), 'holder')
+        movie = _valid_ptr(number(hops[2]['addr']), 'movie')
+        script_root = _valid_ptr(number(hops[3]['addr']), 'script_root')
+        stage = _valid_ptr(number(hops[4]['addr']), 'stage')
+        root = _valid_ptr(number(hops[5]['addr']), 'root')
+        root_owner_slot = _valid_ptr(number(hops[5]['owner_slot']), 'root_owner_slot')
+        return {
+            'resource': hex(resource), 'resource_owner_slot': hex(resource_slot),
+            'manager': hex(manager) if manager is not None else None,
+            'holder': hex(holder), 'movie': hex(movie),
+            'script_root': hex(script_root), 'stage': hex(stage), 'root': hex(root),
+            'root_owner_slot': hex(root_owner_slot), 'source_scope': 'registered_ui_button_group_resource',
+        }
+
     res_vt_raw = io.read(resource, 8, resource_slot, resource, 0x3b0)
     if struct.unpack('<Q', res_vt_raw)[0] != module_base + VT['resource']:
         raise ValueError('resource_vtable_unverified')

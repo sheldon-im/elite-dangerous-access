@@ -5293,6 +5293,155 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
                     else:
                         self.assertIsNone(snap)
 
+    def test_chase_fast_path_for_resource_chain_and_ancestor_walk(self):
+        import struct
+        from native.collector.packet_session import Limits, WatchReads
+        from native.hubs.scaleform.constants import BUILD_ID, VT
+        from native.hubs.scaleform.focus_manager import _resolve_ancestors_fast
+        from native.hubs.scaleform.models import UISessionCache
+        from native.hubs.scaleform.resources import _STAGE_VTABLE_RVA, _read_resource_chain_fast
+        from native.tests.fixtures_scaleform import RegisteredOptionsMemory
+
+        # 1. _read_resource_chain_fast with supports_chase=True executes 1 chase and matches serial output.
+        rom = RegisteredOptionsMemory()
+        chase_calls: list[dict] = []
+
+        class _ChaseRomSession:
+            module_base = rom.module_base
+            supports_read_batch = True
+            supports_chase = True
+            max_read_batch_items = 64
+            max_read_batch_bytes = 32768
+            max_read_batch_line_chars = 3960
+            command_id = 0
+
+            def __init__(self, *, force_stop_reason: str = 'completed') -> None:
+                self.force_stop_reason = force_stop_reason
+                self.serial_calls = 0
+
+            def read(self, *req):
+                self.serial_calls += 1
+                return rom.read(*req)
+
+            def read_batch(self, reqs):
+                self.serial_calls += 1
+                return tuple(rom.read(*req) for req in reqs)
+
+            def chase(self, spec: dict):
+                chase_calls.append(spec)
+                cur = spec['start_addr']
+                slot = spec['owner_slot']
+                hops = []
+                for step in spec['steps']:
+                    vt = struct.unpack('<Q', rom.read(cur, 8, slot, cur, step['span']))[0]
+                    assert vt == rom.module_base + step['expected_vtable_rva']
+                    caps = tuple(
+                        rom.read(cur + off, sz, slot, cur, step['span'])
+                        for off, sz in step.get('captures', ())
+                    )
+                    hops.append({'addr': cur, 'owner_slot': slot, 'captures': caps})
+                    if step['next_off'] == 0xFFFFFFFF:
+                        break
+                    next_slot = cur + step['next_off']
+                    cur = struct.unpack('<Q', rom.read(next_slot, 8, slot, cur, step['span']))[0]
+                    slot = next_slot
+                return {'stop_reason': self.force_stop_reason, 'hops': tuple(hops)}
+
+        s_chase = _ChaseRomSession()
+        io_chase = WatchReads(s_chase, Limits(max_requests=200, max_seconds=5.0), emit=None)
+        chain_chase = _read_resource_chain_fast(
+            io_chase, rom.module_base, rom.resource, rom.button_nodes[0] + 16, rom.manager,
+        )
+        self.assertEqual(s_chase.serial_calls, 0)
+        self.assertEqual(len(chase_calls), 1)
+        self.assertEqual(int(chain_chase['root'], 0), rom.root)
+        self.assertEqual(int(chain_chase['root_owner_slot'], 0), rom.stage + 0x110)
+
+        with self.assertRaisesRegex(ValueError, '^registered_ui_resource_manager_mismatch$'):
+            _read_resource_chain_fast(
+                io_chase, rom.module_base, rom.resource, rom.button_nodes[0] + 16, rom.manager + 0x100,
+            )
+        s_bad = _ChaseRomSession(force_stop_reason='null_ptr')
+        io_bad = WatchReads(s_bad, Limits(max_requests=200, max_seconds=5.0), emit=None)
+        with self.assertRaisesRegex(ValueError, '^registered_ui_resource_chain_incomplete$'):
+            _read_resource_chain_fast(
+                io_bad, rom.module_base, rom.resource, rom.button_nodes[0] + 16, rom.manager,
+            )
+
+        # 2. _resolve_ancestors_fast cold walk uses 1 repeating chase (stage stop_addr or fast soft mode).
+        mb = 0x140000000
+        stage_addr = 0x50000
+        root_disp = 0x51000
+        mid_disp = 0x52000
+        foc_disp = 0x53000
+        mem_map: dict[int, bytearray] = {}
+        for addr, parent in ((root_disp, stage_addr), (mid_disp, root_disp), (foc_disp, mid_disp)):
+            buf = bytearray(0xe8)
+            struct.pack_into('<Q', buf, 0, mb + (VT['container'] if addr != stage_addr else _STAGE_VTABLE_RVA))
+            struct.pack_into('<Q', buf, 0x38, parent)
+            struct.pack_into('<H', buf, 0x6a, 0x4000)
+            mem_map[addr] = buf
+        stage_buf = bytearray(0x118)
+        struct.pack_into('<Q', stage_buf, 0, mb + _STAGE_VTABLE_RVA)
+        mem_map[stage_addr] = stage_buf
+
+        class _AncSession:
+            module_base = mb
+            build_id = BUILD_ID
+            supports_read_batch = True
+            supports_chase = True
+            _packet_fast_mode = True
+            max_read_batch_items = 64
+            max_read_batch_bytes = 32768
+            max_read_batch_line_chars = 3960
+            command_id = 0
+
+            def __init__(self, *, use_chase: bool) -> None:
+                self.supports_chase = use_chase
+                self.read_calls = 0
+                self.chase_specs: list[dict] = []
+
+            def read(self, addr, size, *_rest):
+                self.read_calls += 1
+                return bytes(mem_map[addr][:size])
+
+            def read_batch(self, reqs):
+                return tuple(self.read(*r) for r in reqs)
+
+            def chase(self, spec: dict):
+                self.chase_specs.append(spec)
+                cur = spec['start_addr']
+                slot = spec['owner_slot']
+                step = spec['steps'][0]
+                hops = []
+                for _ in range(spec['max_hops']):
+                    if cur == spec.get('stop_addr') and spec.get('stop_addr'):
+                        return {'stop_reason': 'stop_addr', 'hops': tuple(hops)}
+                    vt = struct.unpack('<Q', mem_map[cur][:8])[0]
+                    if vt != mb + step['expected_vtable_rva']:
+                        return {'stop_reason': 'vtable_mismatch', 'hops': tuple(hops)}
+                    caps = tuple(bytes(mem_map[cur][off:off + sz]) for off, sz in step['captures'])
+                    hops.append({'addr': cur, 'owner_slot': slot, 'captures': caps})
+                    slot = cur + step['next_off']
+                    cur = struct.unpack('<Q', mem_map[cur][step['next_off']:step['next_off'] + 8])[0]
+                return {'stop_reason': 'max_hops', 'hops': tuple(hops)}
+
+        for with_stage_node in (True, False):
+            s_ch = _AncSession(use_chase=True)
+            s_ser = _AncSession(use_chase=False)
+            io_ch = WatchReads(s_ch, Limits(max_requests=200, max_seconds=5.0), emit=None)
+            io_ser = WatchReads(s_ser, Limits(max_requests=200, max_seconds=5.0), emit=None)
+            g_ch = type('_G', (), {'io': io_ch, 'base': mb, 'nodes': {root_disp: {'parent': stage_addr}} if with_stage_node else {}, 'instances': {}})()
+            g_ser = type('_G', (), {'io': io_ser, 'base': mb, 'nodes': {}, 'instances': {}})()
+            foc_node = {'address': foc_disp, 'parent': mid_disp}
+            res_ch = _resolve_ancestors_fast(g_ch, foc_node, root_display=root_disp, holder=0x60000, root_class='OptionsApp', cache=UISessionCache(mb))
+            res_ser = _resolve_ancestors_fast(g_ser, foc_node, root_display=root_disp, holder=0x60000, root_class='OptionsApp', cache=UISessionCache(mb))
+            self.assertIsNotNone(res_ch)
+            self.assertEqual(res_ch, res_ser)
+            self.assertEqual(s_ch.read_calls, 0)
+            self.assertEqual(len(s_ch.chase_specs), 1)
+            self.assertEqual(s_ch.chase_specs[0]['soft'], not with_stage_node)
+
 
 if __name__ == '__main__':
     unittest.main()

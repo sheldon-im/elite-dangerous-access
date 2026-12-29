@@ -12,6 +12,7 @@ import struct
 from typing import Any, Callable, Sequence
 
 
+from native.collector.batching import pack_read_batch_groups, resolve_batch_limits
 from native.hubs.scaleform.constants import (
     BUILD_ID,
     IMAGE_SIZE,
@@ -168,18 +169,16 @@ def catalog_slots(read: Reader, *, build_id: str, instance: int, instance_owner_
         owner_obj = getattr(fn, '__self__', None)
         if owner_obj is not None:
             sess = getattr(owner_obj, 'session', owner_obj)
-            if hasattr(owner_obj, 'session') and hasattr(owner_obj, 'limits'):
-                cap = getattr(sess, 'max_read_batch_bytes', 32768)
-                return min(cap, 32768) if type(cap) is int and cap > 0 else 32768
-            eff = getattr(sess, 'effective_max_batch_bytes', None)
-            if type(eff) is int and eff > 0:
-                return min(eff, 262144)
-            cap = getattr(sess, 'max_read_batch_bytes', None)
-            if type(cap) is int and cap > 0:
-                return min(cap, 32768)
+            return resolve_batch_limits(sess)[1]
         return 32768
 
-    max_batch_bytes = _resolve_batch_bytes_cap(read_many) if read_many is not None else 32768
+    if read_many is not None:
+        owner_obj = getattr(read_many, '__self__', None)
+        sess = getattr(owner_obj, 'session', owner_obj) if owner_obj is not None else None
+        max_items, _sess_bytes, max_line_chars = resolve_batch_limits(sess)
+        max_batch_bytes = _resolve_batch_bytes_cap(read_many)
+    else:
+        max_items, max_batch_bytes, max_line_chars = 64, 32768, 3960
 
     def batch_blocks(keys: Sequence[tuple[int, int, int, int, int]]) -> tuple[bytes, ...]:
         if not keys:
@@ -190,34 +189,22 @@ def catalog_slots(read: Reader, *, build_id: str, instance: int, instance_owner_
         if read_many is None or len(keys) == 1:
             return tuple(block(*key) for key in keys)
         out: list[bytes] = []
-        offset = 0
-        total_keys = len(keys)
-        while offset < total_keys:
-            group: list[tuple[int, int, int, int, int]] = []
-            total_bytes = 0
-            line_chars = 10  # len('read_batch')
-            idx = offset
-            while idx < total_keys and len(group) < 64:
-                key = keys[idx]
-                item_bytes = key[1]
-                token_len = 1 + len(f'{key[0]:#x}:{item_bytes}:{key[2]:#x}:{key[3]:#x}:{key[4]:#x}')
-                if group and (total_bytes + item_bytes > max_batch_bytes or line_chars + token_len > 3960):
-                    break
-                group.append(key)
-                total_bytes += item_bytes
-                line_chars += token_len
-                idx += 1
+        for group in pack_read_batch_groups(
+            keys,
+            max_items=max_items,
+            max_batch_bytes=max_batch_bytes,
+            max_line_chars=max_line_chars,
+        ):
             if len(group) == 1:
                 out.append(block(*group[0]))
             else:
-                raws = read_many(tuple(group))
+                raws = read_many(group)
                 if len(raws) != len(group):
                     raise ValueError('catalog_short_read')
                 for key, raw in zip(group, raws):
                     if len(raw) != key[1]:
                         raise ValueError('catalog_short_read')
                     out.append(raw)
-            offset += len(group)
         return tuple(out)
 
     def string(node, owner_slot, *, name_fields_only=False):
