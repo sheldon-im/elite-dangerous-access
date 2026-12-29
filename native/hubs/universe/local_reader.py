@@ -279,6 +279,89 @@ class LocalRingAsteroidReader:
         raw_candidates: list[dict] = []
         seen_nodes: set[int] = set()
         total_scanned = 0
+        use_walk_list = (
+            getattr(session, 'supports_walk_list', False) is True
+            and callable(getattr(session, 'walk_list', None))
+        )
+        extract_ranges = (
+            (RING_ASTEROID_NEXT_OFF, 8),
+            (RING_ASTEROID_SUB_VT_OFF, 8),
+            (RING_ASTEROID_POS_F32_OFF, 12),
+            (RING_ASTEROID_SCALE_F32_OFF, 4),
+            (RING_ASTEROID_PHYS_PTR_OFF, 8),
+            (RING_ASTEROID_PERSIST_ID_OFF, 12),
+        )
+        if prospected_set:
+            extract_ranges = extract_ranges + (
+                (RING_ASTEROID_MINERAL_IDS_OFF, 6),
+                (RING_ASTEROID_MINERAL_PROPS_OFF, 12),
+                (RING_ASTEROID_MOTHERLODE_ID_OFF, 2),
+                (RING_ASTEROID_CONTENT_F32_OFF, 4),
+            )
+        walk_emitted_size = sum(sz for _off, sz in extract_ranges)
+        walk_max_bytes_cap = 2097152 if getattr(session, '_binary_active', False) else 262144
+
+        def _consume_node(
+            node_addr: int,
+            cell_addr: int,
+            head: int,
+            recorded_anchor: bool,
+            *,
+            sub_vt: int,
+            wx: float,
+            wy: float,
+            wz: float,
+            scale: float,
+            phys_ptr: int,
+            persist_id: tuple[int, int],
+            raw_mats: tuple[tuple[int, float], ...] | None = None,
+            raw_mlode: int = 0,
+            raw_content: float = 0.0,
+        ) -> tuple[bool, bool]:
+            """Record candidate and return ``(recorded_anchor, should_stop_cell)``."""
+            if sub_vt != vt_ra_sub:
+                return recorded_anchor, False
+            if not (math.isfinite(wx) and math.isfinite(wy) and math.isfinite(wz)):
+                return recorded_anchor, False
+            if not recorded_anchor:
+                working_anchors[cell_addr] = (ring_addr, head, float(wx), float(wy), float(wz))
+                recorded_anchor = True
+                if use_cull and valid_frame:
+                    assert ref_frame is not None
+                    ox, oy, oz = ref_frame.origin
+                    adx = float(wx) - ox
+                    ady = float(wy) - oy
+                    adz = float(wz) - oz
+                    if adx * adx + ady * ady + adz * adz > cull_r2:
+                        # Newly discovered distant cell: anchor recorded, skip remaining rocks in cell
+                        return True, True
+            if valid_frame:
+                assert ref_frame is not None
+                fwd_m, right_m, up_m = ref_frame.project_point(wx, wy, wz)
+                dist_m = math.sqrt(fwd_m * fwd_m + right_m * right_m + up_m * up_m)
+            else:
+                fwd_m = right_m = up_m = dist_m = 0.0
+            cand: dict = {
+                'node': node_addr,
+                'cell_addr': cell_addr,
+                'persist_id': persist_id,
+                'world_pos': (float(wx), float(wy), float(wz)),
+                'scale': float(scale) if math.isfinite(scale) and scale > 0.0 else 1.0,
+                'phys_ptr': int(phys_ptr),
+                'phys_owner': node_addr + RING_ASTEROID_PHYS_PTR_OFF,
+                'dist_m': dist_m,
+                'fwd_m': fwd_m,
+                'right_m': right_m,
+                'up_m': up_m,
+                'is_prospected': persist_id in prospected_set,
+                'is_depleted': persist_id in depleted_set,
+            }
+            if cand['is_prospected'] and raw_mats is not None:
+                cand['raw_mats'] = raw_mats
+                cand['raw_mlode'] = int(raw_mlode)
+                cand['raw_content'] = float(raw_content)
+            raw_candidates.append(cand)
+            return recorded_anchor, False
 
         for cell_addr, sentinel, head in cells_to_walk:
             if total_scanned >= self.max_total_nodes:
@@ -293,6 +376,96 @@ class LocalRingAsteroidReader:
                 and cell_steps < self.max_nodes_per_cell
                 and total_scanned < self.max_total_nodes
             ):
+                if use_walk_list and (recorded_anchor or not use_cull):
+                    if cur in seen_nodes:
+                        break
+                    walk_limit = min(
+                        self.max_nodes_per_cell - cell_steps,
+                        self.max_total_nodes - total_scanned,
+                        2048,
+                    )
+                    if walk_limit <= 0:
+                        break
+                    max_total_bytes = min(
+                        max(walk_emitted_size, walk_limit * walk_emitted_size),
+                        walk_max_bytes_cap,
+                    )
+                    try:
+                        wl_res = session.walk_list(
+                            head_addr=cur,
+                            owner_slot=node_owner,
+                            expected_owner=cur,
+                            span=0x300,
+                            sentinel=sentinel,
+                            next_off=RING_ASTEROID_NEXT_OFF,
+                            node_read_size=RING_ASTEROID_NODE_SIZE,
+                            node_span=0x300,
+                            max_nodes=walk_limit,
+                            max_total_bytes=max_total_bytes,
+                            extract_ranges=extract_ranges,
+                        )
+                    except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
+                        _rethrow_if_packet_dead(session, exc)
+                        break
+                    nodes_out = wl_res.get('nodes') or ()
+                    stop_cell = False
+                    last_addr = 0
+                    last_next = 0
+                    for entry in nodes_out:
+                        node_addr = int(entry['addr'])
+                        if node_addr in seen_nodes:
+                            stop_cell = True
+                            break
+                        raw = entry.get('bytes', b'')
+                        if len(raw) < walk_emitted_size:
+                            stop_cell = True
+                            break
+                        seen_nodes.add(node_addr)
+                        cell_steps += 1
+                        total_scanned += 1
+                        last_addr = node_addr
+                        last_next = int(entry['next'])
+                        _nxt, sub_vt = struct.unpack_from('<QQ', raw, 0)
+                        wx, wy, wz, scale = struct.unpack_from('<4f', raw, 16)
+                        phys_ptr, pid_lo, pid_hi = struct.unpack_from('<QQI', raw, 32)
+                        raw_mats = None
+                        raw_mlode = 0
+                        raw_content = 0.0
+                        if prospected_set:
+                            m0, m1, m2 = struct.unpack_from('<3H', raw, 52)
+                            p0, p1, p2 = struct.unpack_from('<3f', raw, 58)
+                            raw_mlode, raw_content = struct.unpack_from('<Hf', raw, 70)
+                            raw_mats = ((int(m0), float(p0)), (int(m1), float(p1)), (int(m2), float(p2)))
+                        recorded_anchor, should_break = _consume_node(
+                            node_addr,
+                            cell_addr,
+                            head,
+                            recorded_anchor,
+                            sub_vt=sub_vt,
+                            wx=wx,
+                            wy=wy,
+                            wz=wz,
+                            scale=scale,
+                            phys_ptr=phys_ptr,
+                            persist_id=(int(pid_lo), int(pid_hi)),
+                            raw_mats=raw_mats,
+                            raw_mlode=raw_mlode,
+                            raw_content=raw_content,
+                        )
+                        if should_break:
+                            stop_cell = True
+                            break
+                    if (
+                        not stop_cell
+                        and wl_res.get('stop_reason') == 'max_total_bytes'
+                        and last_addr
+                        and last_next != sentinel
+                    ):
+                        node_owner = last_addr + RING_ASTEROID_NEXT_OFF
+                        cur = last_next
+                        continue
+                    break
+
                 if cur in seen_nodes:
                     break
                 seen_nodes.add(cur)
@@ -306,58 +479,38 @@ class LocalRingAsteroidReader:
                 if len(nb) < RING_ASTEROID_NODE_SIZE:
                     break
                 nxt = struct.unpack_from('<Q', nb, RING_ASTEROID_NEXT_OFF)[0]
-                if struct.unpack_from('<Q', nb, RING_ASTEROID_SUB_VT_OFF)[0] == vt_ra_sub:
-                    wx, wy, wz = struct.unpack_from('<3f', nb, RING_ASTEROID_POS_F32_OFF)
-                    scale = struct.unpack_from('<f', nb, RING_ASTEROID_SCALE_F32_OFF)[0]
-                    if math.isfinite(wx) and math.isfinite(wy) and math.isfinite(wz):
-                        if not recorded_anchor:
-                            working_anchors[cell_addr] = (ring_addr, head, float(wx), float(wy), float(wz))
-                            recorded_anchor = True
-                            if use_cull and valid_frame:
-                                assert ref_frame is not None
-                                ox, oy, oz = ref_frame.origin
-                                adx = float(wx) - ox
-                                ady = float(wy) - oy
-                                adz = float(wz) - oz
-                                if adx * adx + ady * ady + adz * adz > cull_r2:
-                                    # Newly discovered distant cell: anchor recorded, skip remaining rocks in cell
-                                    break
-                        phys_ptr = struct.unpack_from('<Q', nb, RING_ASTEROID_PHYS_PTR_OFF)[0]
-                        pid_lo, pid_hi = struct.unpack_from('<QI', nb, RING_ASTEROID_PERSIST_ID_OFF)
-                        persist_id = (int(pid_lo), int(pid_hi))
-                        if valid_frame:
-                            assert ref_frame is not None
-                            fwd_m, right_m, up_m = ref_frame.project_point(wx, wy, wz)
-                            dist_m = math.sqrt(fwd_m * fwd_m + right_m * right_m + up_m * up_m)
-                        else:
-                            fwd_m = right_m = up_m = dist_m = 0.0
-
-                        cand: dict = {
-                            'node': cur,
-                            'cell_addr': cell_addr,
-                            'persist_id': persist_id,
-                            'world_pos': (float(wx), float(wy), float(wz)),
-                            'scale': float(scale) if math.isfinite(scale) and scale > 0.0 else 1.0,
-                            'phys_ptr': int(phys_ptr),
-                            'phys_owner': cur + RING_ASTEROID_PHYS_PTR_OFF,
-                            'dist_m': dist_m,
-                            'fwd_m': fwd_m,
-                            'right_m': right_m,
-                            'up_m': up_m,
-                            'is_prospected': persist_id in prospected_set,
-                            'is_depleted': persist_id in depleted_set,
-                        }
-                        # Fair-play gate: ONLY extract raw mineral IDs/proportions/content
-                        # when persist_id is explicitly in caller-supplied prospected_ids!
-                        if cand['is_prospected']:
-                            m0, m1, m2 = struct.unpack_from('<3H', nb, RING_ASTEROID_MINERAL_IDS_OFF)
-                            p0, p1, p2 = struct.unpack_from('<3f', nb, RING_ASTEROID_MINERAL_PROPS_OFF)
-                            mlode = struct.unpack_from('<H', nb, RING_ASTEROID_MOTHERLODE_ID_OFF)[0]
-                            content = struct.unpack_from('<f', nb, RING_ASTEROID_CONTENT_F32_OFF)[0]
-                            cand['raw_mats'] = ((int(m0), float(p0)), (int(m1), float(p1)), (int(m2), float(p2)))
-                            cand['raw_mlode'] = int(mlode)
-                            cand['raw_content'] = float(content)
-                        raw_candidates.append(cand)
+                sub_vt = struct.unpack_from('<Q', nb, RING_ASTEROID_SUB_VT_OFF)[0]
+                wx, wy, wz = struct.unpack_from('<3f', nb, RING_ASTEROID_POS_F32_OFF)
+                scale = struct.unpack_from('<f', nb, RING_ASTEROID_SCALE_F32_OFF)[0]
+                phys_ptr = struct.unpack_from('<Q', nb, RING_ASTEROID_PHYS_PTR_OFF)[0]
+                pid_lo, pid_hi = struct.unpack_from('<QI', nb, RING_ASTEROID_PERSIST_ID_OFF)
+                raw_mats = None
+                raw_mlode = 0
+                raw_content = 0.0
+                if (int(pid_lo), int(pid_hi)) in prospected_set:
+                    m0, m1, m2 = struct.unpack_from('<3H', nb, RING_ASTEROID_MINERAL_IDS_OFF)
+                    p0, p1, p2 = struct.unpack_from('<3f', nb, RING_ASTEROID_MINERAL_PROPS_OFF)
+                    raw_mlode = struct.unpack_from('<H', nb, RING_ASTEROID_MOTHERLODE_ID_OFF)[0]
+                    raw_content = struct.unpack_from('<f', nb, RING_ASTEROID_CONTENT_F32_OFF)[0]
+                    raw_mats = ((int(m0), float(p0)), (int(m1), float(p1)), (int(m2), float(p2)))
+                recorded_anchor, should_break = _consume_node(
+                    cur,
+                    cell_addr,
+                    head,
+                    recorded_anchor,
+                    sub_vt=sub_vt,
+                    wx=wx,
+                    wy=wy,
+                    wz=wz,
+                    scale=scale,
+                    phys_ptr=phys_ptr,
+                    persist_id=(int(pid_lo), int(pid_hi)),
+                    raw_mats=raw_mats,
+                    raw_mlode=raw_mlode,
+                    raw_content=raw_content,
+                )
+                if should_break:
+                    break
                 node_owner = cur
                 cur = int(nxt)
 

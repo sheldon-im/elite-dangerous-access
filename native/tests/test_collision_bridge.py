@@ -420,6 +420,83 @@ class CollisionBridgeTests(unittest.TestCase):
             self.assertEqual(s.scan_calls, 0)
             self.assertEqual(s.begin_calls, 0)
 
+    def test_cached_cw_uses_bundle_with_single_read_matrix_and_invalidates_on_null_body(self) -> None:
+        addr = 0x1D441370080
+        p578 = 0x1D474FB6F70
+        xform = 0x1D488112200
+        fields = _pack_cw_fields(
+            impact_state=1,
+            prox_state=2,
+            impact_pt=(110.0, 200.0, 300.0),
+            obs_dur=0.25,
+            hit_count=1,
+            hit0_pt=(110.0, 200.0, 300.0),
+            hit0_nrm=(-1.0, 0.0, 0.0),
+            hit0_dist=10.0,
+            p578=p578,
+        )
+        mat = _pack_matrix(pos=(100.0, 200.0, 300.0))
+
+        class _BundleCwSession(_FakeSession):
+            def __init__(self, *, supports_read_single: bool = True):
+                super().__init__(
+                    hits=(addr,),
+                    fields_by_addr={addr: fields},
+                    reads_by_addr={p578 + 0x28: struct.pack('<Q', xform), xform + 0x90: mat},
+                )
+                self.supports_bundle = True
+                self.supports_read_single = supports_read_single
+                self.bundle_calls: list[list[dict]] = []
+
+            def bundle(self, max_commands: int, max_elapsed_ms: int, ops, *, fast: bool = False) -> dict:
+                self.bundle_calls.append(list(ops))
+                captured: list[bytes] = []
+                results: list[dict] = []
+                for spec in ops:
+                    op = spec['op']
+                    if op == 'object':
+                        f_map = {k: self._fields_by_addr[spec['address']][k] for k in spec['fields']}
+                        captured.append(b''.join(f_map[k] for k in spec['fields']))
+                        results.append({'op': 'object', 'fields': f_map})
+                    elif op in ('read', 'read_single'):
+                        a_raw = spec['address']
+                        if isinstance(a_raw, dict) and 'ref_op' in a_raw:
+                            a = struct.unpack_from('<Q', captured[a_raw['ref_op']], a_raw['byte_off'])[0] + a_raw.get('add', 0)
+                        else:
+                            a = a_raw
+                        if a == 0x28:
+                            raise PacketAnchorChanged(1, 'bundle_binding_invalid_pointer')
+                        blob = self._reads_by_addr[a]
+                        captured.append(blob)
+                        results.append({'op': op, 'bytes': blob})
+                return {'validated': True, 'commands': len(ops), 'results': results}
+
+        cache = cb.CollisionBridgeCache(
+            module_base=MOD_BASE, cw_vtable_rva=CW_VT, cw_addr=addr,
+            pid=GAME['pid'], creation=str(GAME['creation']), build_id=BUILD_ID,
+        )
+        sess_single = _BundleCwSession(supports_read_single=True)
+        snap = cb.read_collision_spatial(sess_single, game=GAME, cache=cache, now_mono=20.0)
+        self.assertIsNotNone(snap)
+        self.assertEqual(snap.impact_state, 1)
+        self.assertEqual(snap.escape_direction_code, 'left')
+        self.assertEqual(len(sess_single.bundle_calls), 1)
+        self.assertEqual([o['op'] for o in sess_single.bundle_calls[0]], ['object', 'read', 'read_single'])
+        self.assertEqual(sess_single.begin_calls, 0)
+
+        sess_double = _BundleCwSession(supports_read_single=False)
+        snap2 = cb.read_collision_spatial(sess_double, game=GAME, cache=cache, now_mono=21.0)
+        self.assertIsNotNone(snap2)
+        self.assertEqual([o['op'] for o in sess_double.bundle_calls[0]], ['object', 'read', 'read'])
+
+        # Null outer_proximity_body triggers invalidation without fallback to begin()
+        sess_null = _BundleCwSession(supports_read_single=True)
+        sess_null._reads_by_addr[p578 + 0x28] = struct.pack('<Q', 0)
+        sess_null._fields_by_addr[addr] = _pack_cw_fields(p578=0)
+        self.assertIsNone(cb.read_collision_spatial(sess_null, game=GAME, cache=cache, now_mono=22.0))
+        self.assertIsNone(cache.cw_addr)
+        self.assertEqual(sess_null.begin_calls, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

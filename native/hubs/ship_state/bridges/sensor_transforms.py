@@ -334,17 +334,41 @@ def _enrich_contacts_transforms(
             session.begin(_MAX_PACKET_COMMANDS, 1200, fast=True)
             packet_open = True
 
-            # Step A: Serial, non-pipelined object_fields to validate Entity vtable/owner first
+            # Step A: Validate Entity vtable/owner first (batched soft object_batch when supported, else serial object_fields)
             validated_entities: list[tuple[int, float, int, int, int]] = []
             max_contacts_budget = (_MAX_PACKET_READ_BUDGET - 8) // 8
-            for idx in indices[:max_contacts_budget]:
-                cur_idx = idx
-                _h, _fl, dist_f14, _lk, base_ptr = raw_contacts[idx]
-                efields = session.object_fields(base_ptr, ent_vt, ((0x10, 16),))
-                schema_ptr, comp_arr = struct.unpack('<2Q', efields[(0x10, 16)])
-                if _is_plausible_user_ptr(schema_ptr) and _is_plausible_user_ptr(comp_arr):
-                    validated_entities.append((idx, dist_f14, base_ptr, schema_ptr, comp_arr))
-            cur_idx = None
+            step_a_indices = indices[:max_contacts_budget]
+            use_object_batch_soft = (
+                allow_batch
+                and getattr(session, 'supports_object_batch_soft', False) is True
+                and callable(getattr(session, 'object_batch', None))
+            )
+            if use_object_batch_soft and step_a_indices:
+                obj_reqs = [
+                    (raw_contacts[idx][4], ent_vt, ((0x10, 16),))
+                    for idx in step_a_indices
+                ]
+                obj_results = session.object_batch(obj_reqs, soft=True)
+                for idx, (ok, val_or_err) in zip(step_a_indices, obj_results):
+                    _h, _fl, dist_f14, _lk, base_ptr = raw_contacts[idx]
+                    if not ok:
+                        if val_or_err == 'object_vtable_mismatch':
+                            permanent_non_entity_indices.add(idx)
+                            session_non_entity_ptrs.add(base_ptr)
+                            _record_non_entity_ptr(non_entity_ptrs, base_ptr, now)
+                        continue
+                    schema_ptr, comp_arr = struct.unpack('<2Q', val_or_err[(0x10, 16)])
+                    if _is_plausible_user_ptr(schema_ptr) and _is_plausible_user_ptr(comp_arr):
+                        validated_entities.append((idx, dist_f14, base_ptr, schema_ptr, comp_arr))
+            else:
+                for idx in step_a_indices:
+                    cur_idx = idx
+                    _h, _fl, dist_f14, _lk, base_ptr = raw_contacts[idx]
+                    efields = session.object_fields(base_ptr, ent_vt, ((0x10, 16),))
+                    schema_ptr, comp_arr = struct.unpack('<2Q', efields[(0x10, 16)])
+                    if _is_plausible_user_ptr(schema_ptr) and _is_plausible_user_ptr(comp_arr):
+                        validated_entities.append((idx, dist_f14, base_ptr, schema_ptr, comp_arr))
+                cur_idx = None
 
             if not validated_entities:
                 validated = _end_packet(session)

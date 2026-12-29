@@ -611,6 +611,75 @@ class NativeGalaxyMapReaderIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(snap4)
         self.assertEqual(cdb_calls[0], 1)
 
+    def test_region_octree_uses_walk_list_when_supported_and_falls_back(self) -> None:
+        mem = _FakeMemory()
+        gfn = 0x20000000
+        mem.alloc(gfn, 0x400)
+        oct_node = 0x20010000
+        it1, it2 = 0x20020000, 0x20030000
+        desc1, desc2 = 0x20040000, 0x20050000
+        name1, name2 = 0x20060000, 0x20070000
+        mem.alloc(oct_node, 0x80)
+        mem.alloc(it1, 0x80)
+        mem.alloc(it2, 0x80)
+        mem.alloc(desc1, 0x40)
+        mem.alloc(desc2, 0x40)
+        mem.alloc(name1, 0x40)
+        mem.alloc(name2, 0x40)
+
+        sentinel = oct_node + 0x10
+        mem.write(gfn + 0x1C0 + 0x18, struct.pack('<8Q', oct_node, 0, 0, 0, 0, 0, 0, 0))
+        mem.write(oct_node + 0x10, struct.pack('<Q', it1))
+        mem.write(it1 + 0x18, struct.pack('<Q', it2))
+        mem.write(it1 + 0x38, struct.pack('<ffff', 10.0, 20.0, 30.0, 5000.0))
+        mem.write(it1 + 0x50, struct.pack('<Q', desc1))
+        mem.write(it2 + 0x18, struct.pack('<Q', sentinel))
+        mem.write(it2 + 0x38, struct.pack('<ffff', 15.0, 25.0, 35.0, 6000.0))
+        mem.write(it2 + 0x50, struct.pack('<Q', desc2))
+        mem.write(desc1, struct.pack('<Q', name1))
+        mem.write(desc1 + 0x18, struct.pack('<iii', 1, 2, 3))
+        mem.write(name1, b'Orion Nebula Sector\x00')
+        mem.write(desc2, struct.pack('<Q', name2))
+        mem.write(desc2 + 0x18, struct.pack('<iii', 4, 5, 6))
+        mem.write(name2, b'Barnard Loop\x00')
+        gfn_buf = mem.read_bytes(gfn, 0x3A0)
+
+        s_ser = _FakeGalMapSession(mem)
+        s_wl = _FakeGalMapSession(mem)
+        s_wl.supports_walk_list = True
+        walk_calls: list[dict] = []
+
+        def _walk_list(**kw):
+            walk_calls.append(kw)
+            cur = kw['head_addr']
+            ext = kw['extract_ranges']
+            nodes = []
+            while cur != kw['sentinel'] and len(nodes) < kw['max_nodes']:
+                raw = mem.read_bytes(cur, kw['node_read_size'])
+                nxt = struct.unpack_from('<Q', raw, kw['next_off'])[0]
+                nodes.append({
+                    'addr': cur,
+                    'owner_slot': cur,
+                    'next': nxt,
+                    'bytes': b''.join(raw[off:off + sz] for off, sz in ext),
+                })
+                cur = nxt
+            return {'nodes': tuple(nodes)}
+
+        s_wl.walk_list = _walk_list
+        reader = NativeGalaxyMapReader()
+        res_ser, ok_ser = reader._scan_region_octree(s_ser, gfn, gfn_buf, (0.0, 0.0, 0.0))
+        res_wl, ok_wl = reader._scan_region_octree(s_wl, gfn, gfn_buf, (0.0, 0.0, 0.0))
+        self.assertTrue(ok_ser)
+        self.assertTrue(ok_wl)
+        self.assertEqual(res_wl, res_ser)
+        self.assertEqual(len(res_wl), 2)
+        self.assertEqual(len(walk_calls), 1)
+
+        s_wl.walk_list = lambda **_kw: (_ for _ in ()).throw(NativeReadError('walk_failed'))
+        _res_err, ok_err = reader._scan_region_octree(s_wl, gfn, gfn_buf, (0.0, 0.0, 0.0))
+        self.assertFalse(ok_err)
+
 
 if __name__ == '__main__':
     unittest.main()

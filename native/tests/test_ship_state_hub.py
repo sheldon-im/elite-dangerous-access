@@ -1712,6 +1712,97 @@ class TestShipStateHub(unittest.TestCase):
             sess_bad = _SyntheticShipSession(build_id='0' * 64)
             self.assertEqual(hub._ensure_identity(sess_bad, sess_bad.game), (False, None, None))
 
+    def test_read_status_uses_bundle_cold_hot_and_falls_back_on_slab_miss(self) -> None:
+        from native.core.status import resolve_status_manager_offsets, resolve_status_profile_for_build
+
+        profile = resolve_status_profile_for_build(VERIFIED_BUILD)
+        offsets = resolve_status_manager_offsets(VERIFIED_BUILD)
+        assert profile is not None and offsets is not None
+
+        class _BundleStatusSession(_SyntheticShipSession):
+            def __init__(self):
+                super().__init__()
+                self.supports_bundle = True
+                self.bundle_calls: list[list[dict]] = []
+                self.begin_calls = 0
+
+            def begin(self, max_commands: int, max_elapsed_ms: int, *, fast: bool = False) -> dict:
+                self.begin_calls += 1
+                return super().begin(max_commands, max_elapsed_ms, fast=fast)
+
+            def bundle(self, max_commands: int, max_elapsed_ms: int, ops, *, fast: bool = False) -> dict:
+                self.bundle_calls.append(list(ops))
+                captured: list[dict] = []
+                results: list[dict] = []
+                for op_spec in ops:
+                    op_name = op_spec['op']
+                    if op_name == 'module':
+                        rva = op_spec['rva']
+                        sz = op_spec['size']
+                        blob = self._module_mem[rva][:sz]
+                        captured.append({'bytes': blob})
+                        results.append({'op': 'module', 'bytes': blob})
+                    elif op_name == 'read':
+                        def resolve_val(v):
+                            if isinstance(v, dict) and 'ref_op' in v:
+                                ref = captured[v['ref_op']]['bytes']
+                                val = struct.unpack_from('<Q', ref, v['byte_off'])[0]
+                                return val + v.get('add', 0)
+                            return v
+                        addr = resolve_val(op_spec['address'])
+                        sz = op_spec['size']
+                        blob = self._read_raw(addr, sz)
+                        captured.append({'bytes': blob})
+                        results.append({'op': 'read', 'bytes': blob})
+                return {'validated': True, 'commands': len(ops), 'results': results}
+
+        slab_addr = 0x20EE4500000
+        sm_buf = bytearray(0x400)
+        struct.pack_into('<Q', sm_buf, 0, MOD_BASE + profile.vtable_rva)
+        sm_buf[offsets.flags_base + 24] = 1  # InMainShip
+        struct.pack_into('<3i', sm_buf, offsets.pips_i32, 4, 4, 4)
+        struct.pack_into('<f', sm_buf, offsets.fuel_main_f32, 32.0)
+        struct.pack_into('<f', sm_buf, offsets.fuel_reservoir_f32, 0.5)
+        struct.pack_into('<i', sm_buf, offsets.heading_i32, 123)
+
+        sess = _BundleStatusSession()
+        sess.put_module(profile.pool_slab_rva, struct.pack('<Q', slab_addr))
+        slab_mem = bytearray(0x1000)
+        slab_mem[profile.slab_instance_offset:profile.slab_instance_offset + len(sm_buf)] = sm_buf
+        sess.put_heap(slab_addr, slab_mem)
+
+        hub = ShipStateHub()
+        # 1. Cold tick uses 1 bundle (module + read with $var binding), 0 begin() calls
+        s1 = hub.read_status(sess, sess.game)
+        self.assertIsNotNone(s1)
+        self.assertEqual(s1.heading, 123)
+        self.assertEqual(len(sess.bundle_calls), 1)
+        self.assertEqual([o['op'] for o in sess.bundle_calls[0]], ['module', 'read'])
+        self.assertEqual(sess.begin_calls, 0)
+
+        # 2. Hot tick uses 1 bundle (read only), updating heading cleanly
+        struct.pack_into('<i', slab_mem, profile.slab_instance_offset + offsets.heading_i32, 275)
+        s2 = hub.read_status(sess, sess.game)
+        self.assertIsNotNone(s2)
+        self.assertEqual(s2.heading, 275)
+        self.assertEqual(len(sess.bundle_calls), 2)
+        self.assertEqual([o['op'] for o in sess.bundle_calls[1]], ['read'])
+        self.assertEqual(sess.begin_calls, 0)
+
+        # 3. Cold instance shifted past slot 0 -> bundle falls back to begin/read_snapshot slab scan
+        hub2 = ShipStateHub()
+        slab_shifted = bytearray(0x2000)
+        struct.pack_into('<Q', slab_shifted, 0x48, 0x2000)
+        slab_shifted[0x400:0x400 + len(sm_buf)] = sm_buf
+        sess2 = _BundleStatusSession()
+        sess2.put_module(profile.pool_slab_rva, struct.pack('<Q', slab_addr))
+        sess2.put_heap(slab_addr, slab_shifted)
+        s3 = hub2.read_status(sess2, sess2.game)
+        self.assertIsNotNone(s3)
+        self.assertEqual(s3.status_mgr_addr, slab_addr + 0x400)
+        self.assertEqual(len(sess2.bundle_calls), 1)
+        self.assertEqual(sess2.begin_calls, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

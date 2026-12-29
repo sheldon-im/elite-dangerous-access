@@ -1600,6 +1600,118 @@ class SensorBridgeAndFusionTests(unittest.TestCase):
         host_sc_attr = _MinimalMixinHost(cached_flags=None, cached_sc=True)
         self.assertTrue(host_sc_attr._is_supercruise_active())
 
+    def test_radar_hot_path_uses_chase_when_supported(self) -> None:
+        mem, sys_addr = _build_radar_mem(
+            visible=True,
+            hazard_spheres=[(1.0, 0.2, 0.0, 1.0, 0.1, 0.0, 0.9, 0.2)],
+        )
+
+        class _ChaseRadarSession(_FakeSession):
+            def __init__(self):
+                super().__init__(mem=mem, hits=[sys_addr], game={'pid': 101, 'creation': 999})
+                self.supports_chase = True
+                self.chase_calls: list[dict] = []
+                self.serial_reads: list[int] = []
+
+            def read(self, addr: int, size: int, *args):
+                self.serial_reads.append(addr)
+                return super().read(addr, size, *args)
+
+            def chase(self, spec=None, **kwargs):
+                merged = dict(spec or {})
+                merged.update(kwargs)
+                self.chase_calls.append(merged)
+                cur = merged['start_addr']
+                hops = []
+                for step in merged['steps']:
+                    caps = tuple(super(_ChaseRadarSession, self).read(cur + off, sz) for off, sz in step.get('captures', ()))
+                    hops.append({'addr': cur, 'owner_slot': merged['owner_slot'], 'captures': caps})
+                    if step['next_off'] == 0xFFFFFFFF:
+                        break
+                    cur = struct.unpack('<Q', super().read(cur + step['next_off'], 8))[0]
+                return {
+                    'stop_reason': 'completed',
+                    'capture_window_ns': 1000,
+                    'double_read_equal': True,
+                    'single_read': False,
+                    'torn_read_possible': False,
+                    'hops': tuple(hops),
+                }
+
+        sess = _ChaseRadarSession()
+        cache = RadarBridgeCache()
+        # Tick 1 populates cached (last_view_idx=0, last_pair_idx=0, last_rinst_addr=0x140000)
+        s1 = read_radar_snapshot(sess, game=sess.game, cache=cache, now_mono=1.0)
+        self.assertIsNotNone(s1)
+        self.assertEqual(cache.last_rinst_addr, 0x140000)
+
+        # Tick 2 hot path uses 1 chase() instead of 4 serial reads (vhdr, pair_raw, rinst)
+        sess.serial_reads.clear()
+        sess.chase_calls.clear()
+        s2 = read_radar_snapshot(sess, game=sess.game, cache=cache, now_mono=2.0)
+        self.assertIsNotNone(s2)
+        self.assertTrue(s2.visible)
+        self.assertEqual(len(s2.spheres), 1)
+        self.assertEqual(len(sess.chase_calls), 1)
+        # Only views_arr (0x110000) + bucket data (0x200000) + object_fields(sys_addr) hit read(); rinst did NOT!
+        self.assertNotIn(0x120000 + 0x48, sess.serial_reads)
+        self.assertNotIn(0x130000, sess.serial_reads)
+        self.assertNotIn(0x140000, sess.serial_reads)
+
+        # Out-of-bounds cached pair index (hp >= pair_count) is rejected on chase hot path and recovers via scan
+        cache.last_pair_idx = 5
+        sess.serial_reads.clear()
+        sess.chase_calls.clear()
+        s3 = read_radar_snapshot(sess, game=sess.game, cache=cache, now_mono=3.0)
+        self.assertIsNotNone(s3)
+        self.assertEqual(cache.last_pair_idx, 0)
+        self.assertIn(0x130000, sess.serial_reads)
+
+    def test_radar_async_scan_coordinator_non_blocking(self) -> None:
+        mem, sys_addr = _build_radar_mem(
+            visible=True,
+            body_spheres=[(0.8, 0.8, 0.8, 1.0, 0.0, 0.2, 0.8, 0.1)],
+        )
+
+        class _FakeCoordinator:
+            def __init__(self):
+                self.ready = False
+                self.pending = False
+                self.polls = 0
+
+            def is_ready(self, vt_rva: int, start: int = 0) -> bool:
+                return self.ready
+
+            def has_pending(self, vt_rva: int) -> bool:
+                return self.pending
+
+            def poll_or_submit(self, vt_rva: int, start: int = 0, *, max_hits: int = 4, max_ms: int = 250):
+                self.polls += 1
+                if not self.ready:
+                    self.pending = True
+                    return (), start, True
+                self.pending = False
+                self.ready = False
+                return (sys_addr,), 0, False
+
+        sess = _FakeSession(mem=mem, hits=[], game={'pid': 101, 'creation': 999})
+        sess.scan_coordinator = _FakeCoordinator()
+        sess.scan_vtable = lambda *a, **kw: self.fail('synchronous scan_vtable must not be called when coordinator is attached')
+        sess.scan_vtable_slice = lambda *a, **kw: self.fail('synchronous scan_vtable_slice must not be called')
+        cache = RadarBridgeCache()
+
+        # Pending poll returns None immediately without calling scan_vtable
+        self.assertIsNone(read_radar_snapshot(sess, game=sess.game, cache=cache, now_mono=10.0))
+        self.assertEqual(sess.scan_coordinator.polls, 1)
+        self.assertIsNone(cache.radar_sys_addr)
+
+        # Once background slice is ready, next poll bypasses cooldown via is_ready() and returns snapshot
+        sess.scan_coordinator.ready = True
+        snap = read_radar_snapshot(sess, game=sess.game, cache=cache, now_mono=10.01)
+        self.assertIsNotNone(snap)
+        self.assertEqual(cache.radar_sys_addr, sys_addr)
+        self.assertEqual(len(snap.spheres), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

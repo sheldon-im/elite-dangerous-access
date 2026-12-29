@@ -291,16 +291,13 @@ def _discard_packet(session: Any) -> None:
             pass
 
 
-def _read_single_cw(
-    session,
+def _parse_cw_snapshot(
     cw_addr: int,
-    cw_vt: int,
+    fields: dict[tuple[int, int], bytes],
+    b_mat: bytes,
     *,
     preferred_entity: int | None = None,
 ) -> CollisionSpatialSnapshot | None:
-    """Read one CollisionWarning object + its live ship transform inside an open fast packet."""
-    req_fields = (*CW_FIELDS, (_CW_ENTITY_OFFSET, 8)) if preferred_entity else CW_FIELDS
-    fields = session.object_fields(cw_addr, cw_vt, req_fields)
     if preferred_entity:
         ent_raw = fields.get((_CW_ENTITY_OFFSET, 8))
         if ent_raw is None or len(ent_raw) < 8 or struct.unpack('<Q', ent_raw[:8])[0] != preferred_entity:
@@ -308,16 +305,6 @@ def _read_single_cw(
     impact_state, prox_state = struct.unpack('<ii', fields[(CW_IMPACT_STATE_OFFSET, 8)])
     if impact_state not in (0, 1, 2) or prox_state not in (0, 1, 2):
         return None
-    p578 = struct.unpack('<Q', fields[(CW_OUTER_BODY_PTR_OFFSET, 8)])[0]
-    if not _is_plausible_user_ptr(p578):
-        return None
-
-    b_xform_ptr = session.read(p578 + BODY_XFORM_PTR_OFFSET, 8, cw_addr + CW_OUTER_BODY_PTR_OFFSET, p578, 0x30)
-    p_xform = struct.unpack('<Q', b_xform_ptr)[0]
-    if not _is_plausible_user_ptr(p_xform):
-        return None
-
-    b_mat = session.read(p_xform + XFORM_MATRIX_OFFSET, 64, p578 + BODY_XFORM_PTR_OFFSET, p_xform, 0xD0)
     if len(b_mat) != 64:
         return None
     r_ax = struct.unpack_from('<3f', b_mat, 0)
@@ -414,6 +401,85 @@ def _read_single_cw(
         escape_direction_code=escape_code,
         cw_addr=cw_addr,
     )
+
+
+def _read_single_cw_bundle(
+    session,
+    cw_addr: int,
+    cw_vt: int,
+    *,
+    preferred_entity: int | None = None,
+) -> CollisionSpatialSnapshot | None:
+    """Read CollisionWarning + outer_proximity_body -> p_xform -> 64B matrix in 1 bundle IPC."""
+    req_fields = (*CW_FIELDS, (_CW_ENTITY_OFFSET, 8)) if preferred_entity else CW_FIELDS
+    outer_byte_off = sum(sz for _off, sz in CW_FIELDS[:-1])
+    matrix_op = 'read_single' if getattr(session, 'supports_read_single', False) is True else 'read'
+    res = session.bundle(
+        8,
+        500,
+        [
+            {
+                'op': 'object',
+                'address': cw_addr,
+                'vtable_rva': cw_vt,
+                'fields': req_fields,
+            },
+            {
+                'op': 'read',
+                'address': {'ref_op': 0, 'ref_item': 0, 'byte_off': outer_byte_off, 'add': BODY_XFORM_PTR_OFFSET},
+                'size': 8,
+                'owner_slot': cw_addr + CW_OUTER_BODY_PTR_OFFSET,
+                'expected_owner': {'ref_op': 0, 'ref_item': 0, 'byte_off': outer_byte_off, 'add': 0},
+                'span': 0x30,
+            },
+            {
+                'op': matrix_op,
+                'address': {'ref_op': 1, 'ref_item': 0, 'byte_off': 0, 'add': XFORM_MATRIX_OFFSET},
+                'size': 64,
+                'owner_slot': {'ref_op': 0, 'ref_item': 0, 'byte_off': outer_byte_off, 'add': BODY_XFORM_PTR_OFFSET},
+                'expected_owner': {'ref_op': 1, 'ref_item': 0, 'byte_off': 0, 'add': 0},
+                'span': 0xD0,
+            },
+        ],
+        fast=True,
+    )
+    results = res['results']
+    fields = results[0]['fields']
+    p578 = struct.unpack('<Q', fields[(CW_OUTER_BODY_PTR_OFFSET, 8)])[0]
+    p_xform = struct.unpack('<Q', results[1]['bytes'])[0]
+    if not _is_plausible_user_ptr(p578) or not _is_plausible_user_ptr(p_xform):
+        return None
+    return _parse_cw_snapshot(cw_addr, fields, results[2]['bytes'], preferred_entity=preferred_entity)
+
+
+def _read_single_cw(
+    session,
+    cw_addr: int,
+    cw_vt: int,
+    *,
+    preferred_entity: int | None = None,
+) -> CollisionSpatialSnapshot | None:
+    """Read one CollisionWarning object + its live ship transform inside an open fast packet."""
+    req_fields = (*CW_FIELDS, (_CW_ENTITY_OFFSET, 8)) if preferred_entity else CW_FIELDS
+    fields = session.object_fields(cw_addr, cw_vt, req_fields)
+    if preferred_entity:
+        ent_raw = fields.get((_CW_ENTITY_OFFSET, 8))
+        if ent_raw is None or len(ent_raw) < 8 or struct.unpack('<Q', ent_raw[:8])[0] != preferred_entity:
+            return None
+    impact_state, prox_state = struct.unpack('<ii', fields[(CW_IMPACT_STATE_OFFSET, 8)])
+    if impact_state not in (0, 1, 2) or prox_state not in (0, 1, 2):
+        return None
+    p578 = struct.unpack('<Q', fields[(CW_OUTER_BODY_PTR_OFFSET, 8)])[0]
+    if not _is_plausible_user_ptr(p578):
+        return None
+
+    b_xform_ptr = session.read(p578 + BODY_XFORM_PTR_OFFSET, 8, cw_addr + CW_OUTER_BODY_PTR_OFFSET, p578, 0x30)
+    p_xform = struct.unpack('<Q', b_xform_ptr)[0]
+    if not _is_plausible_user_ptr(p_xform):
+        return None
+
+    b_mat = session.read(p_xform + XFORM_MATRIX_OFFSET, 64, p578 + BODY_XFORM_PTR_OFFSET, p_xform, 0xD0)
+    return _parse_cw_snapshot(cw_addr, fields, b_mat, preferred_entity=preferred_entity)
 
 
 _SLAB_SIZE_HDR_OFFSET = 0x48
@@ -679,6 +745,30 @@ def read_collision_spatial(
         return None
 
     cw_addr = state.cw_addr
+    if getattr(session, 'supports_bundle', False) is True and callable(getattr(session, 'bundle', None)):
+        try:
+            snap = _read_single_cw_bundle(session, cw_addr, cw_vt, preferred_entity=preferred_entity)
+            if snap is None:
+                state.invalidate()
+                return None
+            return snap
+        except PacketAnchorChanged as exc:
+            reason = getattr(exc, 'reason', str(exc))
+            if any(tok in str(reason) for tok in (
+                'object_vtable_mismatch', 'owner_anchor_mismatch',
+                'read_failed_or_partial', 'bundle_binding_invalid_pointer',
+            )):
+                state.invalidate()
+            return None
+        except (NativeReadError, ValueError, KeyError, IndexError, struct.error) as exc:
+            msg = str(exc)
+            if any(tok in msg for tok in (
+                'object_vtable_mismatch', 'owner_anchor_mismatch',
+                'read_failed_or_partial', 'range_not_readable',
+                'absolute_read_requires_bounded_owner_anchor',
+            )):
+                state.invalidate()
+            return None
     packet_open = False
     try:
         session.begin(24, 500, fast=True)

@@ -1500,6 +1500,80 @@ class TestMacroSystemReaderAndHub(unittest.TestCase):
             inv.assert_called_once()
             self.assertIsNot(hub.fss_signals, old_signals)
 
+    def test_local_ring_walk_list_matches_serial_with_and_without_prospected(self) -> None:
+        pid_unp = (0x1010101010101010, 1)
+        pid_pro = (0x2020202020202020, 2)
+        cells = [[
+            {
+                'persist_id': pid_unp,
+                'pos': (0.0, 0.0, -350.0),
+                'scale': 1.4,
+                'radius_m': 80.0,
+                'mats': (11385, 0, 0),
+                'props': (0.30, 0.0, 0.0),
+                'motherlode_id': 28554,
+                'content': 0.25,
+            },
+            {
+                'persist_id': pid_pro,
+                'pos': (20.0, 0.0, -500.0),
+                'scale': 1.6,
+                'radius_m': 90.0,
+                'mats': (11385, 11396, 0),
+                'props': (0.40, 0.20, 0.0),
+                'motherlode_id': 28554,
+                'content': 0.19,
+            },
+        ]]
+        frame = ReferenceFrame((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, -1.0))
+
+        def _make_sess(*, with_walk_list: bool):
+            sess = _SyntheticUniverseSession()
+            alloc = _HeapAllocator()
+            _install_resource_table(sess, alloc, {11385: 'platinum', 11396: 'osmium', 28554: 'Alexandrite'})
+            _install_ring_pool(sess, alloc, cells)
+            sess.supports_walk_list = with_walk_list
+            sess.walk_calls = []
+
+            def _walk_list(**kw):
+                sess.walk_calls.append(kw)
+                cur = kw['head_addr']
+                sentinel = kw['sentinel']
+                next_off = kw['next_off']
+                n_sz = kw['node_read_size']
+                ext = kw.get('extract_ranges') or ()
+                nodes = []
+                while cur != sentinel and len(nodes) < kw['max_nodes']:
+                    raw_full = sess._read_heap(cur, n_sz)
+                    nxt = struct.unpack_from('<Q', raw_full, next_off)[0]
+                    blob = b''.join(raw_full[off:off + sz] for off, sz in ext) if ext else raw_full
+                    nodes.append({'addr': cur, 'owner_slot': cur, 'next': nxt, 'bytes': blob})
+                    cur = nxt
+                return {'visited_count': len(nodes), 'emitted_count': len(nodes),
+                        'stop_reason': 'sentinel' if cur == sentinel else 'max_nodes',
+                        'truncated': False, 'nodes': tuple(nodes)}
+
+            if with_walk_list:
+                sess.walk_list = _walk_list
+            return sess
+
+        for prospected in (frozenset(), frozenset({pid_pro})):
+            s_ser = _make_sess(with_walk_list=False)
+            s_wl = _make_sess(with_walk_list=True)
+            r_ser = LocalRingAsteroidReader()
+            r_wl = LocalRingAsteroidReader()
+            s_ser.begin(2000, 2000)
+            v_ser = r_ser.read_in_packet(s_ser, mb=MOD_BASE, recipe=RECIPE, ref_frame=frame, prospected_ids=prospected)
+            s_ser.end()
+            s_wl.begin(2000, 2000)
+            v_wl = r_wl.read_in_packet(s_wl, mb=MOD_BASE, recipe=RECIPE, ref_frame=frame, prospected_ids=prospected)
+            s_wl.end()
+            self.assertEqual(v_wl, v_ser)
+            self.assertEqual(len(s_wl.walk_calls), 1)
+            expected_ranges = 10 if prospected else 6
+            self.assertEqual(len(s_wl.walk_calls[0]['extract_ranges']), expected_ranges)
+            self.assertLess(len(s_wl.read_addrs), len(s_ser.read_addrs))
+
 
 if __name__ == '__main__':
     unittest.main()
