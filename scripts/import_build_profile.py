@@ -48,9 +48,14 @@ _FORBIDDEN_USER_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 _FORBIDDEN_ASSET_PAYLOAD_RE = re.compile(
-    r'(?:FGDK:Text:txt|\.abc\b|\bDoABC\b)',
+    r'(?:FGDK:(?:Text:txt|GFx4:gfx)|\.(?:abc|swf)\b|\bDoABC2?\b)',
     re.IGNORECASE,
 )
+_FRONTIER_LOC_TOKEN_RE = re.compile(r'\$[A-Za-z0-9_#:-]+;')
+
+
+def _has_control_chars(text: str) -> bool:
+    return any(ord(ch) < 0x20 for ch in text)
 
 
 def _reject_json_constant(token: str) -> Any:
@@ -67,10 +72,14 @@ def _scan_forbidden_payload(value: Any, *, path: str = '$') -> None:
             for marker in _FORBIDDEN_KEY_MARKERS:
                 if marker in lowered:
                     raise BuildProfileError(f'forbidden_key:{path}.{raw_key}')
+            if _has_control_chars(raw_key):
+                raise BuildProfileError(f'forbidden_control_char_key:{path}.{raw_key}')
             if _FORBIDDEN_USER_PATH_RE.search(raw_key):
                 raise BuildProfileError(f'forbidden_user_path_key:{path}.{raw_key}')
             if _FORBIDDEN_ASSET_PAYLOAD_RE.search(raw_key):
                 raise BuildProfileError(f'forbidden_asset_marker_key:{path}.{raw_key}')
+            if _FRONTIER_LOC_TOKEN_RE.search(raw_key):
+                raise BuildProfileError(f'forbidden_frontier_token_key:{path}.{raw_key}')
             _scan_forbidden_payload(child, path=f'{path}.{raw_key}')
         return
     if isinstance(value, list):
@@ -78,10 +87,14 @@ def _scan_forbidden_payload(value: Any, *, path: str = '$') -> None:
             _scan_forbidden_payload(item, path=f'{path}[{idx}]')
         return
     if isinstance(value, str):
+        if _has_control_chars(value):
+            raise BuildProfileError(f'forbidden_control_char_value:{path}')
         if _FORBIDDEN_USER_PATH_RE.search(value):
             raise BuildProfileError(f'forbidden_user_path_value:{path}')
         if _FORBIDDEN_ASSET_PAYLOAD_RE.search(value):
             raise BuildProfileError(f'forbidden_asset_marker_value:{path}')
+        if _FRONTIER_LOC_TOKEN_RE.search(value):
+            raise BuildProfileError(f'forbidden_frontier_token_value:{path}')
 
 
 def load_and_validate_tier3_json(input_path: Path) -> BuildProfile:

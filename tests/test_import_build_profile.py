@@ -148,11 +148,17 @@ class ImportBuildProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(BuildProfileError, 'invalid_build_id'):
                 import_build_profile.load_and_validate_tier3_json(bad_bid_path)
 
-            # 5. Anti-leak checks: raw .abc, FGDK:Text:txt, DoABC, personal Windows user path, forbidden key
+            # 5. Anti-leak checks: raw .abc/.swf/FGDK/DoABC/DoABC2, Frontier tokens, control bytes, user path, forbidden key
             leak_cases = [
                 ('game_version', '4.5.0.2-foo.abc', 'forbidden_asset_marker_value'),
+                ('game_version', '4.5.0.2 movie.swf', 'forbidden_asset_marker_value'),
                 ('game_version', 'FGDK:Text:txt leak', 'forbidden_asset_marker_value'),
+                ('game_version', 'FGDK:GFx4:gfx leak', 'forbidden_asset_marker_value'),
                 ('game_version', 'DoABC payload', 'forbidden_asset_marker_value'),
+                ('game_version', '4.5.0.2 DoABC2 payload', 'forbidden_asset_marker_value'),
+                ('game_version', '$Market_Commodity;', 'forbidden_frontier_token_value'),
+                ('game_version', '$UI_Title;', 'forbidden_frontier_token_value'),
+                ('game_version', '\x10\x00\x2e\x00', 'forbidden_control_char_value'),
                 ('game_version', r'C:\Users\alice\dump.json', 'forbidden_user_path_value'),
             ]
             for field, bad_val, expected_err in leak_cases:
@@ -165,15 +171,26 @@ class ImportBuildProfileTests(unittest.TestCase):
                     with self.assertRaisesRegex(BuildProfileError, expected_err):
                         import_build_profile.load_and_validate_tier3_json(p)
 
-            for bad_key in ('raw_abc', 'localisation_strings'):
+            key_leak_cases = [
+                ('raw_abc', 'forbidden_key'),
+                ('localisation_strings', 'forbidden_key'),
+                ('$UI_Title;', 'forbidden_frontier_token_key'),
+                ('bad\x00key', 'forbidden_control_char_key'),
+            ]
+            for bad_key, expected_err in key_leak_cases:
                 doc = _make_base_dict(NEW_BUILD)
                 doc[bad_key] = 'x'
                 doc['content_sha256'] = compute_content_sha256(doc)
-                p = root / f'{bad_key}.json'
+                p = root / 'key_leak.json'
                 p.write_text(json.dumps(doc), encoding='utf-8')
                 with self.subTest(bad_key=bad_key):
-                    with self.assertRaisesRegex(BuildProfileError, 'forbidden_key'):
+                    with self.assertRaisesRegex(BuildProfileError, expected_err):
                         import_build_profile.load_and_validate_tier3_json(p)
+
+            # 6. Bundled 4.5.0.2 profile passes Tier 3 validation cleanly.
+            bundled_path = REPO_ROOT / 'native' / 'core' / 'profiles' / f'{BUILD_4502}.json'
+            bundled_profile = import_build_profile.load_and_validate_tier3_json(bundled_path)
+            self.assertEqual(bundled_profile.build_id, BUILD_4502)
 
             # CLI exit code 1 and no output written on failure.
             self.assertEqual(
