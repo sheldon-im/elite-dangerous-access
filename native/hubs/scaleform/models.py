@@ -118,6 +118,10 @@ class UISessionCache:
         self.unqualified_traits: set[int] = set()
         self.field_offsets: dict[tuple[int, str, str], int | None] = {}
         self.cataloged_traits: set[int] = set()
+        self.reflected_slot_schemas: dict[int, dict[str, tuple[str, int]]] = {}
+        self._tick_reflected_traits: set[int] = set()
+        self._reflection_tick_token: Any = None
+        self.reflection_tick_seq: int = 0
         self.resource_classes: dict[int, str] = {}
         self.resource_roots: dict[int, int] = {}
         self.resource_holders: dict[int, int] = {}
@@ -149,6 +153,12 @@ class UISessionCache:
         self._pending_trait_roots: dict[int, set[int]] = {}
         self._pending_invalidated_holders: set[int] = set()
         self._pending_unscoped_invalidation: bool = False
+
+    def begin_tick(self, tick_token: Any = None) -> None:
+        """Reset per-tick cold slot-reflection counters while keeping warm schema caches."""
+        self._tick_reflected_traits.clear()
+        self._reflection_tick_token = tick_token
+        self.reflection_tick_seq += 1
 
     def bind_trait_owner(self, traits: int, *, holder_addr: int | None = None, root_addr: int | None = None) -> None:
         if holder_addr is not None:
@@ -255,9 +265,11 @@ class UISessionCache:
             if unscoped or not pending_holders:
                 self.hud_roots_fast.clear()
                 for col in (self.class_names, self.unqualified_traits, self.field_offsets, self.cataloged_traits,
+                            self.reflected_slot_schemas, self._tick_reflected_traits,
                             self.focus_managers, self.root_managers, self.ancestor_chains, self.generic_sections,
                             self._trait_holders, self._pending_trait_roots):
                     col.clear()
+                self._reflection_tick_token = None
                 return
             target_holders = pending_holders
         for h in target_holders:
@@ -265,12 +277,15 @@ class UISessionCache:
         for k in [key for key, entry in self.hud_roots_fast.items() if not entry.get('holders')]:
             self.hud_roots_fast.pop(k, None)
         all_tr = (set(self.class_names) | self.unqualified_traits | self.cataloged_traits
+                  | set(self.reflected_slot_schemas)
                   | set(self._trait_holders) | {k[0] for k in self.field_offsets})
         evicted = {tr for tr in all_tr if not (o := self._trait_holders.get(tr)) or (o & target_holders)}
         for tr in evicted:
             self.class_names.pop(tr, None)
             self.unqualified_traits.discard(tr)
             self.cataloged_traits.discard(tr)
+            self.reflected_slot_schemas.pop(tr, None)
+            self._tick_reflected_traits.discard(tr)
             self._trait_holders.pop(tr, None)
         for k in [k for k in self.field_offsets if k[0] in evicted]:
             self.field_offsets.pop(k, None)

@@ -29,6 +29,7 @@ from native.hubs.scaleform.labels import (
 )
 from native.hubs.scaleform.memory import _read_field_fast, _read_fields_fast
 from native.hubs.scaleform.models import UIReadAborted, UISessionCache
+from native.hubs.scaleform.slot_reflection import reflect_fallback_control_fields
 from native.hubs.scaleform.screens._batch import _read_string_fields_fast
 from native.hubs.scaleform.screens.avatar_commander import (
     _AVATAR_EDITOR_ROOTS, _COMMANDER_CREATION_ROOTS,
@@ -659,6 +660,29 @@ def _extract_focused_node_hit(
     if root_class == 'CockpitExternalPanelApp' and texts:
         texts, description = _peek_location_details_focus(graph, ancestors, short_cls, texts, description, cache)
 
+    # Hypothesis C bounded AS3 slot reflection fallback for unlabelled controls (batch-only).
+    reflected_enabled: bool | None = None
+    reflected_toggled: bool | None = None
+    if (
+        not texts
+        and not has_ctrl_fallback
+        and not is_text_input
+        and not is_wait_state
+        and not ds_context
+    ):
+        reflected = reflect_fallback_control_fields(graph, obj, cls, cache)
+        if reflected:
+            if reflected['texts']:
+                texts = reflected['texts']
+            if not description and reflected['description']:
+                description = reflected['description']
+            if reflected['enabled'] is not None:
+                reflected_enabled = reflected['enabled']
+            if reflected['toggled'] is not None:
+                reflected_toggled = reflected['toggled']
+            if extra_expanded is None and reflected['expanded'] is not None:
+                extra_expanded = reflected['expanded']
+
     # Fix 1b2: Generic *Icon class name fallback from the single-pass BFS above (e.g. PlayPauseIcon -> 'Play Pause').
     if not texts and generic_icon_label:
         texts = (generic_icon_label,)
@@ -760,6 +784,8 @@ def _extract_focused_node_hit(
         )
         states = _read_fields_fast(graph, obj, state_specs, cache)
         enabled = states.get('_enabled')
+        if enabled is None and reflected_enabled is not None:
+            enabled = reflected_enabled
         if outfitting_slot_enabled is False:
             enabled = False
         if root_class == 'StationMenu2App' and 'Button' in short_cls:
@@ -774,6 +800,11 @@ def _extract_focused_node_hit(
         toggleable = states.get('_toggleable')
         toggled_raw = states.get('_toggled')
         toggled = toggled_raw if (toggleable is True or toggled_raw is True) else None
+        if toggled is None and reflected_toggled is not None:
+            if reflected_toggled is True or toggleable is True or any(
+                tok in short_cls for tok in ('Toggle', 'CheckBox', 'Checkbox', 'Radio')
+            ):
+                toggled = reflected_toggled
         if extra_toggled is not None:
             toggled = extra_toggled
         expanded = states.get('_expanded')
