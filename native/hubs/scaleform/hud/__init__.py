@@ -25,6 +25,14 @@ from native.hubs.scaleform.hud.orbital import (
     parse_gravity_g,
     read_orbital_hud,
 )
+from native.hubs.scaleform.hud.saa import (
+    SaaHudSnapshot,
+    classify_saa_angle_text,
+    classify_saa_status_text,
+    interpolate_angle_to_px,
+    interpolate_incidence_deg,
+    read_saa_hud,
+)
 from native.hubs.scaleform.hud.ship_computer import read_ship_computer_hud
 from native.hubs.scaleform.hud.survival import read_survival_hud
 from native.hubs.scaleform.hud.telemetry import (
@@ -66,8 +74,14 @@ __all__ = [
     'read_compass_state',
     'read_hud_telemetry',
     'WEAPON_STATES',
+    'SaaHudSnapshot',
+    'classify_saa_angle_text',
+    'classify_saa_status_text',
+    'interpolate_angle_to_px',
+    'interpolate_incidence_deg',
     'read_combat_hud',
     'read_orbital_hud',
+    'read_saa_hud',
     'read_ship_computer_hud',
     'read_survival_hud',
 ]
