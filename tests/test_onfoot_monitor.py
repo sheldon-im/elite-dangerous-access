@@ -500,7 +500,7 @@ class OnFootMonitorAndDashboardTests(unittest.TestCase):
                     rt.provider.root = non_target_root
                     cleared = rt._maybe_clear_beacon_on_interaction(
                         scanner=scanner, tracked=vendor_close, interact_ready=False,
-                        beacon=beacon, align=align, now=201.0,
+                        beacon=beacon, now=201.0,
                     )
                     self.assertFalse(cleared)
                     self.assertTrue(scanner.beacon_enabled)
@@ -509,7 +509,7 @@ class OnFootMonitorAndDashboardTests(unittest.TestCase):
                 rt.provider.root = 'HumanoidDialogueApp'
                 cleared_far = rt._maybe_clear_beacon_on_interaction(
                     scanner=scanner, tracked=vendor_far, interact_ready=False,
-                    beacon=beacon, align=align, now=202.0,
+                    beacon=beacon, now=202.0,
                 )
                 self.assertFalse(cleared_far)
                 self.assertTrue(scanner.beacon_enabled)
@@ -517,14 +517,12 @@ class OnFootMonitorAndDashboardTests(unittest.TestCase):
                 # 5. Opening HumanoidDialogueApp at 1.6m auto-completes and turns off beacon cleanly
                 cleared_arrived = rt._maybe_clear_beacon_on_interaction(
                     scanner=scanner, tracked=vendor_close, interact_ready=False,
-                    beacon=beacon, align=align, now=203.0,
+                    beacon=beacon, now=203.0,
                 )
                 self.assertTrue(cleared_arrived)
                 self.assertFalse(scanner.beacon_enabled)
                 self.assertFalse(beacon.enabled)
                 self.assertTrue(beacon.stopped)
-                self.assertFalse(align.enabled)
-                self.assertIsNone(align.target)
 
                 # 6. Unrelated or far-away target MUST NOT be suppressed by another object's [E] prompt!
                 self.assertTrue(OnFootMonitorsMixin._is_interact_prompt_ready(snap_ready, vendor_close))
@@ -589,7 +587,7 @@ class OnFootMonitorAndDashboardTests(unittest.TestCase):
             with use_language(lang):
                 now = [100.0]
                 backend = _GateBackend()
-                beacon = OnFootChimeBeacon(backend_factory=lambda: backend, clock=lambda: now[0], start_thread=False)
+                beacon = OnFootChimeBeacon(backend_factory=lambda: backend, clock=lambda: now[0], start_thread=False, beacon_mode='lead_guide')
                 beacon.set_enabled(True)
                 tgt = OnFootTarget(
                     target_id='vendor:ia', category='vendor', kind='inter_astra',
@@ -743,6 +741,84 @@ class OnFootMonitorAndDashboardTests(unittest.TestCase):
                     tracked_target=v_ok,
                 )
                 self.assertFalse(ev_clr2.interact_ready)
+
+    def test_close_range_steer_target_turn_suppression_and_elevator_azimuth_gate(self) -> None:
+        from elite_access.onfoot_nav_solution import match_interaction_prompt
+        from elite_access.onfoot_pathfinder import PathGuidance
+
+        now = [400.0]
+        mon = OnFootMonitor(clock=lambda: now[0], movement_key_held_fn=lambda: False)
+        tracked = OnFootTarget(
+            target_id='v:1', category='vendor', kind='apex', name='Vendor',
+            distance_m=3.0, azimuth_deg=-35.0, floor_delta_m=0.0,
+        )
+        steer = OnFootTarget(
+            target_id='v:1', category='vendor', kind='apex', name='Vendor',
+            distance_m=3.0, azimuth_deg=25.0, floor_delta_m=0.0,
+        )
+        g = PathGuidance(
+            using_navmesh=True, steer_target=steer, waypoints_world=((0.0, 0.0, 3.0),),
+            total_path_distance_m=3.0, next_waypoint_distance_m=3.0, next_waypoint_azimuth_deg=25.0,
+            intermediate_waypoint_count=0, segment_cue='straight', is_detour=False,
+        )
+        snap = HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose(), targets=(tracked,))
+        # Active turn (cam_yaw_dps=25.0 > 15.0) suppresses delayed close-range turn voice
+        ev_turn = mon.update(snap, tracked_target=tracked, guidance=g, cam_yaw_dps=25.0, lang='ko')
+        self.assertEqual(ev_turn.messages, ())
+        # Stationary uses steer_target (+25 right), NOT direct tracked (-35 left)!
+        ev_stat = mon.update(snap, tracked_target=tracked, guidance=g, cam_yaw_dps=0.0, lang='ko')
+        self.assertTrue(ev_stat.messages)
+        self.assertIn('오른쪽', ev_stat.messages[0])
+        self.assertNotIn('왼쪽', ev_stat.messages[0])
+
+        # Bug #8: Elevator [E] matching requires |az| <= 55 deg & nearest centered booth
+        lift_side = OnFootTarget(target_id='l:1', category='elevator', kind='hangar_turbolift', name='1', distance_m=2.5, azimuth_deg=70.0)
+        lift_front = OnFootTarget(target_id='l:2', category='elevator', kind='hangar_turbolift', name='2', distance_m=2.8, azimuth_deg=5.0)
+        lift_off = OnFootTarget(target_id='l:3', category='elevator', kind='hangar_turbolift', name='3', distance_m=3.0, azimuth_deg=45.0)
+        ep = OnFootInteractionPrompt(object_name='Turbolift', action_text='Interact', binding_text='[E]', in_interact_range=True)
+        snap_e = HumanoidStateSnapshot(on_foot=True, zone='hangar', pose=_pose(), targets=(lift_side, lift_front, lift_off), interaction_prompt=ep)
+        self.assertIsNone(match_interaction_prompt(snap_e, lift_side))
+        self.assertIsNone(match_interaction_prompt(snap_e, lift_off))
+        self.assertIsNotNone(match_interaction_prompt(snap_e, lift_front))
+
+    def test_elevator_close_door_cue_and_nav_trace_throttle_ko_en(self) -> None:
+        from elite_access.onfoot_nav_solution import (
+            ONFOOT_TRACE_INTERVAL_S,
+            build_onfoot_nav_solution,
+            maybe_record_onfoot_trace,
+        )
+
+        lift_door = OnFootTarget(
+            target_id='elevator:1', category='elevator', kind='concourse_turbolift', name='1',
+            distance_m=2.05, azimuth_deg=1.9, floor_delta_m=0.0,
+        )
+        snap = HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose(), targets=(lift_door,))
+        for lang, expect in (('ko', '문 바로 앞입니다'), ('en', 'Right at the elevator doors')):
+            with use_language(lang):
+                mon = OnFootMonitor(clock=lambda: 500.0, movement_key_held_fn=lambda: False)
+                ev = mon.update(snap, tracked_target=lift_door, lang=lang)
+                self.assertTrue(ev.messages)
+                self.assertIn(expect, ev.messages[0])
+                self.assertNotIn('가까이', ev.messages[0])
+                self.assertNotIn('step closer', ev.messages[0])
+
+        recorded: list[tuple[str, str, dict]] = []
+
+        class _FakeRt:
+            def record(self, cat: str, kind: str, data: dict) -> None:
+                recorded.append((cat, kind, data))
+
+        rt = _FakeRt()
+        sol = build_onfoot_nav_solution(snap, tracked_target=lift_door, beacon_enabled=True, acquire_deg=2.8)
+        self.assertTrue(maybe_record_onfoot_trace(rt, snap, sol, cam_yaw=12.3, now=100.0))
+        self.assertFalse(maybe_record_onfoot_trace(rt, snap, sol, cam_yaw=12.5, now=100.0 + ONFOOT_TRACE_INTERVAL_S - 0.05))
+        self.assertTrue(maybe_record_onfoot_trace(rt, snap, sol, cam_yaw=14.0, now=100.0 + ONFOOT_TRACE_INTERVAL_S + 0.01))
+        self.assertEqual(len(recorded), 2)
+        cat, kind, payload = recorded[0]
+        self.assertEqual((cat, kind), ('system', 'onfoot_nav_trace'))
+        self.assertEqual(payload['target_id'], 'elevator:1')
+        self.assertEqual(payload['acq_deg'], 2.8)
+        self.assertEqual(len(payload['pos']), 3)
 
 
 if __name__ == '__main__':

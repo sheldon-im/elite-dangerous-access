@@ -10,6 +10,7 @@ from typing import Callable
 
 from elite_access.i18n import pick, t
 from native.hubs.humanoid_state.views import HumanoidStateSnapshot, OnFootInteractionPrompt, OnFootTarget
+from .onfoot_locomotion import OnFootLocomotionTracker
 from .onfoot_nav_solution import is_target_interact_ready, match_interaction_prompt
 
 GAZE_PITCH_ALERT_DEG = 20.0
@@ -177,6 +178,7 @@ class OnFootMonitor:
         self._movement_key_held_fn = movement_key_held_fn
         self._movement_vector_fn = movement_vector_fn or default_movement_vector
         self._floor_tracker = OnFootFloorStateTracker(clock=self._clock)
+        self._locomotion = OnFootLocomotionTracker(clock=self._clock)
         self._last_zone: str | None = None
         self._last_prompt_sig: tuple[str, str, str, bool] | None = None
         self._last_prompt_mono: float = 0.0
@@ -201,8 +203,17 @@ class OnFootMonitor:
         self._close_last_mono: float = 0.0
         self._close_prompt_seen: bool = False
 
+    def is_moving_forward(self) -> bool:
+        """Return True when the player is holding forward movement input (W)."""
+        try:
+            _r, fwd = self._movement_vector_fn()
+            return float(fwd) > 0.15
+        except Exception:
+            return False
+
     def reset(self) -> None:
         self._floor_tracker.reset()
+        self._locomotion.reset()
         self._last_zone = None
         self._last_prompt_sig = None
         self._last_prompt_mono = 0.0
@@ -229,6 +240,13 @@ class OnFootMonitor:
 
     def resolve_floor_relation(self, target: OnFootTarget | None, *, zone: str = '') -> str:
         return self._floor_tracker.resolve(target, now=self._clock(), zone=zone)
+
+    @property
+    def locomotion_tracker(self) -> OnFootLocomotionTracker:
+        return self._locomotion
+
+    def locomotion_summary(self, *, lang: str | None = None) -> str:
+        return self._locomotion.format_state_summary(lang=lang)
 
     def _clear_prompt_hold(self) -> None:
         self._held_prompt = None
@@ -346,9 +364,12 @@ class OnFootMonitor:
         now: float,
         prompt_in_range: bool,
         resolved_floor_relation: str = 'same',
+        cam_yaw_dps: float = 0.0,
         lang: str | None = None,
     ) -> str:
         """Guide final 4.5m horizontal/vertical alignment so blind players lock onto [E] quickly."""
+        if abs(float(cam_yaw_dps)) > 15.0:
+            return ''
         if tracked_target is None or snapshot.pose is None:
             self._close_target_id = None
             self._close_last_kind = ''
@@ -383,7 +404,9 @@ class OnFootMonitor:
 
         from .onfoot_scanner import format_distance_m
 
-        az = ((float(tracked_target.azimuth_deg) + 180.0) % 360.0) - 180.0
+        steer_tgt = getattr(guidance, 'steer_target', None) if guidance is not None else tracked_target
+        aim_tgt = steer_tgt if steer_tgt is not None else tracked_target
+        az = ((float(aim_tgt.azimuth_deg) + 180.0) % 360.0) - 180.0
         abs_az = abs(az)
         pitch = snapshot.pose.gaze_pitch_deg
         prompt = snapshot.interaction_prompt
@@ -441,8 +464,20 @@ class OnFootMonitor:
                 else pick('시선을 조금 올려 정면을 맞추세요.', 'Tilt gaze slightly up to aim.', lang=lang)
             )
         else:
-            reach_m = 2.2 if tracked_target.category in ('vendor', 'npc') else 1.8
-            if dist > reach_m:
+            if tracked_target.category == 'elevator':
+                reach_m = 3.2
+            elif tracked_target.category in ('vendor', 'npc'):
+                reach_m = 2.2
+            else:
+                reach_m = 1.8
+            if tracked_target.category == 'elevator' and dist <= 2.4:
+                kind = 'aim_elevator_panel'
+                msg = pick(
+                    '엘리베이터 문 바로 앞입니다. 반 걸음 물러나거나 좌우로 조금 둘러보며 E 키를 맞추세요.',
+                    'Right at the elevator doors. Step half a pace back or sweep slightly left or right to catch the E prompt.',
+                    lang=lang,
+                )
+            elif dist > reach_m:
                 kind = 'aim_step_closer'
                 msg = t('정면 {}, 조금 더 가까이 가세요.', 'Straight ahead {}, step closer.', dist_txt, lang=lang)
             else:
@@ -484,6 +519,7 @@ class OnFootMonitor:
         navmesh=None,
         detour_tracker=None,
         active_root: str | None = None,
+        cam_yaw_dps: float = 0.0,
         lang: str | None = None,
     ) -> OnFootMonitorEvents:
         """Process a fresh ``HumanoidStateSnapshot`` and return any new speech/cue events."""
@@ -502,6 +538,7 @@ class OnFootMonitor:
         elif cur_zone != self._last_zone and cur_zone != 'not_on_foot':
             self._last_zone = cur_zone
             self._floor_tracker.reset()
+            self._locomotion.reset()
             self._clear_prompt_hold()
             self._last_ship_ring_ready = False
             self._close_target_id = None
@@ -524,6 +561,7 @@ class OnFootMonitor:
 
         # Skip spatial navigation prompts/guards while menu is open or window unfocused
         if menu_open or not foreground:
+            self._locomotion.pause()
             self._move_anchor_pos = None
             self._move_anchor_mono = None
             self._pitch_off_since = None
@@ -534,6 +572,8 @@ class OnFootMonitor:
                 matched_prompt=None,
                 resolved_floor_relation=resolved_floor,
             )
+
+        messages.extend(self._locomotion.update(snapshot, now=now, lang=lang))
 
         # 3. Proximity [E] interaction prompt from HumanoidMarkersApp (multi-candidate + 0.45s drop hold + 2-tick clear)
         prompt = snapshot.interaction_prompt
@@ -607,6 +647,7 @@ class OnFootMonitor:
             now=now,
             prompt_in_range=eff_interact_ready,
             resolved_floor_relation=resolved_floor,
+            cam_yaw_dps=cam_yaw_dps,
             lang=lang,
         )
         if close_msg and not messages:
