@@ -302,7 +302,11 @@ class OnFootMonitorsMixin:
         return True
 
     def _set_provider_tracked_target(self, entity_addr: int) -> None:
-        if isinstance(self.provider, UIProvider) and callable(getattr(self.provider, 'set_onfoot_tracked_target', None)):
+        if (
+            isinstance(self.provider, UIProvider)
+            and getattr(self.provider, '_lock', None) is not None
+            and callable(getattr(self.provider, 'set_onfoot_tracked_target', None))
+        ):
             self.provider.set_onfoot_tracked_target(entity_addr)
 
     def _apply_onfoot_nav_solution(
