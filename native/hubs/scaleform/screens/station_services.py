@@ -252,22 +252,39 @@ def _peek_station_contact_context(
                 section_label = f'{htitle}, {hsub}' if (hsub and hsub.lower() != htitle.lower()) else htitle
 
     # 2. CategoryTabButton / TogglableDisabledCategoryTab -> sibling tabToolTip or _icon/_iconFrame fallback
+    # Concrete subclasses of AbstractTabbedPanelsLayout (GenericTabbedLayout, PowerplayContactPanel,
+    # ColonisationContactPanel, RefineryContactPanel, UnderworldContactPanel) own tabToolTip as a
+    # sibling of the categories list, so walk matching ancestors and fall back to scanning up to 4 levels.
     if short_cls in ('CategoryTabButton', 'TogglableDisabledCategoryTab') and not texts:
         tab_anc = _find_ancestor(
             ancestors,
-            classes=('AbstractTabbedPanelsLayout', 'AdvancedMaintenanceLayout', 'AuthorityLayout',
-                     'CartographicsSystemLayout', 'FacilitiesPanel', 'RefineryContactPanel',
-                     'TransactionCentreLayout'),
+            classes=(
+                'AbstractTabbedPanelsLayout',
+                'GenericTabbedLayout',
+                'PowerplayContactPanel',
+                'ColonisationContactPanel',
+                'RefineryContactPanel',
+                'UnderworldContactPanel',
+                'AdvancedMaintenanceLayout',
+                'AuthorityLayout',
+                'CartographicsSystemLayout',
+                'FacilitiesPanel',
+                'TransactionCentreLayout',
+            ),
         )
-        if tab_anc is None and ancestors:
-            tab_anc = ancestors[-1]
+        cand_ancs: list[tuple[dict, str | None]] = []
         if tab_anc is not None:
-            t_node, _ = tab_anc
+            cand_ancs.append(tab_anc)
+        for anc in reversed(ancestors[-4:]):
+            if anc not in cand_ancs:
+                cand_ancs.append(anc)
+        for t_node, _ in cand_ancs:
             t_obj = _safe_from_display(graph, t_node)
             tip_obj, tip_node = _read_ref_or_child_node(graph, t_obj, t_node, 'tabToolTip', cache, max_depth=3)
             tip_texts = _read_tooltip_item_texts(graph, tip_obj, tip_node, cache)
             if tip_texts:
                 texts = tip_texts
+                break
         if not texts:
             btn_obj = _safe_from_display(graph, node)
             if btn_obj is not None:

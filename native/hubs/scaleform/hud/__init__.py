@@ -14,6 +14,11 @@ from native.hubs.scaleform.hud.compass_math import (
     format_compass_direction,
     location_pointer_vector_from_deg,
 )
+from native.hubs.scaleform.hud.humanoid_markers import (
+    OnFootInteractionPrompt,
+    extract_humanoid_markers_from_root,
+    read_humanoid_markers_hud,
+)
 from native.hubs.scaleform.hud.orbital import (
     LANDING_GUIDE_STATES,
     format_heading_korean,
@@ -66,7 +71,10 @@ __all__ = [
     'read_compass_state',
     'read_hud_telemetry',
     'WEAPON_STATES',
+    'OnFootInteractionPrompt',
+    'extract_humanoid_markers_from_root',
     'read_combat_hud',
+    'read_humanoid_markers_hud',
     'read_orbital_hud',
     'read_ship_computer_hud',
     'read_survival_hud',
