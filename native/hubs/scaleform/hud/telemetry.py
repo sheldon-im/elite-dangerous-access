@@ -3,14 +3,26 @@ from __future__ import annotations
 
 import math
 import re
+import struct
 from typing import Any
 
 from elite_access.native_client import NativeReadError
-from native.hubs.scaleform.constants import is_scaleform_build_supported
+from native.hubs.scaleform.constants import TEXT_INSTANCE_VTABLE, is_scaleform_build_supported
 from native.collector.packet_session import Limits, identity_key, number
 from native.hubs.scaleform.discovery_packet import DiscoveryPacket
 from native.collector.packet_session import PacketAnchorChanged
 from native.hubs.scaleform.watch_reads import ModuleWatchReads
+from native.hubs.scaleform.memory import (
+    _AS3_DISPLAY_INSTANCE_VTABLES,
+    _AS3_USER_LIMIT,
+    _cached_class_name,
+    _display_node_with_name,
+    _read_field_fast as _orig_read_field_fast,
+    _read_many_chunked,
+    _read_number_field,
+    _read_reference_fast as _orig_read_reference_fast,
+    _resolve_slot_offset,
+)
 from native.hubs.scaleform.dom import (
     _clean_hud_text,
     _clean_percent_text,
@@ -20,7 +32,7 @@ from native.hubs.scaleform.dom import (
     _pick_first_text,
     _read_first_line_text_ref,
     _read_multiline_text_ref,
-    _read_text_ref,
+    _read_text_ref as _orig_read_text_ref,
 )
 from native.hubs.scaleform.focus_format import _clean_text_token
 from native.hubs.scaleform.hud._fast_root import (
@@ -28,13 +40,6 @@ from native.hubs.scaleform.hud._fast_root import (
     _batch_refs,
     capture_hud_fast_entry,
     validate_hud_roots_fast,
-)
-from native.hubs.scaleform.memory import (
-    _cached_class_name,
-    _display_node_with_name,
-    _read_field_fast,
-    _read_number_field,
-    _read_reference_fast,
 )
 from native.hubs.scaleform.models import HudTelemetrySnapshot, UIReadAborted, UISessionCache
 from native.hubs.scaleform.resources import (
@@ -45,6 +50,105 @@ from native.hubs.scaleform.resources import (
     _validate_group_non_target_holders,
 )
 from native.hubs.scaleform.scheduler_discovery import read_ui_scheduler_components
+
+_read_field_fast = _orig_read_field_fast
+_read_reference_fast = _orig_read_reference_fast
+_read_text_ref = _orig_read_text_ref
+
+
+def _batch_text_refs(
+    graph: DiscoveryPacket,
+    item: dict | None,
+    field_names: tuple[str, ...] | list[str],
+    cache: UISessionCache | None,
+) -> dict[str, str | None]:
+    """Batch-read multiple TextField/Label references on one owner, preserving _read_text_ref seams."""
+    names = tuple(field_names)
+    if not names:
+        return {}
+    if (_read_text_ref is not _orig_read_text_ref
+            or _read_reference_fast is not _orig_read_reference_fast):
+        return {name: _read_text_ref(graph, item, name, cache) for name in names}
+    io = getattr(graph, 'io', None)
+    base = getattr(graph, 'base', None)
+    if (item is None or io is None or type(base) is not int or not base
+            or not hasattr(graph, 'instance') or not hasattr(graph, 'ensure_catalog')
+            or len(names) <= 1 or not callable(getattr(io, 'read_many', None))):
+        return {name: _read_text_ref(graph, item, name, cache) for name in names}
+
+    results: dict[str, str | None] = {name: None for name in names}
+    s, owner_slot = item['as3'], item['owner_slot']
+    to_read: list[tuple[str, int, tuple[int, int, int, int, int]]] = []
+    for name in names:
+        off = _resolve_slot_offset(graph, item, name, 'reference_wrapper', cache)
+        if off is not None:
+            to_read.append((name, off, (s + off, 8, owner_slot, s, off + 8)))
+    if not to_read:
+        return results
+
+    try:
+        raws = _read_many_chunked(io, tuple(e[2] for e in to_read))
+    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+        raise
+    except Exception:
+        return {name: _read_text_ref(graph, item, name, cache) for name in names}
+
+    non_null: list[tuple[str, int, int]] = []
+    for (name, off, _key), raw in zip(to_read, raws):
+        if len(raw) == 8:
+            child = struct.unpack('<Q', raw)[0]
+            if child and not (child & 3) and 0 < child < _AS3_USER_LIMIT:
+                non_null.append((name, child, s + off))
+    if not non_null:
+        return results
+
+    try:
+        vt_raws = _read_many_chunked(io, tuple((child, 8, slot, child, 0x90) for _n, child, slot in non_null))
+    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+        raise
+    except Exception:
+        return {name: _read_text_ref(graph, item, name, cache) for name in names}
+    if len(vt_raws) != len(non_null):
+        return {name: _read_text_ref(graph, item, name, cache) for name in names}
+
+    for (name, child, slot), vt_raw in zip(non_null, vt_raws):
+        if len(vt_raw) != 8:
+            continue
+        vt_rva = struct.unpack('<Q', vt_raw)[0] - base
+        if vt_rva == TEXT_INSTANCE_VTABLE:
+            is_text = True
+        elif vt_rva in _AS3_DISPLAY_INSTANCE_VTABLES:
+            is_text = False
+        else:
+            continue
+        try:
+            ref = graph.instance(child, slot, text=is_text)
+        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+            raise
+        except Exception:
+            continue
+        if ref.get('own_visible') is False:
+            continue
+        if isinstance(ref.get('text'), str) and ref['text'].strip():
+            results[name] = _clean_hud_text(ref['text'])
+            continue
+        node = _display_node_for_ref(graph, ref)
+        if node is None:
+            continue
+        if node.get('kind') == 'text':
+            try:
+                results[name] = _clean_hud_text(graph.menu.text(node))
+            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                raise
+            except Exception:
+                pass
+            continue
+        for _n, val in _collect_named_texts(graph, node, max_nodes=8):
+            cleaned = _clean_hud_text(val)
+            if cleaned:
+                results[name] = cleaned
+                break
+    return results
 
 
 HUD_TELEMETRY_ROOTS = frozenset({'CockpitGaugePanelApp', 'TargetSightsApp'})
@@ -83,20 +187,23 @@ def _read_target_shields_state(
     pct: int | None = None
 
     # 1. Label fields on components::Shields
-    pct_txt = _read_text_ref(graph, sh_obj, 'percentageLabelField', cache)
+    sh_texts = _batch_text_refs(
+        graph, sh_obj, ('percentageLabelField', 'rechargingLabelField', 'offLabelField'), cache,
+    )
+    pct_txt = sh_texts.get('percentageLabelField')
     if pct_txt:
         pval = _parse_percent_value(pct_txt)
         if pval is not None:
             pct = max(0, min(100, int(round(pval))))
             state = 'active'
-    rec_txt = _read_text_ref(graph, sh_obj, 'rechargingLabelField', cache)
+    rec_txt = sh_texts.get('rechargingLabelField')
     if rec_txt:
         state = 'recharging'
         if pct is None:
             pval = _parse_percent_value(rec_txt)
             if pval is not None:
                 pct = max(0, min(100, int(round(pval))))
-    off_txt = _read_text_ref(graph, sh_obj, 'offLabelField', cache)
+    off_txt = sh_texts.get('offLabelField')
     if off_txt and state is None:
         state = 'off'
 
@@ -196,7 +303,11 @@ def _read_target_combat_details(
         for ln in _read_multiline_text_ref(graph, tgt_sub, 'info', cache):
             if ln not in t_info_lines:
                 t_info_lines.append(ln)
-        icd_sub = _read_reference_fast(graph, tgt_sub, 'infoContainerDefault', cache)
+        tgt_sub_refs = _batch_refs(
+            graph, tgt_sub, ('infoContainerDefault', 'infoContainerXeno', 'moduleHealth'),
+            cache, single_fn=_read_reference_fast,
+        )
+        icd_sub = tgt_sub_refs.get('infoContainerDefault')
         if icd_sub is not None and icd_sub.get('own_visible') is not False:
             for ln in _read_multiline_text_ref(graph, icd_sub, 'info', cache):
                 if ln not in t_info_lines:
@@ -205,7 +316,7 @@ def _read_target_combat_details(
             if anon and anon not in t_info_lines:
                 t_info_lines.append(anon)
         if not t_info_lines:
-            icx_sub = _read_reference_fast(graph, tgt_sub, 'infoContainerXeno', cache)
+            icx_sub = tgt_sub_refs.get('infoContainerXeno')
             if icx_sub is not None and icx_sub.get('own_visible') is not False:
                 for fld in ('basicScanText', 'info'):
                     for ln in _read_multiline_text_ref(graph, icx_sub, fld, cache):
@@ -214,12 +325,13 @@ def _read_target_combat_details(
 
         sys_targeted = _read_field_fast(graph, tgt_sub, '_systemTargeted', 'boolean', cache)
         if sys_targeted is not False:
-            mh_sub = _read_reference_fast(graph, tgt_sub, 'moduleHealth', cache)
+            mh_sub = tgt_sub_refs.get('moduleHealth')
             if (mh_sub is None or mh_sub.get('own_visible') is False) and icd_sub is not None and icd_sub.get('own_visible') is not False:
                 mh_sub = _read_reference_fast(graph, icd_sub, 'moduleHealth', cache)
             if mh_sub is not None and mh_sub.get('own_visible') is not False:
-                t_mod_name = _read_text_ref(graph, mh_sub, 'moduleName', cache)
-                t_mod_health = _clean_percent_text(_read_text_ref(graph, mh_sub, 'sysHealthNum', cache))
+                mh_texts = _batch_text_refs(graph, mh_sub, ('moduleName', 'sysHealthNum'), cache)
+                t_mod_name = mh_texts.get('moduleName')
+                t_mod_health = _clean_percent_text(mh_texts.get('sysHealthNum'))
 
     # Legal plate (legalPlate.content.status)
     legal_text: str | None = None
@@ -308,13 +420,27 @@ def _read_target_mining_details(
         if type(drill_st) is int and drill_st in (0, 1):
             mining_drill_state = drill_st
 
-        mining_minigame_header = _read_text_ref(graph, dm_sub, 'headerLabel', cache)
-        mining_minigame_footer = _read_text_ref(graph, dm_sub, 'footerLabel', cache)
-        mining_density_header = _read_text_ref(graph, dm_sub, 'densityHeaderLabel', cache)
-        mining_quality_header = _read_text_ref(graph, dm_sub, 'qualityHeaderLabel', cache)
-        mining_drill_controls = _read_text_ref(graph, dm_sub, 'drillControlsLabel', cache)
-        mining_prep_header = _read_text_ref(graph, dm_sub, 'miningPreparationHeaderLabel', cache)
-        mining_prep_description = _read_text_ref(graph, dm_sub, 'miningPreparationDescriptionLabel', cache)
+        dm_texts = _batch_text_refs(
+            graph,
+            dm_sub,
+            (
+                'headerLabel',
+                'footerLabel',
+                'densityHeaderLabel',
+                'qualityHeaderLabel',
+                'drillControlsLabel',
+                'miningPreparationHeaderLabel',
+                'miningPreparationDescriptionLabel',
+            ),
+            cache,
+        )
+        mining_minigame_header = dm_texts.get('headerLabel')
+        mining_minigame_footer = dm_texts.get('footerLabel')
+        mining_density_header = dm_texts.get('densityHeaderLabel')
+        mining_quality_header = dm_texts.get('qualityHeaderLabel')
+        mining_drill_controls = dm_texts.get('drillControlsLabel')
+        mining_prep_header = dm_texts.get('miningPreparationHeaderLabel')
+        mining_prep_description = dm_texts.get('miningPreparationDescriptionLabel')
 
         anim_refs = _batch_refs(
             graph,
@@ -600,13 +726,13 @@ def read_hud_telemetry(
         if need_distance:
             cr_sub = content_refs.get('cruisePanel')
             if cr_sub is not None and cr_sub.get('own_visible') is not False:
-                cruise_name = _read_text_ref(graph, cr_sub, 'locationName', cache)
-                cruise_dist = (
-                    _read_text_ref(graph, cr_sub, 'distance', cache)
-                    or _read_text_ref(graph, cr_sub, 'distanceText', cache)
+                cr_texts = _batch_text_refs(
+                    graph, cr_sub, ('locationName', 'distance', 'distanceText', 'speedText', 'alignmentLabel'), cache,
                 )
-                cruise_speed = _read_text_ref(graph, cr_sub, 'speedText', cache)
-                cruise_align = _read_text_ref(graph, cr_sub, 'alignmentLabel', cache)
+                cruise_name = cr_texts.get('locationName')
+                cruise_dist = cr_texts.get('distance') or cr_texts.get('distanceText')
+                cruise_speed = cr_texts.get('speedText')
+                cruise_align = cr_texts.get('alignmentLabel')
 
         if topic == 'all':
             loc_sub = content_refs.get('locationPanel')

@@ -5,10 +5,14 @@ from elite_access.native_client import NativeReadError
 from native.hubs.scaleform.discovery_packet import DiscoveryPacket
 from native.collector.packet_session import PacketAnchorChanged
 from native.hubs.scaleform._i18n import _pick
-from native.hubs.scaleform.dom import _find_ancestor, _safe_from_display
+from native.hubs.scaleform.dom import _find_ancestor, _safe_from_display as _orig_safe_from_display
 from native.hubs.scaleform.focus_format import _clean_text_token
 from native.hubs.scaleform.memory import _safe_short_class_name
 from native.hubs.scaleform.models import UIReadAborted, UISessionCache
+from native.hubs.scaleform.screens._batch import _batch_from_display
+
+_safe_from_display = _orig_safe_from_display
+_UNSET = object()
 
 _MAX_NODES = 160
 _MAX_DEPTH = 14
@@ -49,7 +53,7 @@ def _peek_location_details(
     def text_of(node: dict) -> str | None:
         return _clean_text_token(graph.menu.text(node))
 
-    def walk(node: dict, depth: int, fact: dict[str, str] | None) -> None:
+    def walk(node: dict, depth: int, fact: dict[str, str] | None, prefetched_obj: object = _UNSET) -> None:
         if node['address'] in seen or len(seen) >= _MAX_NODES or depth > _MAX_DEPTH or node.get('own_visible') is False:
             return
         seen.add(node['address'])
@@ -63,12 +67,34 @@ def _peek_location_details(
         # buttonsLabel shows the focused button's caption, which is already spoken.
         if node.get('kind') != 'container' or node.get('name') == 'buttonsLabel':
             return
-        short = _safe_short_class_name(graph, _safe_from_display(graph, node), cache) or ''
+        obj = _safe_from_display(graph, node) if prefetched_obj is _UNSET else prefetched_obj
+        short = _safe_short_class_name(graph, obj, cache) or ''
         if short.endswith('Button'):
             return
         own_fact: dict[str, str] | None = {} if short == 'LocationPanelStat' else None
-        for child in graph.menu.children(node):
-            walk(child, depth + 1, own_fact if own_fact is not None else fact)
+        children = list(graph.menu.children(node))
+        prefetched: dict[int, dict | None] = {}
+        if _safe_from_display is _orig_safe_from_display and depth + 1 <= _MAX_DEPTH and len(seen) < _MAX_NODES:
+            budget = _MAX_NODES - len(seen)
+            batch_kids: list[dict] = []
+            batch_seen: set[int] = set()
+            for child in children:
+                if len(batch_kids) >= budget:
+                    break
+                caddr = child['address']
+                if (caddr not in seen and caddr not in batch_seen
+                        and child.get('own_visible') is not False
+                        and child.get('kind') == 'container'
+                        and child.get('name') != 'buttonsLabel'):
+                    batch_seen.add(caddr)
+                    batch_kids.append(child)
+            if batch_kids:
+                for ch, ch_obj in zip(batch_kids, _batch_from_display(graph, batch_kids)):
+                    prefetched[ch['address']] = ch_obj
+        next_fact = own_fact if own_fact is not None else fact
+        for child in children:
+            caddr = child['address']
+            walk(child, depth + 1, next_fact, prefetched[caddr] if caddr in prefetched else _UNSET)
         if own_fact and own_fact.get('labelField') and own_fact.get('valueField'):
             facts.append(f"{own_fact['labelField']}: {own_fact['valueField'].rstrip('.')}")
 

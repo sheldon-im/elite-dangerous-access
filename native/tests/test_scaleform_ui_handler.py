@@ -5532,6 +5532,218 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f'^{expected_err}$'):
                     _read_registered_resources_fast(io_err, gm.module_base, gm.descriptor)
 
+    def test_stage2_bridge_batch_and_discovery_256k_cap(self):
+        import struct
+        from unittest.mock import patch
+        from native.hubs.scaleform.constants import BUILD_ID, VT
+        from native.hubs.scaleform.discovery_packet import DiscoveryPacket
+        from native.hubs.scaleform.menu_packet import MenuPacket
+
+        mb = 0x140000000
+        addr = 0x100000
+        slot = 0x90000
+        idx = 0x50
+        iface = addr + 4 * idx
+        inst = 0x200000
+        traits = 0x300000
+        mem = {
+            (iface, 32): struct.pack('<4Q', mb + VT['movieclip_bridge'], 0, inst, addr),
+            (inst, 8): struct.pack('<Q', mb + 0x04ec3fe0),
+            (inst + 0x28, 8): struct.pack('<Q', traits),
+            (inst + 0x88, 8): struct.pack('<Q', addr),
+            (inst + 0x90, 1): b'\x01',
+        }
+
+        class _BatchBridgeIO:
+            limits = type('_L', (), {'max_nodes': 64, 'max_depth': 8, 'max_children': 64, 'max_string_bytes': 256})()
+            session = type('_S', (), {'supports_read_batch': True, 'build_id': BUILD_ID, 'effective_max_batch_bytes': 262144})()
+
+            def __init__(self) -> None:
+                self.read_calls: list[tuple] = []
+                self.many_calls: list[tuple] = []
+
+            def read(self, a, sz, *_rest):
+                self.read_calls.append((a, sz))
+                return mem[(a, sz)]
+
+            def read_many(self, keys):
+                self.many_calls.append(tuple(keys))
+                return tuple(mem[(k[0], k[1])] for k in keys)
+
+        io = _BatchBridgeIO()
+        mp = MenuPacket(io, mb, ())
+        mp.catalogs[traits] = {'containers': [{'slots': [{'name': '_isFocused', 'storage': 'boolean', 'offset_or_index': 0x90, 'row_address': hex(traits + 0x40)}]}]}
+        mp.classes[traits] = {'qualified_name': 'pkg::Btn'}
+        node = {'address': addr, 'owner_slot': slot, 'kind': 'container', 'bridge_index': idx}
+        res = mp.bridge(node)
+        self.assertIsNotNone(res)
+        self.assertEqual(int(res['as3'], 0), inst)
+        # Reused node['bridge_index'] (no +0x6d read) and batched the 3 instance reads in 1 read_many call
+        self.assertEqual(io.read_calls, [(iface, 32), (inst + 0x90, 1)])
+        self.assertEqual(len(io.many_calls), 1)
+        self.assertEqual([k[0] for k in io.many_calls[0]], [inst, inst + 0x28, inst + 0x88])
+
+        # Precedence preserved: bad vtable takes precedence over traits == 0 and bad backlink
+        mem[(inst, 8)] = struct.pack('<Q', mb + 0x9999)
+        mem[(inst + 0x28, 8)] = struct.pack('<Q', 0)
+        mem[(inst + 0x88, 8)] = struct.pack('<Q', 0x1111)
+        with self.assertRaisesRegex(ValueError, '^as3_instance_type_unverified$'):
+            mp.bridge(node)
+
+        # Valid vtable + bad backlink + traits == 0 -> backlink mismatch takes precedence over traits absent
+        mem[(inst, 8)] = struct.pack('<Q', mb + 0x04ec3fe0)
+        with self.assertRaisesRegex(ValueError, '^as3_instance_native_backlink_mismatch$'):
+            mp.bridge(node)
+
+        # Valid vtable + valid backlink + traits == 0 -> as3_traits_absent
+        mem[(inst + 0x88, 8)] = struct.pack('<Q', addr)
+        with self.assertRaisesRegex(ValueError, '^as3_traits_absent$'):
+            mp.bridge(node)
+
+        # DiscoveryPacket.ensure_catalog unlocks 256 KiB cap via resolve_batch_limits(sess)[1]
+        io._check_abort = lambda: None
+        dp = DiscoveryPacket(io, mb)
+        dp.instances[inst] = {'as3': inst, 'traits': traits, 'owner_slot': slot, 'display': addr, 'own_visible': True}
+        seen_rm: list[int | None] = []
+        with patch.object(dp.menu, 'check_slot_chain', return_value=1), \
+             patch('native.hubs.scaleform.discovery_packet.catalog_slots',
+                   side_effect=lambda *_a, read_many=None, **_kw: seen_rm.append(getattr(read_many, 'max_batch_bytes', None)) or {'containers': ()}):
+            dp.ensure_catalog(traits, inst)
+        self.assertEqual(seen_rm, [262144])
+
+    def test_stage2_screens_and_telemetry_batching_with_monkeypatch_seams(self):
+        import struct
+        from unittest.mock import patch
+        from native.hubs.scaleform.constants import BUILD_ID, TEXT_INSTANCE_VTABLE
+        from native.hubs.scaleform.hud.telemetry import _batch_text_refs
+        from native.hubs.scaleform.screens import fire_groups as fg_mod
+        from native.hubs.scaleform.screens import location_details as ld_mod
+
+        # 1. location_details: batches visible container siblings and respects _safe_from_display monkeypatch
+        popup_n = {'address': 0x10, 'owner_slot': 0x1, 'name': 'popup', 'kind': 'container', 'own_visible': True}
+        hidden_n = {'address': 0x20, 'owner_slot': 0x2, 'name': 'hidden', 'kind': 'container', 'own_visible': False}
+        btn_lbl_n = {'address': 0x30, 'owner_slot': 0x3, 'name': 'buttonsLabel', 'kind': 'container', 'own_visible': True}
+        stat_n = {'address': 0x40, 'owner_slot': 0x4, 'name': 'stat0', 'kind': 'container', 'own_visible': True}
+        lbl_n = {'address': 0x41, 'owner_slot': 0x5, 'name': 'labelField', 'kind': 'text', 'own_visible': True}
+        val_n = {'address': 0x42, 'owner_slot': 0x6, 'name': 'valueField', 'kind': 'text', 'own_visible': True}
+        stat2_n = {'address': 0x50, 'owner_slot': 0x7, 'name': 'stat1', 'kind': 'container', 'own_visible': True}
+        lbl2_n = {'address': 0x51, 'owner_slot': 0x8, 'name': 'labelField', 'kind': 'text', 'own_visible': True}
+        val2_n = {'address': 0x52, 'owner_slot': 0x9, 'name': 'valueField', 'kind': 'text', 'own_visible': True}
+        g_ld = _FakeGraph(
+            {n['address']: n for n in (popup_n, hidden_n, btn_lbl_n, stat_n, lbl_n, val_n, stat2_n, lbl2_n, val2_n)},
+            {
+                0x10: {'as3': 0x110, 'traits': 1, 'owner_slot': 0x1, 'display': 0x10, 'class': 'popups::InfoPopup'},
+                0x40: {'as3': 0x140, 'traits': 2, 'owner_slot': 0x4, 'display': 0x40, 'class': 'LocationPanelStat'},
+                0x50: {'as3': 0x150, 'traits': 2, 'owner_slot': 0x7, 'display': 0x50, 'class': 'LocationPanelStat'},
+            },
+            {0x10: [hidden_n, btn_lbl_n, stat_n, stat2_n], 0x40: [lbl_n, val_n], 0x50: [lbl2_n, val2_n]},
+            {0x41: 'Security', 0x42: 'High', 0x51: 'Economy', 0x52: 'Industrial'},
+        )
+        batch_calls: list[list[int]] = []
+        orig_batch = ld_mod._batch_from_display
+
+        def _spy_batch(gr, items):
+            batch_calls.append([it['address'] for it in items])
+            return orig_batch(gr, items)
+
+        with patch.object(ld_mod, '_batch_from_display', side_effect=_spy_batch):
+            out_ld = ld_mod._peek_location_details(g_ld, ((popup_n, 'popups::InfoPopup'),), (), None, None)
+        self.assertEqual(out_ld, 'Economy: Industrial. Security: High.')
+        self.assertEqual(batch_calls, [[0x40, 0x50]])
+
+        # Monkeypatching _safe_from_display bypasses _batch_from_display
+        seen_safe: list[int] = []
+        with patch.object(ld_mod, '_batch_from_display', side_effect=AssertionError('must honor monkeypatch')), \
+             patch.object(ld_mod, '_safe_from_display', side_effect=lambda gr, nd: seen_safe.append(nd['address']) or gr.from_display(nd['address'], nd['owner_slot'])):
+            out_mp = ld_mod._peek_location_details(g_ld, ((popup_n, 'popups::InfoPopup'),), (), None, None)
+        self.assertEqual(out_mp, 'Economy: Industrial. Security: High.')
+        self.assertIn(0x40, seen_safe)
+
+        # 2. fire_groups: _cell_states_batch handles int32, uint32, text fallback, and _read_field_fast monkeypatch
+        box_a = {'address': 0xA0, 'owner_slot': 0xA0, 'kind': 'container', 'own_visible': True}
+        box_b = {'address': 0xB0, 'owner_slot': 0xB0, 'kind': 'container', 'own_visible': True}
+        box_c = {'address': 0xC0, 'owner_slot': 0xC0, 'kind': 'container', 'own_visible': True}
+        txt_c = {'address': 0xC1, 'owner_slot': 0xC1, 'name': 'txt', 'kind': 'text', 'own_visible': True}
+        obj_a = {'as3': 0x1000, 'traits': 0x10, 'owner_slot': 0xA0}
+        obj_b = {'as3': 0x2000, 'traits': 0x20, 'owner_slot': 0xB0}
+        obj_c = {'as3': 0x3000, 'traits': 0x30, 'owner_slot': 0xC0}
+        fg_mem = {
+            0x1040: struct.pack('<i', 1),  # int32 primary
+            0x2044: struct.pack('<I', 2),  # uint32 secondary
+        }
+
+        class _FgGraph:
+            def __init__(self) -> None:
+                self.many_calls: list[tuple] = []
+                self.io = type('_IO', (), {
+                    'read_many': lambda _s, keys: self.many_calls.append(tuple(keys)) or tuple(fg_mem[k[0]] for k in keys),
+                    'read': lambda _s, a, *_r: fg_mem[a],
+                })()
+                self.menu = _FakeMenu({0xC0: (txt_c,)}, {0xC1: '1'})
+
+            def ensure_catalog(self, traits, _as3):
+                if traits == 0x10:
+                    return {'containers': [{'slots': [{'name': '_currentState', 'storage': 'int32', 'offset_or_index': 0x40}]}]}
+                if traits == 0x20:
+                    return {'containers': [{'slots': [{'name': '_currentState', 'storage': 'uint32', 'offset_or_index': 0x44}]}]}
+                return {'containers': [{'slots': []}]}
+
+        g_fg = _FgGraph()
+        cache_fg = UISessionCache(0x140000000)
+        states = fg_mod._cell_states_batch(g_fg, [(box_a, obj_a), (box_b, obj_b), (box_c, obj_c)], cache_fg)
+        self.assertEqual(states, (1, 2, 1))
+        self.assertEqual(len(g_fg.many_calls), 1)
+        self.assertEqual([k[0] for k in g_fg.many_calls[0]], [0x1040, 0x2044])
+
+        # Monkeypatching _read_field_fast falls back to per-cell _read_field_fast
+        with patch.object(fg_mod, '_read_field_fast', return_value=2) as rf_mock:
+            states_mp = fg_mod._cell_states_batch(g_fg, [(box_a, obj_a), (box_b, obj_b)], cache_fg)
+        self.assertEqual(states_mp, (2, 2))
+        self.assertEqual(rf_mock.call_count, 2)
+
+        # 3. telemetry: _batch_text_refs batches pointer + vtable waves and respects _read_text_ref monkeypatch
+        mb = 0x140000000
+        t_owner = {'as3': 0x50000, 'traits': 0x50, 'owner_slot': 0x50008}
+        t_mem = {
+            0x50010: struct.pack('<Q', 0x60000),
+            0x50018: struct.pack('<Q', 0x61000),
+            0x60000: struct.pack('<Q', mb + TEXT_INSTANCE_VTABLE),
+            0x61000: struct.pack('<Q', mb + TEXT_INSTANCE_VTABLE),
+        }
+
+        class _TelGraph:
+            base = mb
+            nodes = {}
+
+            def __init__(self) -> None:
+                self.many_calls: list[tuple] = []
+                self.io = type('_IO', (), {
+                    'read_many': lambda _s, keys: self.many_calls.append(tuple(keys)) or tuple(t_mem[k[0]] for k in keys),
+                    'read': lambda _s, a, *_r: t_mem[a],
+                })()
+
+            def ensure_catalog(self, _traits, _as3):
+                return {'containers': [{'slots': [
+                    {'name': 'f1', 'storage': 'reference_wrapper', 'offset_or_index': 0x10},
+                    {'name': 'f2', 'storage': 'reference_wrapper', 'offset_or_index': 0x18},
+                ]}]}
+
+            def instance(self, child, _slot, *, text=False):
+                assert text is True
+                return {'own_visible': True, 'text': 'Alpha' if child == 0x60000 else 'Beta'}
+
+        g_tel = _TelGraph()
+        cache_tel = UISessionCache(mb)
+        out_tel = _batch_text_refs(g_tel, t_owner, ('f1', 'f2'), cache_tel)
+        self.assertEqual(out_tel, {'f1': 'Alpha', 'f2': 'Beta'})
+        self.assertEqual(len(g_tel.many_calls), 2)
+
+        from native.hubs.scaleform.hud import telemetry as tel_mod
+        with patch.object(tel_mod, '_read_text_ref', side_effect=lambda _g, _o, fld, _c: f'mp:{fld}') as rt_mock:
+            out_tel_mp = _batch_text_refs(g_tel, t_owner, ('f1', 'f2'), cache_tel)
+        self.assertEqual(out_tel_mp, {'f1': 'mp:f1', 'f2': 'mp:f2'})
+        self.assertEqual(rt_mock.call_count, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

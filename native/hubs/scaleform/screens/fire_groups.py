@@ -18,8 +18,11 @@ from native.hubs.scaleform.dom import _collect_named_texts
 from native.hubs.scaleform.focus_format import _order_and_clean_texts
 from native.hubs.scaleform.labels import _short_class_name
 from native.hubs.scaleform.memory import (
-    _AS3_USER_LIMIT, _read_field_fast, _read_plain_ref_ptr,
+    _AS3_USER_LIMIT, _decode_scalar_field, _read_field_fast as _orig_read_field_fast,
+    _read_many_chunked, _read_plain_ref_ptr, _resolve_slot_offset,
 )
+
+_read_field_fast = _orig_read_field_fast
 from native.hubs.scaleform.models import UISessionCache
 from native.hubs.scaleform.screens._batch import _LIVE_ERRORS, _batch_from_display, _children, _class_of, _find_class
 from native.hubs.scaleform.screens.cockpit_panels import _read_fire_group_column_labels
@@ -141,6 +144,56 @@ def _cell_state(graph: Any, cell: tuple[dict, dict], cache: UISessionCache | Non
     return {(): _EMPTY, ('1',): _PRIMARY, ('2',): _SECONDARY}.get(texts)
 
 
+def _cell_states_batch(
+    graph: Any,
+    cells: list[tuple[dict, dict]],
+    cache: UISessionCache | None,
+) -> tuple[int | None, ...]:
+    """Batch-read _currentState across cells via read_many while preserving fallback and test seams."""
+    if not cells:
+        return ()
+    io = getattr(graph, 'io', None)
+    if (_read_field_fast is not _orig_read_field_fast
+            or io is None
+            or not hasattr(graph, 'ensure_catalog')
+            or len(cells) <= 1
+            or not callable(getattr(io, 'read_many', None))):
+        return tuple(_cell_state(graph, c, cache) for c in cells)
+
+    states: list[int | None] = [None] * len(cells)
+    decoded = [False] * len(cells)
+    to_read: list[tuple[int, str, tuple[int, int, int, int, int]]] = []
+    for idx, (_box, obj) in enumerate(cells):
+        for kind in ('int32', 'uint32'):
+            off = _resolve_slot_offset(graph, obj, '_currentState', kind, cache)
+            if off is not None:
+                as3 = obj['as3']
+                to_read.append((idx, kind, (as3 + off, 4, obj['owner_slot'], as3, off + 4)))
+                break
+
+    if to_read:
+        try:
+            raws = _read_many_chunked(io, tuple(entry[2] for entry in to_read))
+        except _LIVE_ERRORS:
+            raise
+        except Exception:
+            return tuple(_cell_state(graph, c, cache) for c in cells)
+        for (idx, kind, _key), raw in zip(to_read, raws):
+            try:
+                val = _decode_scalar_field(kind, raw) if len(raw) == 4 else None
+            except Exception:
+                val = None
+            if type(val) is int:
+                states[idx] = val if val in (_EMPTY, _PRIMARY, _SECONDARY) else None
+                decoded[idx] = True
+
+    for idx, (box, _obj) in enumerate(cells):
+        if not decoded[idx]:
+            texts = _part_texts(graph, [box])
+            states[idx] = {(): _EMPTY, ('1',): _PRIMARY, ('2',): _SECONDARY}.get(texts)
+    return tuple(states)
+
+
 def _renderer_order(graph: Any, menu_obj: dict, cache: UISessionCache | None) -> list[int] | None:
     """Script addresses of the menu's rows in screen order, or None when the list can't be read."""
     io = getattr(graph, 'io', None)
@@ -194,13 +247,21 @@ def _read_rows(graph: Any, panel: dict, cache: UISessionCache | None) -> tuple[F
         order = _renderer_order(graph, menu_obj, cache)
         if order is None or len(rows) + len(order) > _MAX_ROWS or any(ptr not in by_script for ptr in order):
             return None
+        row_entries: list[tuple[dict, str, list[tuple[dict, dict]]]] = []
         for ptr in order:
             node = by_script[ptr]
             parts, cells = _row_parts(graph, node, cache)
             texts = _part_texts(graph, parts, max_nodes=24)
             if not texts:
                 return None
-            rows.append(FireGroupRow(node['address'], texts[0], tuple(_cell_state(graph, c, cache) for c in cells)))
+            row_entries.append((node, texts[0], cells))
+        flat_cells = [c for _n, _t, cells in row_entries for c in cells]
+        flat_states = _cell_states_batch(graph, flat_cells, cache)
+        pos = 0
+        for node, row_name, cells in row_entries:
+            n_cells = len(cells)
+            rows.append(FireGroupRow(node['address'], row_name, flat_states[pos:pos + n_cells]))
+            pos += n_cells
     return _number_rows(rows)
 
 

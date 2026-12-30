@@ -281,7 +281,8 @@ class MenuPacket:
         if node['kind'] != 'container':
             return None
         address, slot = node['address'], node['owner_slot']
-        index = self.io.read(address + 0x6d, 1, slot, address, 0x500)[0]
+        cached_idx = node.get('bridge_index')
+        index = cached_idx if type(cached_idx) is int else self.io.read(address + 0x6d, 1, slot, address, 0x500)[0]
         if not index:
             return None
         interface = address + 4 * index
@@ -297,12 +298,25 @@ class MenuPacket:
         if instance & 7:
             raise ValueError('tagged_or_unaligned_as3_owner_not_supported')
         owner_slot = interface + (16 if strong else 8)
-        instance_vtable = u64(self.io.read(instance, 8, owner_slot, instance, 0x90)) - self.base
-        if instance_vtable not in (0x04ec3fe0, 0x04ec3e78):
-            raise ValueError('as3_instance_type_unverified')
-        traits = u64(self.io.read(instance + 0x28, 8, owner_slot, instance, 0x90))
-        if u64(self.io.read(instance + 0x88, 8, owner_slot, instance, 0x90)) != address:
-            raise ValueError('as3_instance_native_backlink_mismatch')
+        if self._can_batch():
+            vt_raw, traits_raw, backlink_raw = self.io.read_many((
+                (instance, 8, owner_slot, instance, 0x90),
+                (instance + 0x28, 8, owner_slot, instance, 0x90),
+                (instance + 0x88, 8, owner_slot, instance, 0x90),
+            ))
+            instance_vtable = u64(vt_raw) - self.base
+            if instance_vtable not in (0x04ec3fe0, 0x04ec3e78):
+                raise ValueError('as3_instance_type_unverified')
+            traits = u64(traits_raw)
+            if u64(backlink_raw) != address:
+                raise ValueError('as3_instance_native_backlink_mismatch')
+        else:
+            instance_vtable = u64(self.io.read(instance, 8, owner_slot, instance, 0x90)) - self.base
+            if instance_vtable not in (0x04ec3fe0, 0x04ec3e78):
+                raise ValueError('as3_instance_type_unverified')
+            traits = u64(self.io.read(instance + 0x28, 8, owner_slot, instance, 0x90))
+            if u64(self.io.read(instance + 0x88, 8, owner_slot, instance, 0x90)) != address:
+                raise ValueError('as3_instance_native_backlink_mismatch')
         if not traits:
             raise ValueError('as3_traits_absent')
         if traits not in self.catalogs:
