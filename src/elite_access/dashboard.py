@@ -638,6 +638,7 @@ class ShipDashboard:
         ship_state_snapshot_getter=None,
         universe_snapshot_getter=None,
         data_flow_snapshot_getter=None,
+        humanoid_snapshot_getter=None,
     ) -> None:
         self.engine = engine
         self._bindings = bindings
@@ -652,6 +653,7 @@ class ShipDashboard:
         self._ship_state_snapshot_getter = ship_state_snapshot_getter
         self._universe_snapshot_getter = universe_snapshot_getter
         self._data_flow_snapshot_getter = data_flow_snapshot_getter
+        self._humanoid_snapshot_getter = humanoid_snapshot_getter
         self._hud_snapshot = None
         self._open = False
         self._cat_index = 0
@@ -1000,14 +1002,25 @@ class ShipDashboard:
                         panel_text = f'{panel_text}, {extra_panel}'
                 except Exception:
                     pass
-            return [
+            summary_items = [
                 DashboardItem('sum.vehicle', pick('탑승 상태', 'Vehicle'), self._status_text(by_id.get('context.vehicle'))),
+            ]
+            veh_entry = by_id.get('context.vehicle')
+            humanoid_snap = self._call_snapshot_getter(self._humanoid_snapshot_getter)
+            if (veh_entry is not None and veh_entry.value == 'on_foot') or getattr(humanoid_snap, 'on_foot', False):
+                from .onfoot_scanner import format_onfoot_dashboard_summary
+                summary_items.append(DashboardItem(
+                    'sum.onfoot', pick('도보 상태', 'On-foot status'),
+                    format_onfoot_dashboard_summary(humanoid_snap, ui_root),
+                ))
+            summary_items.extend([
                 DashboardItem('sum.panel', pick('현재 패널', 'Active panel'), panel_text),
                 DashboardItem('sum.ship', pick('함선', 'Ship'), ship_text),
                 DashboardItem('sum.location', pick('현재 위치', 'Location'), loc_text, detail_text=loc_detail),
                 DashboardItem('sum.flight', pick('비행 상태', 'Flight status'), flight_text),
                 DashboardItem('sum.warnings', pick('경고', 'Warnings'), warn_text),
-            ]
+            ])
+            return summary_items
         if cat_id == 'controls':
             items = []
             ko_mode = is_korean()

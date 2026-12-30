@@ -351,6 +351,63 @@ class SnapshotsMixin:
         pair = self.latest_radar_snapshot_with_timestamp(max_age_s=max_age_s)
         return pair[0] if pair is not None else None
 
+    def set_onfoot_monitoring(
+        self,
+        enabled: bool,
+        *,
+        callback=None,
+        interval_s: float = 0.24,
+    ) -> None:
+        """Enable periodic Odyssey on-foot 3D world + HumanoidMarkersApp polling."""
+        with self._lock:
+            self._onfoot_monitor_enabled = bool(enabled)
+            self._onfoot_monitor_interval_s = max(0.035, float(interval_s))
+            if callback is not None or not enabled:
+                self._onfoot_monitor_callback = callback if enabled else None
+            self._wake.set()
+        if self._input_gate is not None:
+            self._input_gate.wake_waiters()
+
+    def request_humanoid_snapshot(self, *, timeout: float = 0.45):
+        """Request one fresh HumanoidStateSnapshot on the single collector worker."""
+        with self._lock:
+            thread = self._thread
+            if (thread is None or not thread.is_alive() or self._cancel.is_set()
+                    or (self._host_stop is not None and self._host_stop.is_set())):
+                return None
+            start_seq = self._onfoot_read_seq
+            self._onfoot_done_event.clear()
+            self._onfoot_req_event.set()
+            self._wake.set()
+        if self._input_gate is not None:
+            self._input_gate.wake_waiters()
+        if not self._onfoot_done_event.wait(timeout):
+            return None
+        with self._lock:
+            if self._onfoot_read_seq <= start_seq:
+                return None
+            return self._last_humanoid_snapshot
+
+    def latest_humanoid_snapshot(self, *, max_age_s: float = 2.5):
+        with self._lock:
+            snap = self._last_humanoid_snapshot
+            ts = self._last_humanoid_ns
+        if snap is None or ts is None:
+            return None
+        if 0 <= time.monotonic_ns() - ts <= int(max_age_s * 1_000_000_000):
+            return snap
+        return None
+
+    def latest_humanoid_navmesh(self):
+        """Return the latest cached Detour v7 NavMeshGraph for the active on-foot zone (or None)."""
+        with self._lock:
+            return self._last_humanoid_navmesh
+
+    def latest_humanoid_physics_grid(self):
+        """Return the latest cached fPhysics 2.5D PhysicsNavGrid for non-NavMesh on-foot zones (or None)."""
+        with self._lock:
+            return self._last_humanoid_physics_grid
+
     def set_galaxy_map_monitoring(
         self,
         enabled: bool,

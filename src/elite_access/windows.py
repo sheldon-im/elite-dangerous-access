@@ -134,6 +134,19 @@ class InputGuard:
         if user.SendInput(1, ctypes.byref(item), ctypes.sizeof(INPUT)) != 1:
             raise OSError('Windows가 입력을 수락하지 않았습니다.')
 
+    def move_mouse(self, dx: int, dy: int = 0) -> None:
+        """Send one bounded relative mouse movement strictly to the retained foreground game."""
+        dx_i = int(dx)
+        dy_i = int(dy)
+        if abs(dx_i) > 300 or abs(dy_i) > 300:
+            raise ValueError('허용된 단일 마우스 미세 이동 범위를 초과했습니다.')
+        if self.stop.is_set() or not same_process(self.target) or foreground_pid() != self.target['pid']:
+            raise RuntimeError('중지·대상 변경·전경 변경으로 입력을 중단했습니다.')
+        item = INPUT(type=0, mi=MOUSEINPUT(dx_i, dy_i, 0, 0x0001, 0, ED_SYNTHETIC_EXTRA_INFO))
+        user.SendInput.argtypes = [W.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+        if user.SendInput(1, ctypes.byref(item), ctypes.sizeof(INPUT)) != 1:
+            raise OSError('Windows가 마우스 입력을 수락하지 않았습니다.')
+
     def press(self, key: str, modifiers: list[str] | None = None, seconds: float = 0.08):
         keys = [*(modifiers or []), key]
         if any(k not in KEYS for k in keys):

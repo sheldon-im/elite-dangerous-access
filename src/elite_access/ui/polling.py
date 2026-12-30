@@ -33,6 +33,11 @@ class _PollLoopState:
         'last_cs_monitor_poll',
         'last_collision_monitor_poll',
         'last_radar_monitor_poll',
+        'last_onfoot_monitor_poll',
+        'last_onfoot_navmesh_poll',
+        'last_onfoot_navmesh_zone',
+        'last_onfoot_physics_poll',
+        'last_onfoot_physics_zone',
         'last_native_status_poll',
         'last_ship_state_poll',
         'last_data_flow_poll',
@@ -54,6 +59,11 @@ class _PollLoopState:
         self.last_cs_monitor_poll = 0.0
         self.last_collision_monitor_poll = 0.0
         self.last_radar_monitor_poll = 0.0
+        self.last_onfoot_monitor_poll = 0.0
+        self.last_onfoot_navmesh_poll = 0.0
+        self.last_onfoot_navmesh_zone = None
+        self.last_onfoot_physics_poll = 0.0
+        self.last_onfoot_physics_zone = None
         self.last_native_status_poll = 0.0
         self.last_ship_state_poll = 0.0
         self.last_data_flow_poll = 0.0
@@ -130,6 +140,9 @@ class PollingMixin:
                             'radar_monitor': self._radar_monitor_enabled,
                             'radar_monitor_cb': self._radar_monitor_callback,
                             'radar_monitor_iv': self._radar_monitor_interval_s,
+                            'onfoot_monitor': getattr(self, '_onfoot_monitor_enabled', False),
+                            'onfoot_monitor_cb': getattr(self, '_onfoot_monitor_callback', None),
+                            'onfoot_monitor_iv': getattr(self, '_onfoot_monitor_interval_s', 0.24),
                         }
                         self._wake.clear()
                     if paused:
@@ -537,6 +550,8 @@ class PollingMixin:
                                 delay = self.SETTLE_POLL_SECONDS
                             elif compass_streaming and gui_focus is None:
                                 delay = self.COMPASS_POLL_SECONDS
+                            elif monitor_cfg.get('onfoot_monitor') and gui_focus is None:
+                                delay = min(self.ABSENT_POLL_SECONDS, float(monitor_cfg.get('onfoot_monitor_iv', 0.12)))
                             else:
                                 delay = self.ABSENT_POLL_SECONDS
                             if (

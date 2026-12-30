@@ -12,11 +12,12 @@ from ..product_provider import ProductContext, ProviderStopProof
 from . import collector_loader as _loader
 from .collector_loader import _accepts_kwarg
 from .fss_polling import read_fss_from_reader as _read_fss_from_reader
+from .humanoid_reader import HumanoidReaderMixin
 
 _UNSET = object()
 
 
-class _DefaultScaleformReader:
+class _DefaultScaleformReader(HumanoidReaderMixin):
     """Owns one read-only ModuleWatchSession + UISessionCache on the provider worker thread."""
 
     def __init__(self, project: Path) -> None:
@@ -29,6 +30,7 @@ class _DefaultScaleformReader:
         self._cache = None
         self._root_hub = None
         self._ship_hub = None
+        self._humanoid_hub = None
         self._kept_radar = None  # where the radar was, for when only the collector restarts
         self._data_hub = None
         self._universe_hub = None
@@ -78,6 +80,7 @@ class _DefaultScaleformReader:
             self._cache = UISessionCache(session.module_base)
             if self._ship_hub is not None:
                 self._ship_hub.invalidate()
+            self._invalidate_humanoid_hub()
             if self._data_hub is not None:
                 self._data_hub.invalidate()
             if self._universe_hub is not None:
@@ -757,6 +760,7 @@ class _DefaultScaleformReader:
             self._kept_radar = radar.carried_over() if hasattr(radar, 'carried_over') else None
             self._ship_hub.invalidate()
             self._ship_hub = None
+        self._invalidate_humanoid_hub(drop=True)
         if self._data_hub is not None:
             self._data_hub.invalidate()
             self._data_hub = None

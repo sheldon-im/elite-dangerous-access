@@ -50,7 +50,7 @@ _NON_BRIDGEABLE_STATUS_INVALIDATION_REASONS = frozenset({
 _SAMPLE_QUEUE_ATTRS = (
     '_flight_hud_samples', '_ship_computer_samples', '_orbital_samples',
     '_docking_samples', '_combat_survival_samples', '_collision_samples',
-    '_radar_samples', '_galaxy_map_samples',
+    '_radar_samples', '_galaxy_map_samples', '_onfoot_samples',
     '_post_jump_complete_queue', '_post_jump_abort_queue', '_escape_aligned_queue',
 )
 
@@ -434,14 +434,14 @@ class DashboardHelpersMixin:
         return pick('안전 보호 구간', 'safety guard zone')
 
     def _check_odyssey_on_foot_warning(self, vehicle_ctx: str) -> None:
-        """Speak an immediate one-shot warning whenever the player is on foot in Odyssey."""
+        """Speak an immediate one-shot readiness notice when entering Odyssey on-foot mode."""
         if vehicle_ctx == 'on_foot':
             if not self._on_foot_warning_spoken:
                 self._on_foot_warning_spoken = True
                 self.record('system', 'odyssey_on_foot_detected', {'vehicle_context': vehicle_ctx})
                 self.notice(pick(
-                    '현재 Odyssey 도보 상태입니다. 우주선 플레이를 원하시면 게임을 종료하고 Frontier 런처 VERSIONS에서 Elite Dangerous: Horizons를 선택해 실행하세요.',
-                    'You are currently on foot in Odyssey. For ship gameplay, exit the game and select Elite Dangerous: Horizons in the Frontier launcher VERSIONS menu.',
+                    'Odyssey 도보 내비게이션이 준비되었습니다. Ctrl+PageUp, PageDown으로 구역과 대상을 고르고 Home으로 위치 확인, End로 3D 비콘을 켤 수 있습니다.',
+                    'Odyssey on-foot navigation is ready. Use Ctrl+PageUp or PageDown for categories, PageUp or PageDown for targets, Home to announce, and End to toggle the 3D beacon.',
                 ))
         elif vehicle_ctx in ('ship', 'srv', 'fighter'):
             self._on_foot_warning_spoken = False
@@ -714,6 +714,9 @@ class DashboardHelpersMixin:
                 continue
             if cmd.startswith('hud:'):
                 self._handle_hud_hotkey(cmd.split(':', 1)[1])
+                continue
+            if cmd.startswith('onfoot:'):
+                self._handle_onfoot_command(cmd.split(':', 1)[1])
                 continue
             if isinstance(self.provider, UIProvider):
                 opening_dash = (cmd == 'toggle' and not self.dashboard.is_open)

@@ -36,11 +36,140 @@ class MonitorPollingMixin:
         radar_monitor = cfg['radar_monitor']
         radar_monitor_cb = cfg['radar_monitor_cb']
         radar_monitor_iv = cfg['radar_monitor_iv']
+        onfoot_monitor = cfg.get('onfoot_monitor', False) is True
+        onfoot_monitor_cb = cfg.get('onfoot_monitor_cb')
+        raw_of_iv = cfg.get('onfoot_monitor_iv', 0.24)
+        onfoot_monitor_iv = (
+            float(raw_of_iv)
+            if isinstance(raw_of_iv, (int, float)) and not isinstance(raw_of_iv, bool)
+            else 0.24
+        )
         cockpit_monitors_allowed = (gui_focus is None) and (not self.has_active_ui_context())
         heavy_3d_monitors_allowed = cockpit_monitors_allowed and (
             self._cockpit_ui_absent_confirmed or self._last_native_status is not None
         )
-        if cockpit_monitors_allowed and fg_ns:
+        if onfoot_monitor and fg_ns:
+            now_of = time.monotonic()
+            eff_iv = onfoot_monitor_iv if cockpit_monitors_allowed else max(0.65, onfoot_monitor_iv * 2.5)
+            if (now_of - loop_state.last_onfoot_monitor_poll) >= eff_iv:
+                loop_state.last_onfoot_monitor_poll = now_of
+                of_fn = getattr(reader, 'read_humanoid_state', None)
+                if callable(of_fn):
+                    with self._lock:
+                        st_hint = self._last_native_status
+                        ui_root_cur = self._last_ui_root_snapshot
+                    hhud = getattr(ui_root_cur, 'humanoid_hud', None) if ui_root_cur is not None else None
+                    hdlg = getattr(ui_root_cur, 'humanoid_dialogue', None) if ui_root_cur is not None else None
+                    sub_txt = getattr(hdlg, 'subtitle', '') if hdlg is not None else ''
+                    try:
+                        of_res = of_fn(
+                            self._context,
+                            status_hint=st_hint,
+                            humanoid_hud=hhud,
+                            dialogue_subtitle=sub_txt,
+                            read_markers=cockpit_monitors_allowed,
+                        )
+                        if of_res is not None:
+                            of_snap, of_ns = of_res
+                            with self._lock:
+                                self._last_humanoid_snapshot = of_snap
+                                self._last_humanoid_ns = of_ns
+                                self._onfoot_read_seq += 1
+                            # Refresh/reuse cached Detour v7 NavMesh on zone entry or every 4s (0ms warm cache hit)
+                            if of_snap.on_foot and of_snap.pose is not None:
+                                need_nav = (
+                                    loop_state.last_onfoot_navmesh_zone != of_snap.zone
+                                    or loop_state.last_onfoot_navmesh_poll == 0.0
+                                    or (now_of - loop_state.last_onfoot_navmesh_poll) >= 4.0
+                                )
+                                if need_nav:
+                                    loop_state.last_onfoot_navmesh_poll = now_of
+                                    loop_state.last_onfoot_navmesh_zone = of_snap.zone
+                                    nav_fn = getattr(reader, 'read_humanoid_navmesh', None)
+                                    if callable(nav_fn):
+                                        try:
+                                            nav_res = nav_fn(self._context, player_pos=of_snap.pose.world_pos)
+                                            with self._lock:
+                                                if nav_res is not None:
+                                                    self._last_humanoid_navmesh, self._last_humanoid_navmesh_ns = nav_res
+                                                else:
+                                                    self._last_humanoid_navmesh = None
+                                                    self._last_humanoid_navmesh_ns = None
+                                        except Exception:
+                                            pass
+                                # When no NavMesh covers the player (e.g., Hangar), build/reuse fPhysics 2.5D grid once
+                                with self._lock:
+                                    cur_nav = self._last_humanoid_navmesh
+                                    cur_phys = self._last_humanoid_physics_grid
+                                nav_covers = bool(
+                                    cur_nav is not None
+                                    and getattr(cur_nav, 'polys', None)
+                                    and cur_nav.contains_world_point(of_snap.pose.world_pos, margin_m=8.0)
+                                )
+                                if nav_covers:
+                                    if cur_phys is not None:
+                                        with self._lock:
+                                            self._last_humanoid_physics_grid = None
+                                            self._last_humanoid_physics_grid_ns = None
+                                else:
+                                    need_phys = (
+                                        loop_state.last_onfoot_physics_zone != of_snap.zone
+                                        or cur_phys is None
+                                        or not cur_phys.contains_world_point(of_snap.pose.world_pos, margin_m=3.0)
+                                        or (now_of - loop_state.last_onfoot_physics_poll) >= 12.0
+                                    )
+                                    if need_phys and (
+                                        loop_state.last_onfoot_physics_zone != of_snap.zone
+                                        or (now_of - loop_state.last_onfoot_physics_poll) >= 2.5
+                                    ):
+                                        loop_state.last_onfoot_physics_poll = now_of
+                                        loop_state.last_onfoot_physics_zone = of_snap.zone
+                                        phys_fn = getattr(reader, 'read_humanoid_physics_grid', None)
+                                        if callable(phys_fn):
+                                            try:
+                                                anchors = tuple(
+                                                    t.world_pos for t in of_snap.targets if t.world_pos is not None
+                                                )
+                                                pres = phys_fn(
+                                                    self._context,
+                                                    origin_world=of_snap.pose.world_pos,
+                                                    right_world=of_snap.pose.right,
+                                                    up_world=of_snap.pose.up,
+                                                    forward_world=of_snap.pose.forward,
+                                                    zone=of_snap.zone,
+                                                    anchor_points_world=anchors,
+                                                )
+                                                with self._lock:
+                                                    if pres is not None:
+                                                        self._last_humanoid_physics_grid, self._last_humanoid_physics_grid_ns = pres
+                                                    else:
+                                                        self._last_humanoid_physics_grid = None
+                                                        self._last_humanoid_physics_grid_ns = None
+                                            except Exception:
+                                                pass
+                            elif not of_snap.on_foot:
+                                # Boarding/switching ships: drop cached Hangar physics grid so next disembark rebuilds fresh
+                                with self._lock:
+                                    had_phys = self._last_humanoid_physics_grid is not None
+                                    self._last_humanoid_physics_grid = None
+                                    self._last_humanoid_physics_grid_ns = None
+                                loop_state.last_onfoot_physics_zone = None
+                                if had_phys:
+                                    inv_fn = getattr(reader, 'invalidate_humanoid_physics_grid', None)
+                                    if callable(inv_fn):
+                                        try:
+                                            inv_fn()
+                                        except Exception:
+                                            pass
+                            if callable(onfoot_monitor_cb):
+                                onfoot_monitor_cb(of_snap)
+                    except Exception:
+                        pass
+        on_foot_now = bool(
+            self._last_native_status is not None
+            and (int(getattr(self._last_native_status, 'flags2', 0) or 0) & 1)
+        )
+        if cockpit_monitors_allowed and fg_ns and not onfoot_monitor and not on_foot_now:
             with self._lock:
                 cur_st = self._last_native_status
                 cur_ship = self._last_ship_state_snapshot
@@ -347,7 +476,7 @@ class MonitorPollingMixin:
                 return True
             loop_state.last_focus_poll = now_m
             loop_state.last_focus_epoch = input_epoch
-        elif (((orbital_monitor or docking_monitor) and cockpit_monitors_allowed)
+        elif (((orbital_monitor or docking_monitor or onfoot_monitor) and cockpit_monitors_allowed)
               or ((collision_monitor or radar_monitor) and heavy_3d_monitors_allowed)):
             fg_orb_wait = (
                 True
@@ -372,6 +501,8 @@ class MonitorPollingMixin:
                     waits.append(orbital_monitor_iv - (now_m - loop_state.last_orbital_monitor_poll))
                 if docking_monitor and cockpit_monitors_allowed:
                     waits.append(docking_monitor_iv - (now_m - loop_state.last_docking_monitor_poll))
+                if onfoot_monitor and cockpit_monitors_allowed:
+                    waits.append(onfoot_monitor_iv - (now_m - loop_state.last_onfoot_monitor_poll))
                 if collision_monitor and heavy_3d_monitors_allowed:
                     waits.append(collision_monitor_iv - (now_m - loop_state.last_collision_monitor_poll))
                 if radar_monitor and heavy_3d_monitors_allowed:

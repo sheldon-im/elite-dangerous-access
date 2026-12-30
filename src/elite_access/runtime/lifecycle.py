@@ -540,6 +540,17 @@ class LifecycleMixin:
                             self.post_jump_avoidance.set_bindings(self.bindings)
                         if self.compass_align is not None and hasattr(self.compass_align, 'set_bindings'):
                             self.compass_align.set_bindings(self.bindings)
+                        of_align = getattr(self, 'onfoot_align', None)
+                        if of_align is not None and hasattr(of_align, 'set_bindings'):
+                            of_align.set_bindings(self.bindings)
+                        from ..onfoot_align_assist import resolve_onfoot_turn_vk_map, resolve_onfoot_walk_vks
+                        if self.dashboard_gate is not None and callable(getattr(self.dashboard_gate, 'configure_onfoot_turn_damper', None)):
+                            self.dashboard_gate.configure_onfoot_turn_damper(
+                                vk_to_axis=resolve_onfoot_turn_vk_map(self.bindings),
+                            )
+                        obs = getattr(self, 'input_observer', None)
+                        if obs is not None and callable(getattr(obs.gate, 'set_onfoot_walk_vks', None)):
+                            obs.gate.set_onfoot_walk_vks(resolve_onfoot_walk_vks(self.bindings))
                     except OSError:
                         pass
                 changed = True

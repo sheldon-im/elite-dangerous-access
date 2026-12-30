@@ -218,6 +218,18 @@ class UIProvider(
         self._radar_read_seq = 0
         self._last_radar_snapshot = None
         self._last_radar_ns: int | None = None
+        self._onfoot_req_event = threading.Event()
+        self._onfoot_done_event = threading.Event()
+        self._onfoot_monitor_enabled = False
+        self._onfoot_monitor_callback = None
+        self._onfoot_monitor_interval_s = 0.24
+        self._onfoot_read_seq = 0
+        self._last_humanoid_snapshot = None
+        self._last_humanoid_ns: int | None = None
+        self._last_humanoid_navmesh = None
+        self._last_humanoid_navmesh_ns: int | None = None
+        self._last_humanoid_physics_grid = None
+        self._last_humanoid_physics_grid_ns: int | None = None
         self._galmap_req_event = threading.Event()
         self._galmap_done_event = threading.Event()
         self._galmap_monitor_enabled = False
@@ -429,6 +441,18 @@ class UIProvider(
                 getattr(self, '_current_snapshot', None) is not None
                 or getattr(self, '_prev_announced', None) is not None
             )
+
+    def active_ui_root_class(self) -> str | None:
+        """Return the live Scaleform UI root class currently open, or ``None`` when no UI is active."""
+        lock = getattr(self, '_lock', None)
+        if lock is None:
+            return None
+        with lock:
+            if getattr(self, '_paused_for_dashboard', False) or getattr(self, '_cockpit_ui_absent_confirmed', False):
+                return None
+            snap = getattr(self, '_current_snapshot', None)
+            cls = getattr(snap, 'root_class', None) if snap is not None else None
+            return cls if isinstance(cls, str) and cls else None
 
     def in_text_input(self) -> bool:
         """True while Scaleform focus is inside an editable text-input control."""

@@ -35,6 +35,9 @@ from ..i18n import pick
 from ..launcher_settings import LauncherSettings
 from ..mining_monitor import MiningMonitor
 from ..obstacle_avoidance import FlightTrajectoryRecorder, ObstacleAvoidanceAdvisor
+from ..onfoot_monitor import OnFootMonitor
+from ..onfoot_pathfinder import OnFootPathfinder
+from ..onfoot_scanner import OnFootScanner
 from ..planetary_monitor import PlanetaryFlightMonitor
 from ..post_jump_avoidance import normalize_post_jump_behavior
 from ..product_provider import ProviderStopProof, UnavailableMenuProvider
@@ -58,6 +61,7 @@ from .lifecycle import LifecycleMixin
 from .mining_monitor_sync import MiningMonitorSyncMixin
 from .mining_sonar_sync import MiningSonarSyncMixin
 from .monitors_flight import FlightMonitorsMixin
+from .monitors_onfoot import OnFootMonitorsMixin
 from .monitors_tactical import TacticalMonitorsMixin
 from .poll_loop import PollLoopMixin
 from .radar_compass import RadarCompassMixin
@@ -82,6 +86,7 @@ class ProductWorker(
     GalaxyMapRuntimeMixin,
     SpeechDeliveryMixin,
     FlightMonitorsMixin,
+    OnFootMonitorsMixin,
     TacticalMonitorsMixin,
     FssSyncMixin,
 ):
@@ -166,6 +171,9 @@ class ProductWorker(
         self.docking_beacon = None
         self.proximity_beacon = None
         self.mining_sonar = None
+        self.onfoot_beacon = None
+        self.onfoot_align = None
+        self._onfoot_monitor_interval_s = 0.12
         self.flight_alert_audio = FlightAlertAudio()
         self._horizon_beacon_enabled = init_settings.horizon_beacon_enabled
         self._mining_sonar_enabled = init_settings.mining_sonar_enabled
@@ -217,6 +225,9 @@ class ProductWorker(
         self.docking_monitor = ManualDockingMonitor()
         self.combat_survival_monitor = CombatSurvivalMonitor()
         self.combat_tactical_monitor = CombatTacticalMonitor()
+        self.onfoot_scanner = OnFootScanner()
+        self.onfoot_monitor = OnFootMonitor()
+        self.onfoot_pathfinder = OnFootPathfinder()
         self.obstacle_advisor = ObstacleAvoidanceAdvisor()
         self.trajectory_recorder = FlightTrajectoryRecorder()
         self.star_avoidance = StarAvoidanceAdvisor()
@@ -260,6 +271,7 @@ class ProductWorker(
         self._combat_survival_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._collision_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._radar_samples: queue.SimpleQueue = queue.SimpleQueue()
+        self._onfoot_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._galaxy_map_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._galaxy_map_snap_results: queue.SimpleQueue = queue.SimpleQueue()
         self._escape_aligned_queue: queue.SimpleQueue = queue.SimpleQueue()
@@ -285,6 +297,8 @@ class ProductWorker(
         self._collision_monitor_interval_s = 0.28
         self._radar_monitor_active = False
         self._radar_monitor_interval_s = 0.35
+        self._onfoot_monitor_active = False
+        self._latest_humanoid_snap = None
         self._galaxy_map_monitor_active = False
         self._galaxy_map_monitor_interval_s = 0.16
         self._latest_heat_pct: float | None = None

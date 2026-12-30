@@ -46,6 +46,9 @@ class PollLoopMixin:
         self.combat_survival_monitor.reset()
         if getattr(self, 'combat_tactical_monitor', None) is not None:
             self.combat_tactical_monitor.reset()
+        reset_of = getattr(self, '_reset_onfoot_runtime_state', None)
+        if callable(reset_of):
+            reset_of()
         self._last_crosshair_locked = False
         self._last_beacon_mode_decision = None
         sb = getattr(self, 'spatial_beacon', None)
@@ -649,6 +652,9 @@ class PollLoopMixin:
         self._poll_fss_speech()
         self._poll_combat_survival_monitor()
         self._poll_combat_tactical_monitor()
+        poll_of = getattr(self, '_poll_onfoot_monitor', None)
+        if callable(poll_of):
+            poll_of()
         self._poll_escape_aligned()
         self._poll_post_jump_complete()
         self._poll_compass_angle_whisper()

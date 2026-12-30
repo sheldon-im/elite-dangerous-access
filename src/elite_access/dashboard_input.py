@@ -15,6 +15,16 @@ from .dashboard import (
     QUICK_KEY_MAP, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_OEM_2, VK_RETURN,
     VK_RIGHT, VK_SPACE, VK_UP,
 )
+from .dashboard_input_onfoot import (
+    ONFOOT_CTRL_HOTKEYS,
+    ONFOOT_PLAIN_HOTKEYS,
+    ONFOOT_SHIFT_HOTKEYS,
+    VK_END,
+    VK_HOME,
+    VK_NEXT,
+    VK_PRIOR,
+    OnFootKeyGateMixin,
+)
 
 _VK_SHIFT = frozenset({0x10, 0xA0, 0xA1})
 _VK_CTRL = frozenset({0x11, 0xA2, 0xA3})
@@ -83,8 +93,10 @@ _GALAXY_MAP_REPEAT_TOPICS: frozenset[str] = frozenset({'map_prev', 'map_next'})
 _DEFAULT_MAP_STEP_REPEAT_INTERVAL_S = 0.06
 
 
-class DashboardKeyGate:
+class DashboardKeyGate(OnFootKeyGateMixin):
     """Thread-safe modal key filter for the '/' dashboard, flight hotkeys, and boost safety guard."""
+
+    _MODIFIER_VKS = _VK_MODIFIERS
 
     def __init__(self, *, wake_event: threading.Event | None = None,
                  toggle_vk: int = VK_OEM_2, require_alt: bool = False,
@@ -127,6 +139,7 @@ class DashboardKeyGate:
         self._flight_axis_vks: frozenset[int] = frozenset()
         self._held_flight_repeat_vks: set[int] = set()
         self._flight_repeat_suppressed_count: int = 0
+        self._init_onfoot_gate_state()
         self._map_focus_guard_active: bool = False
         self._map_focus_tab_enabled: bool = False
         self._map_focus_block_up: bool = False
@@ -163,6 +176,9 @@ class DashboardKeyGate:
                 'flight_repeat_active': self._flight_repeat_active,
                 'flight_axis_vks_count': len(self._flight_axis_vks),
                 'flight_repeat_suppressed_count': self._flight_repeat_suppressed_count,
+                'on_foot_scanner_active': self._on_foot_scanner_active,
+                'onfoot_damper_active': self._onfoot_damper_active,
+                'onfoot_damper_vks_count': len(self._onfoot_damper_vk_map),
             }
 
     @property
@@ -179,7 +195,8 @@ class DashboardKeyGate:
                   review_h_repeat: bool | None = None,
                   line_reader_active: bool | None = None,
                   galaxy_map_active: bool | None = None,
-                  galaxy_map_select_active: bool | None = None) -> None:
+                  galaxy_map_select_active: bool | None = None,
+                  on_foot_scanner_active: bool | None = None) -> None:
         with self._lock:
             eff_v = review_v_active if review_v_active is not None else line_reader_active
             if eff_v is not None:
@@ -227,8 +244,14 @@ class DashboardKeyGate:
                 self._map_focus_block_right = False
                 self._map_focus_guard_until_mono = 0.0
                 self._boost_override_until = 0.0
+                self._on_foot_scanner_active = False
+                self._clear_onfoot_damper_locked()
             if text_input_blocked is not None:
                 self._text_input_blocked = bool(text_input_blocked)
+            if on_foot_scanner_active is not None:
+                self._on_foot_scanner_active = bool(on_foot_scanner_active) and not self._in_game_blocked
+                if not self._on_foot_scanner_active:
+                    self._clear_onfoot_damper_locked()
             if galaxy_map_active is not None:
                 self._galaxy_map_active = bool(galaxy_map_active)
                 if not self._galaxy_map_active:
@@ -394,7 +417,11 @@ class DashboardKeyGate:
             self._review_v_repeat = False
             self._review_h_repeat = False
             self._review_next_repeat_mono.clear()
+            self._on_foot_scanner_active = False
+            wake_damper = self._clear_onfoot_damper_locked(wake=False)
             self._boost_override_until = 0.0
+        if wake_damper is not None:
+            wake_damper.set()
         if was_open:
             self.commands.put('force_close')
             self.wake_event.set()
@@ -434,6 +461,7 @@ class DashboardKeyGate:
                 self._held_flight_repeat_vks.discard(vk)
                 self._review_next_repeat_mono.pop(vk, None)
                 self._map_step_next_repeat_mono.pop(vk, None)
+                self._handle_onfoot_release_locked(vk)
                 if vk in self._suppressed_vks:
                     self._suppressed_vks.discard(vk)
                     return True
@@ -459,6 +487,9 @@ class DashboardKeyGate:
             if is_toggle:
                 self._toggle_attempts += 1
 
+            if ctrl_down and self._handle_onfoot_ctrl_key_locked(vk, alt_down=alt_down, shift_down=shift_down):
+                return True
+
             # Never interfere with Ctrl+Alt+* global hotkeys or arbitrary Ctrl chords.
             if ctrl_down:
                 self._held_flight_repeat_vks.discard(vk)
@@ -483,11 +514,14 @@ class DashboardKeyGate:
                 self._open = not self._open
                 if self._open:
                     self._held_flight_repeat_vks.clear()
+                    self._clear_onfoot_damper_locked()
                 self._suppressed_vks.add(vk)
                 self._enqueue('toggle')
                 return True
 
             if not self._open:
+                if vk == VK_ESCAPE and self._onfoot_damper_held:
+                    self._clear_onfoot_damper_locked()
                 if vk in self._suppressed_vks:
                     if vk in self._review_next_repeat_mono:
                         spec = REVIEW_CURSOR_VK_MAP.get(vk)
@@ -525,7 +559,9 @@ class DashboardKeyGate:
                             self._map_step_next_repeat_mono.pop(vk, None)
                     # Suppress OS key-repeat for any still-held suppressed key
                     # (e.g. Space/Enter held across worker auto-close, Escape,
-                    # Left Alt + letter flight hotkeys, or blocked boost Tab).
+                    # damped on-foot arrow keys, Left Alt flight hotkeys, or blocked boost Tab).
+                    return True
+                if self._handle_onfoot_closed_key_locked(vk, alt_down=alt_down, ctrl_down=ctrl_down, shift_down=shift_down):
                     return True
                 # MapUIApp sighted-order zone switch (Tab / Shift+Tab; Alt+Tab and Ctrl+Tab untouched).
                 if (vk == VK_TAB and not alt_down and not ctrl_down
@@ -678,7 +714,7 @@ class DashboardKeyGate:
                     and not self._text_input_blocked
                     and not alt_down
                     and not ctrl_down
-                    and not shift_down
+                    and (not shift_down or self._on_foot_scanner_active)
                     and vk in self._flight_axis_vks
                 ):
                     if vk in self._held_flight_repeat_vks:

@@ -239,7 +239,7 @@ class DashboardTacticalSyncMixin:
                 boost_vk=boost_vk,
             )
 
-        # Pure cockpit flight continuous-axis OS auto-repeat filter (Stage 2):
+        # Continuous-axis OS auto-repeat filter (cockpit flight axes & on-foot W/A/S/D):
         # keep menus, panels, maps, station UI, text input, and '/' dashboard 100% untouched.
         if hasattr(self.dashboard_gate, 'configure_flight_repeat_filter'):
             ui_live_for_cancel = False
@@ -249,22 +249,30 @@ class DashboardTacticalSyncMixin:
                     ui_live_for_cancel = bool(live_fn())
                 else:
                     ui_live_for_cancel = bool(getattr(self.provider, 'has_active_ui_context', lambda: False)())
-            flight_repeat_active = bool(
+            base_repeat_safe = bool(
                 in_game_now
                 and is_fg
-                and vehicle_ctx in ('ship', 'fighter')
-                and not docked_now
-                and not landed_now
                 and gui_focus in (None, 0)
                 and not dash_open
                 and not ui_text_input
                 and not ui_live_for_cancel
             )
-            axis_vks = (
-                self._resolve_flight_axis_vks()
-                if hasattr(self, '_resolve_flight_axis_vks')
-                else frozenset()
-            )
+            if vehicle_ctx == 'on_foot':
+                from ..onfoot_align_assist import resolve_onfoot_move_vks
+                flight_repeat_active = base_repeat_safe
+                axis_vks = resolve_onfoot_move_vks(self.bindings)
+            else:
+                flight_repeat_active = bool(
+                    base_repeat_safe
+                    and vehicle_ctx in ('ship', 'fighter')
+                    and not docked_now
+                    and not landed_now
+                )
+                axis_vks = (
+                    self._resolve_flight_axis_vks()
+                    if hasattr(self, '_resolve_flight_axis_vks')
+                    else frozenset()
+                )
             self.dashboard_gate.configure_flight_repeat_filter(
                 active=flight_repeat_active,
                 axis_vks=axis_vks,
@@ -273,6 +281,15 @@ class DashboardTacticalSyncMixin:
         sync_fss = getattr(self, '_sync_fss', None)
         if callable(sync_fss):
             sync_fss(gui_focus=gui_focus, in_game=in_game_now, dash_open=dash_open, foreground=beacons_fg)
+        sync_onfoot = getattr(self, '_sync_onfoot_runtime', None)
+        if callable(sync_onfoot):
+            sync_onfoot(
+                vehicle_ctx=(vehicle_ctx if in_game_now else None),
+                gui_focus=gui_focus,
+                dash_open=dash_open,
+                is_fg=is_fg,
+                ui_text_input=ui_text_input,
+            )
 
         # Pure-RPM manual docking pad alignment monitor & audio beacon
         want_docking_monitor = (
