@@ -1649,6 +1649,112 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
                     msg=f'Expected drp_overspeed in {r_fast.alerts}',
                 )
 
+    def test_committed_large_planet_dive_suppresses_oc_dist_and_glide_prep_and_marks_milestones_ko_en(self):
+        from elite_access.planetary_geometry import (
+            DIVE_PREP_RESET_SHIP_DEG,
+            DIVE_PREP_SHIP_MIN_DEG,
+            DIVE_SLOPE_ENTER_MIN_DEG,
+            DIVE_SLOPE_HOLD_MAX_DEG,
+            compute_planetary_approach_geometry,
+        )
+
+        r_m = 2_113_923.0
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                mon = PlanetaryFlightMonitor()
+                # 1. Seed level in OC before dive corridor, enter corridor, and commit to dive
+                mon.update(
+                    _orb(pitch=0.0), body_name='WISE J004945 2', altitude_m=420_000.0, planet_radius_m=r_m,
+                    supercruise=True, hud_snap=_hud(cruise_dist='950km'),
+                    compass_snap=_cmp(in_front=True, el=-20.0), now_mono=0.0,
+                )
+                r_win = mon.update(
+                    _orb(pitch=0.0), body_name='WISE J004945 2', altitude_m=418_689.0, planet_radius_m=r_m,
+                    supercruise=True, hud_snap=_hud(cruise_dist='776km'),
+                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=2.0,
+                )
+                self.assertTrue(any(k == 'planet:glide_window' for _, _, k in r_win.alerts))
+
+                mon.update(
+                    _orb(pitch=-40.0), body_name='WISE J004945 2', altitude_m=350_000.0, planet_radius_m=r_m,
+                    supercruise=True, hud_snap=_hud(cruise_dist='600km'),
+                    compass_snap=_cmp(in_front=True, el=-5.0), now_mono=4.0,
+                )
+                self.assertTrue(mon._descent_committed)
+
+                # 2. Steepening past DIVE_SLOPE_HOLD_MAX_DEG exits _in_dive_corridor while _descent_committed holds
+                geom_steep = compute_planetary_approach_geometry(135_000.0, 165.0, r_m)
+                assert geom_steep is not None
+                self.assertGreater(geom_steep.ship_dive_deg, DIVE_SLOPE_HOLD_MAX_DEG)
+                r_steep = mon.update(
+                    _orb(pitch=-40.0), body_name='WISE J004945 2', altitude_m=135_000.0, planet_radius_m=r_m,
+                    supercruise=True, hud_snap=_hud(cruise_dist='165km'),
+                    compass_snap=_cmp(in_front=True, el=-10.0), now_mono=6.0,
+                )
+                self.assertFalse(mon._in_dive_corridor)
+                self.assertTrue(mon._descent_committed)
+                self.assertFalse(r_steep.hold_level)
+
+                # 3. Crossing 150 km and 100 km while committed after ship_dive_deg > DIVE_SLOPE_HOLD_MAX_DEG:
+                #    neither planet:oc_dist nor planet:glide_prep may fire
+                for t_s, alt_m, dist_s in (
+                    (8.0, 115_000.0, '140km'),
+                    (10.0, 75_000.0, '92km'),
+                ):
+                    geom_step = compute_planetary_approach_geometry(alt_m, float(dist_s[:-2]), r_m)
+                    assert geom_step is not None
+                    self.assertGreater(geom_step.ship_dive_deg, DIVE_SLOPE_HOLD_MAX_DEG)
+                    res = mon.update(
+                        _orb(pitch=-40.0), body_name='WISE J004945 2', altitude_m=alt_m, planet_radius_m=r_m,
+                        supercruise=True, hud_snap=_hud(cruise_dist=dist_s),
+                        compass_snap=_cmp(in_front=True, el=-10.0), now_mono=t_s,
+                    )
+                    self.assertFalse(res.hold_level)
+                    self.assertFalse(any(k in ('planet:oc_dist', 'planet:glide_prep', 'planet:overhead') for _, _, k in res.alerts))
+
+                # 4. Even if _dive_prep_announced resets while still committed, re-entering prep slope
+                #    must not emit planet:glide_prep while active_dive_guidance is True
+                geom_reset = compute_planetary_approach_geometry(32_000.0, 130.0, r_m)
+                geom_prep = compute_planetary_approach_geometry(45_000.0, 95.0, r_m)
+                assert geom_reset is not None and geom_prep is not None
+                self.assertLess(geom_reset.ship_dive_deg, DIVE_PREP_RESET_SHIP_DEG)
+                self.assertGreaterEqual(geom_prep.ship_dive_deg, DIVE_PREP_SHIP_MIN_DEG)
+                self.assertLess(geom_prep.ship_dive_deg, DIVE_SLOPE_ENTER_MIN_DEG)
+
+                r_reset = mon.update(
+                    _orb(pitch=-40.0), body_name='WISE J004945 2', altitude_m=32_000.0, planet_radius_m=r_m,
+                    supercruise=True, hud_snap=_hud(cruise_dist='130km'),
+                    compass_snap=_cmp(in_front=True, el=-10.0), now_mono=12.0,
+                )
+                self.assertFalse(any(k in ('planet:oc_dist', 'planet:glide_prep') for _, _, k in r_reset.alerts))
+                r_prep_suppressed = mon.update(
+                    _orb(pitch=-40.0), body_name='WISE J004945 2', altitude_m=45_000.0, planet_radius_m=r_m,
+                    supercruise=True, hud_snap=_hud(cruise_dist='95km'),
+                    compass_snap=_cmp(in_front=True, el=-10.0), now_mono=14.0,
+                )
+                self.assertFalse(any(k in ('planet:oc_dist', 'planet:glide_prep') for _, _, k in r_prep_suppressed.alerts))
+
+                # 5. Passed approach milestones stay marked if the dive aborts and distance re-crosses 150/100 km
+                self.assertTrue({400.0, 300.0, 200.0, 150.0, 100.0}.issubset(mon._oc_dist_milestones_hit))
+                r_abort_155 = mon.update(
+                    _orb(pitch=0.0), body_name='WISE J004945 2', altitude_m=75_000.0, planet_radius_m=r_m,
+                    supercruise=True, hud_snap=_hud(cruise_dist='155km'),
+                    compass_snap=_cmp(in_front=True, el=-20.0), now_mono=16.0,
+                )
+                self.assertFalse(mon._descent_committed)
+                self.assertTrue(r_abort_155.hold_level)
+
+                for t_s, dist_s in ((18.0, '145km'), (20.0, '105km'), (22.0, '95km')):
+                    r_recross = mon.update(
+                        _orb(pitch=0.0), body_name='WISE J004945 2', altitude_m=75_000.0, planet_radius_m=r_m,
+                        supercruise=True, hud_snap=_hud(cruise_dist=dist_s),
+                        compass_snap=_cmp(in_front=True, el=-20.0), now_mono=t_s,
+                    )
+                    self.assertFalse(
+                        any(k == 'planet:oc_dist' for _, _, k in r_recross.alerts),
+                        msg=f'Unexpected planet:oc_dist replay at {dist_s} after dive abort: {r_recross.alerts}',
+                    )
+
 
 if __name__ == '__main__':
     unittest.main()

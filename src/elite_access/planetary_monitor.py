@@ -597,6 +597,10 @@ class PlanetaryFlightMonitor:
                     self._committed_dive_pitch_deg = None
             active_dive_guidance = bool(self._in_dive_corridor or self._descent_committed)
             hold_level = bool(in_oc_band and target_dist_km is not None and not active_dive_guidance)
+            if active_dive_guidance and target_dist_km is not None:
+                for dm in OC_APPROACH_MILESTONES_KM:
+                    if dm >= target_dist_km:
+                        self._oc_dist_milestones_hit.add(dm)
             if geom is not None and (
                 geom.target_occluded
                 or geom.ship_dive_deg < DIVE_PREP_RESET_SHIP_DEG
@@ -714,7 +718,7 @@ class PlanetaryFlightMonitor:
                     WARNING,
                     'planet:overhead',
                 ))
-            elif (not self._in_dive_corridor and not self._dive_prep_announced
+            elif (not active_dive_guidance and not self._dive_prep_announced
                   and geom is not None and geom.in_oc_band and not geom.target_occluded
                   and alt_m is not None and alt_m >= OC_MIN_DIVE_ALT_M
                   and geom.ship_dive_deg >= DIVE_PREP_SHIP_MIN_DEG
@@ -734,7 +738,7 @@ class PlanetaryFlightMonitor:
                     FOCUS,
                     'planet:glide_prep',
                 ))
-            elif (not self._in_dive_corridor and verbosity != 'quiet'
+            elif (not active_dive_guidance and verbosity != 'quiet'
                   and alt_m is not None and alt_m >= 30_000.0
                   and target_dist_km is not None and prev_dist_km is not None
                   and target_dist_km < prev_dist_km and compass_in_front is not False):
