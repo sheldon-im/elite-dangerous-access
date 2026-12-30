@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from native.core.compass_geometry import compass_lateral_arc_deg
+from native.core.compass_geometry import compass_display_horizontal_deg
 
 _UNSET = object()
 
@@ -173,8 +173,8 @@ def compute_align_pulse(
         elif orbital_pitch_deg is not None and orbital_pitch_deg <= -46.0:
             # Never push Orbital Cruise or Glide below -46 deg toward the -60 deg Too Steep drop limit.
             can_pitch = False
-    lat_deg = compass_lateral_arc_deg(az, el)
-    eff_yaw_deg = lat_deg if (not is_scoop and abs(el) >= 45.0) else az
+    lat_deg = compass_display_horizontal_deg(az, el)[0]
+    eff_yaw_deg = az if is_scoop else compass_display_horizontal_deg(az, el)[1]
     can_yaw = abs(eff_yaw_deg) > axis_dz and abs(eff_yaw_deg) <= yaw_limit
 
     if orbital_active:

@@ -168,6 +168,85 @@ class HighElevationLateralMathTests(unittest.TestCase):
         self.assertEqual(p_yaw[0], 'yaw_right')
         self.assertLessEqual(p_yaw[1], 0.16)
 
+    def test_compass_display_horizontal_smooth_blend_and_guards(self):
+        # Dense sweep across 30.0..60.0 deg in 0.25 deg steps: no step discontinuity around 45 deg
+        prev_h = None
+        for step in range(120, 241):
+            el = step * 0.25
+            _lat, h_deg = compass_display_horizontal_deg(60.0, el)
+            if prev_h is not None:
+                self.assertLess(abs(h_deg - prev_h), 1.0, msg=f'step jump at el={el}')
+            prev_h = h_deg
+
+        # Bounded delta directly across 44.9 -> 45.1 deg
+        _lat_lo, h_44_9 = compass_display_horizontal_deg(60.0, 44.9)
+        _lat_hi, h_45_1 = compass_display_horizontal_deg(60.0, 45.1)
+        self.assertLess(abs(h_45_1 - h_44_9), 1.0)
+
+        # Endpoints: <= 35 deg preserves planar azimuth; >= 55 deg equals true lateral arc
+        for el in (-35.0, -30.0, 0.0, 30.0, 35.0):
+            _lat, disp = compass_display_horizontal_deg(60.0, el)
+            self.assertEqual(disp, 60.0)
+        for el in (-60.0, -55.0, 55.0, 60.0):
+            lat, disp = compass_display_horizontal_deg(60.0, el)
+            self.assertEqual(disp, lat)
+
+        # Step fallback when band_half_width_deg <= 0
+        _lat_step_lo, step_lo = compass_display_horizontal_deg(60.0, 44.9, band_half_width_deg=0.0)
+        lat_step_hi, step_hi = compass_display_horizontal_deg(60.0, 45.0, band_half_width_deg=0.0)
+        self.assertEqual(step_lo, 60.0)
+        self.assertEqual(step_hi, lat_step_hi)
+
+        # Sign symmetry across (+-az, +-el)
+        for az, el in ((60.0, 40.0), (60.0, 45.0), (60.0, 50.0), (30.0, 70.0)):
+            lat_pp, h_pp = compass_display_horizontal_deg(az, el)
+            lat_np, h_np = compass_display_horizontal_deg(-az, el)
+            lat_pn, h_pn = compass_display_horizontal_deg(az, -el)
+            self.assertAlmostEqual(lat_np, -lat_pp, places=12)
+            self.assertAlmostEqual(h_np, -h_pp, places=12)
+            self.assertAlmostEqual(lat_pn, lat_pp, places=12)
+            self.assertAlmostEqual(h_pn, h_pp, places=12)
+
+        # Finite and bool guards return safe (0.0, 0.0)
+        for bad_az, bad_el in (
+            (float('nan'), 45.0),
+            (45.0, float('nan')),
+            (float('inf'), 45.0),
+            (45.0, float('-inf')),
+            (True, 45.0),
+            (45.0, False),
+        ):
+            self.assertEqual(compass_display_horizontal_deg(bad_az, bad_el), (0.0, 0.0))
+            self.assertEqual(compass_lateral_arc_deg(bad_az, bad_el), 0.0)
+
+    def test_compass_align_assist_continuous_across_45_deg(self):
+        # Smooth yaw pulse across 44.9 -> 45.1 deg (no sudden jump at 45 deg)
+        def _snap(az: float, el: float, *, source: str = 'compass') -> CompassSnapshot:
+            el_r = math.radians(el)
+            az_r = math.radians(az)
+            vx = math.cos(el_r) * math.sin(az_r)
+            vy = math.cos(el_r) * math.cos(az_r)
+            vz = math.sin(el_r)
+            off = math.degrees(math.acos(max(-1.0, min(1.0, vy))))
+            return CompassSnapshot(
+                active=True, in_front=True, prev_dir=1,
+                vector=(vx, vy, vz), azimuth_deg=az, elevation_deg=el,
+                off_axis_deg=off, aligned=False, validated=True, source=source,
+            )
+
+        p_lo = compute_align_pulse(_snap(25.0, 44.9), orbital_active=True)
+        p_hi = compute_align_pulse(_snap(25.0, 45.1), orbital_active=True)
+        self.assertIsNotNone(p_lo)
+        self.assertIsNotNone(p_hi)
+        self.assertEqual(p_lo[0], 'yaw_right')
+        self.assertEqual(p_hi[0], 'yaw_right')
+        self.assertLessEqual(abs(p_hi[1] - p_lo[1]), 0.01)
+
+        # Cargo scoop still preserves planar azimuth directly
+        p_scoop = compute_align_pulse(_snap(35.0, 60.0, source='cargo_scoop'), pitch_capture_deg=10.0)
+        self.assertIsNotNone(p_scoop)
+        self.assertEqual(p_scoop[0], 'yaw_right')
+
     def test_alignment_threshold_constants_are_unified_at_compass_align_enter_deg(self):
         self.assertEqual(ALIGN_ENTER_DEG, COMPASS_ALIGN_ENTER_DEG)
         # 6.0 deg off-axis is inside 6.5 deg unified cone -> ALL readers must agree aligned=True

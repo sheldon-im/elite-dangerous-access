@@ -830,7 +830,7 @@ class EnhancedBeaconSyncMixin:
                 if preserve_escape_vec
                 else (solution.guided_snapshot if solution.guided_snapshot is not None else raw_cmp)
             )
-            auto_pilot_pauses_beacon = bool(sca_now or glide_now or (docking_comp_now and not supercruise_now))
+            auto_pilot_pauses_beacon = bool(sca_now or (docking_comp_now and not supercruise_now))
             alt_ctx = ctx.get('altitude_m')
             rad_ctx = ctx.get('planet_radius_m')
             if not is_bg and callable(getattr(self, '_read_valid_state', None)):

@@ -1023,7 +1023,7 @@ class CelestialSafetyRuntimeTests(unittest.TestCase):
                 self.assertIsNone(al_ad.compasses[-1])
                 self.assertTrue(al_ad.contexts[-1]['suspended'])
 
-                # 3. Glide pause (beacon, align, countdown, normal_obstacle, soundscape)
+                # 3. Glide keeps spatial beacon & align active (soundscape/col_snap silent, -46 deg pitch guard active)
                 rt_gl, snd_gl, bc_gl, al_gl, _prox_gl, _d_gl, _r_gl = _make_runtime_worker(supercruise=False)
                 rt_gl._cached_enhanced_ctx['glide'] = True
                 rt_gl._cached_enhanced_ctx['near_planet'] = True
@@ -1046,9 +1046,9 @@ class CelestialSafetyRuntimeTests(unittest.TestCase):
                 self.assertIsNotNone(sol_gl)
                 self.assertFalse(sol_gl.detour_active)
                 self.assertEqual(snd_gl.colliders[-1][0], ())
-                self.assertIsNone(bc_gl.compasses[-1])
-                self.assertIsNone(al_gl.compasses[-1])
-                self.assertTrue(al_gl.contexts[-1]['suspended'])
+                self.assertIsNotNone(bc_gl.compasses[-1])
+                self.assertIsNotNone(al_gl.compasses[-1])
+                self.assertFalse(al_gl.contexts[-1]['suspended'])
                 self.assertTrue(al_gl.contexts[-1]['glide_mode'])
 
                 # Glide -46 deg pitch-down guard & ManeuverCoachingMonitor suppression
@@ -1436,6 +1436,85 @@ class CelestialSafetyRuntimeTests(unittest.TestCase):
                 cb_el = bc_cb.compasses[-1].elevation_deg
                 self.assertEqual(main_el, 0.0)
                 self.assertEqual(cb_el, 0.0)
+
+    def test_orbital_station_behind_planet_detour_and_impact_emergency_ko_en(self) -> None:
+        from elite_access.celestial_safety import TargetIntent
+        from native.core.location_types import LT_TYPE_CORIOLIS_STARPORT
+
+        planet_ahead = _sphere(0.0, 0.0, 1.8, 0.65, is_hazard=False, is_danger_rgba=False, body_class='planet')
+        off_axis_star = _sphere(1.5, 0.0, 1.0, 0.30, is_hazard=True, is_danger_rgba=True, body_class='star')
+        rad_planet_only = RadarSnapshot(visible=True, spheres=(planet_ahead,))
+        rad_planet = RadarSnapshot(visible=True, spheres=(off_axis_star, planet_ahead))
+        nav_coriolis = ShipNavTargetView(
+            locked_target_id=42,
+            target_type_code=LT_TYPE_CORIOLIS_STARPORT,
+            target_type_name='orbis_ocellus_starport',
+            target_name='Obscured Coriolis',
+            body_address=(12 << 55) | 111222333,
+            distance_m=120_000.0,
+        )
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                # 1. Orbital station in front of non-danger planet (not obscured, no impact) -> CLEAR.
+                rt_front, _snd_f, _bc_f, _al_f, _prox_f, _d_f, _r_f = _make_runtime_worker(
+                    rad_snap=rad_planet_only, supercruise=True, heat_pct=45.0,
+                )
+                rt_front._cached_enhanced_ctx['dest_name'] = 'Obscured Coriolis'
+                rt_front._latest_ship_state_snapshot = lambda: SimpleNamespace(
+                    physics=None, nav_target=nav_coriolis, best_speed_m_s=30_000.0,
+                )
+                sol_front = rt_front._evaluate_enhanced_beacon(compass_snap=_compass_ahead(), enqueue_speech=True)
+                self.assertIsNotNone(sol_front)
+                self.assertEqual(rt_front._latest_celestial_situation.target_intent, TargetIntent.ORBITAL_STATION_APPROACH)
+                self.assertTrue(rt_front._latest_celestial_situation.is_intended_body)
+                self.assertEqual(rt_front._latest_safety_decision.tier, SafetyTier.CLEAR)
+                self.assertFalse(sol_front.detour_active)
+
+                # 2. Station behind non-danger planet (target_obscured=True) -> planet_body detour + collider.
+                rt_obs, snd_o, bc_o, _al_o, _prox_o, _d_o, _r_o = _make_runtime_worker(
+                    rad_snap=rad_planet, supercruise=True, heat_pct=45.0,
+                )
+                rt_obs._cached_enhanced_ctx['dest_name'] = 'Obscured Coriolis'
+                rt_obs._latest_ship_state_snapshot = lambda: SimpleNamespace(
+                    physics=None, nav_target=nav_coriolis, best_speed_m_s=30_000.0,
+                )
+                rt_obs.star_avoidance.arm_target_obscured()
+                sol_obs = rt_obs._evaluate_enhanced_beacon(compass_snap=_compass_ahead(), enqueue_speech=True)
+                self.assertIsNotNone(sol_obs)
+                self.assertEqual(rt_obs._latest_celestial_situation.target_intent, TargetIntent.ORBITAL_STATION_APPROACH)
+                self.assertEqual(rt_obs._latest_celestial_situation.threat_body_class, 'planet')
+                self.assertFalse(rt_obs._latest_celestial_situation.is_intended_body)
+                self.assertTrue(rt_obs._latest_celestial_situation.target_obscured)
+                self.assertEqual(rt_obs._latest_safety_decision.tier, SafetyTier.ADVISORY_DETOUR)
+                self.assertEqual(rt_obs._latest_safety_decision.reason, 'target_obscured')
+                self.assertTrue(sol_obs.detour_active)
+                self.assertEqual(sol_obs.detour_kind, 'planet_body')
+                self.assertTrue(any(c.kind == 'planet_body' for c in sol_obs.colliders))
+                self.assertTrue(snd_o.colliders and any(c.kind == 'planet_body' for c in snd_o.colliders[-1][0]))
+                self.assertIsNotNone(bc_o.compasses[-1])
+                queued_obs = []
+                while not rt_obs._enhanced_speech_queue.empty():
+                    queued_obs.append(rt_obs._enhanced_speech_queue.get_nowait())
+                self.assertTrue(any(str(k).startswith('safety:') for _t, _p, k in queued_obs))
+
+                # 3. Impact warning on ORBITAL_STATION_APPROACH -> SafetyTier.EMERGENCY ('impact_warning').
+                rt_imp, _snd_i, _bc_i, _al_i, _prox_i, _d_i, _r_i = _make_runtime_worker(
+                    rad_snap=rad_planet, supercruise=True, heat_pct=45.0,
+                )
+                rt_imp._cached_enhanced_ctx['dest_name'] = 'Obscured Coriolis'
+                rt_imp._latest_ship_state_snapshot = lambda: SimpleNamespace(
+                    physics=None, nav_target=nav_coriolis, best_speed_m_s=30_000.0,
+                )
+                rt_imp._last_sc_impact_mono = time.monotonic()
+                sol_imp = rt_imp._evaluate_enhanced_beacon(compass_snap=_compass_ahead(), enqueue_speech=True)
+                self.assertIsNotNone(sol_imp)
+                self.assertEqual(rt_imp._latest_celestial_situation.target_intent, TargetIntent.ORBITAL_STATION_APPROACH)
+                self.assertFalse(rt_imp._latest_celestial_situation.is_intended_body)
+                self.assertEqual(rt_imp._latest_safety_decision.tier, SafetyTier.EMERGENCY)
+                self.assertEqual(rt_imp._latest_safety_decision.reason, 'impact_warning')
+                self.assertTrue(sol_imp.detour_active)
+                self.assertEqual(sol_imp.safety_tier, SafetyTier.EMERGENCY)
 
 
 if __name__ == '__main__':
