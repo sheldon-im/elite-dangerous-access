@@ -30,6 +30,8 @@ from .models import (
     parse_speed_lookahead_scale,
     ship_local_linear_velocity,
 )
+from .ring_guide import RingGuide
+from .ring_speech import apply_ring_detour_to_solution
 
 _MAX_TRANSITION_EVENTS = 8
 
@@ -39,9 +41,11 @@ class EnhancedBeaconRouter:
 
     def __init__(self, *, max_colliders: int = MAX_COLLIDER_EMITTERS) -> None:
         self._max_colliders = max(1, min(6, int(max_colliders)))
+        self._ring_guide = RingGuide()
         self.reset()
 
     def reset(self) -> None:
+        self._ring_guide.reset()
         self._detour_active = False
         self._detour_kind: str | None = None
         self._clear_since_mono: float | None = None
@@ -418,6 +422,8 @@ class EnhancedBeaconRouter:
         sco_active: bool = False,
         safety_decision: Any = None,
         safety_situation: Any = None,
+        nearby_rings: tuple[Any, ...] = (), nearby_bodies: tuple[Any, ...] = (),
+        body_physics: Any | None = None, ring_bypass: bool = False,
         now_mono: float | None = None,
     ) -> GuidedBeaconSolution:
         """Compute live 3D collider soundscape points and speed/TTC-scaled safe guide vector."""
@@ -563,9 +569,9 @@ class EnhancedBeaconRouter:
                 speed_too_fast_now=speed_too_fast_now,
                 nav_dist_now=nav_dist_now,
                 nav_eta_now=nav_eta_now,
-                heat_pct=heat_pct,
-                recent_jump_arrival=recent_jump_arrival,
-                now=now,
+                heat_pct=heat_pct, recent_jump_arrival=recent_jump_arrival, now=now,
+                nearby_rings=nearby_rings, nearby_bodies=nearby_bodies,
+                body_physics=body_physics, ring_bypass=ring_bypass,
             )
         has_left_col = any(c.position_unit[0] < -0.18 for c in colliders)
         has_right_col = any(c.position_unit[0] > 0.18 for c in colliders)
@@ -657,6 +663,7 @@ class EnhancedBeaconRouter:
             repulse_y += rep_vec[1] * weight
             repulse_z += rep_vec[2] * weight
 
+        was_ring_detour = bool(self._detour_active and self._detour_kind == 'ring_approach')
         was_detour = self._detour_active
         detour_entered = False
         path_just_cleared = False
@@ -698,7 +705,7 @@ class EnhancedBeaconRouter:
                 )
         else:
             detour_reason = None
-            if was_detour:
+            if was_detour and not was_ring_detour:
                 if safe_scooping and self._detour_kind == 'hazard_star':
                     self._detour_active = False
                     self._detour_kind = None
@@ -724,6 +731,9 @@ class EnhancedBeaconRouter:
                     else:
                         raw_guided = self._smoothed_vec if self._smoothed_vec is not None else base_goal
             else:
+                if was_ring_detour:
+                    self._detour_active = False
+                    self._detour_kind = None
                 self._clear_since_mono = None
                 self._committed_tangent = None
                 self._opposite_side_since_mono = None
@@ -794,7 +804,7 @@ class EnhancedBeaconRouter:
         if path_just_cleared:
             self._emit_transition('path_clear', **trans_ctx)
 
-        return GuidedBeaconSolution(
+        sol = GuidedBeaconSolution(
             colliders=tuple(colliders),
             guided_vector=guided_vec,
             guided_azimuth_deg=az,
@@ -819,3 +829,16 @@ class EnhancedBeaconRouter:
             detour_reason=(detour_reason if self._detour_active else None),
             detour_alert_chime=detour_alert_chime,
         )
+        sol = apply_ring_detour_to_solution(
+            self._ring_guide, sol, compass_snap=compass_snap, base_goal=base_goal, has_dest=has_dest,
+            nearby_rings=nearby_rings, nearby_bodies=nearby_bodies, body_physics=body_physics,
+            ring_bypass=ring_bypass, nav_dist_now=nav_dist_now,
+            allow_ring=bool(supercruise and (not self._detour_active or self._detour_kind == 'ring_approach')), now=now,
+        )
+        if sol.detour_kind == 'ring_approach' or (was_ring_detour and not detour_needed):
+            self._detour_active, self._detour_kind, self._smoothed_vec = sol.detour_active, sol.detour_kind, sol.guided_vector
+        if sol.detour_entered and not detour_entered:
+            self._emit_transition('detour_enter', **{**trans_ctx, 'detour_kind': sol.detour_kind, 'guided_az': sol.guided_azimuth_deg, 'guided_el': sol.guided_elevation_deg})
+        if sol.path_just_cleared and not path_just_cleared:
+            self._emit_transition('path_clear', **{**trans_ctx, 'detour_kind': 'ring_approach', 'guided_az': sol.guided_azimuth_deg, 'guided_el': sol.guided_elevation_deg})
+        return sol

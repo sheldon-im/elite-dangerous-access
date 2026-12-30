@@ -28,6 +28,7 @@ _HEAT_RESET_DT_S = 5.0
 _SCOOP_FULL_TANK_PCT = 99.5
 _SCOOP_GRACE_DURATION_S = 8.0
 _THREAT_IN_FRONT_MIN_UZ = 0.10
+_PHYS_MATCH_MIN_DOT = math.cos(math.radians(20.0))
 
 
 def _is_finite(val: Any) -> bool:
@@ -135,7 +136,174 @@ def _extract_sphere_metrics(sp: Any) -> dict[str, Any] | None:
         'is_danger_rgba': bool(getattr(sp, 'is_danger_rgba', False)),
         'is_hazard': bool(getattr(sp, 'is_hazard', False)),
         'body_name': _clean_text(getattr(sp, 'body_name', '')),
+        'phys_radius_m': None,
+        'phys_distance_m': None,
     }
+
+
+def _classes_compatible(cls_a: str, cls_b: str) -> bool:
+    if cls_a in ('unknown', 'other_celestial', '') or cls_b in ('unknown', 'other_celestial', ''):
+        return True
+    if cls_a in ('planet', 'moon') and cls_b in ('planet', 'moon'):
+        return True
+    return cls_a == cls_b
+
+
+def _valid_physical_radius_dist(radius_m: Any, distance_m: Any) -> tuple[float, float, float] | None:
+    if not (_is_finite(radius_m) and _is_finite(distance_m)):
+        return None
+    r, d = float(radius_m), float(distance_m)
+    if not (0.0 < r < d and r >= 1000.0):
+        return None
+    ang_deg = math.degrees(math.asin(min(1.0, r / d)))
+    return (r, d, ang_deg)
+
+
+def _metric_from_physical_body(
+    *,
+    dir_ruf: tuple[float, float, float],
+    radius_m: float,
+    distance_m: float,
+    ang_rad_deg: float,
+    body_class: str,
+    body_name: str,
+) -> dict[str, Any]:
+    uz = dir_ruf[2]
+    return {
+        'sphere': None,
+        'local_ruf': dir_ruf,
+        'uz': uz,
+        'in_front': uz > _THREAT_IN_FRONT_MIN_UZ,
+        'dist': min(1.0, max(0.05, radius_m / distance_m)),
+        'ang_rad_deg': ang_rad_deg,
+        'off_axis_deg': math.degrees(math.acos(max(-1.0, min(1.0, uz)))),
+        'body_class': body_class if body_class in ('star', 'planet', 'moon') else 'unknown',
+        'is_danger_rgba': False,
+        'is_hazard': (body_class == 'star'),
+        'body_name': body_name,
+        'phys_radius_m': radius_m,
+        'phys_distance_m': distance_m,
+    }
+
+
+def _enrich_metrics_with_physics(
+    metrics: list[dict[str, Any]],
+    *,
+    body_physics: Any = None,
+    nearby_bodies: tuple[Any, ...] = (),
+    synthesize_missing: bool = True,
+) -> list[dict[str, Any]]:
+    bp_vals = (
+        _valid_physical_radius_dist(
+            getattr(body_physics, 'radius_m', None),
+            getattr(body_physics, 'distance_m', None),
+        )
+        if body_physics is not None
+        else None
+    )
+    bp_class = (
+        'star'
+        if getattr(body_physics, 'is_star', False)
+        else ('planet' if getattr(body_physics, 'is_planet', False) else 'unknown')
+    ) if body_physics is not None else 'unknown'
+    bp_same_place = bool(getattr(body_physics, 'same_place', False)) if body_physics is not None else False
+    raw_bp_dir = getattr(body_physics, 'direction_ruf', None) if (body_physics is not None and bp_same_place) else None
+    bp_dir = (
+        _norm3((float(raw_bp_dir[0]), float(raw_bp_dir[1]), float(raw_bp_dir[2])))
+        if isinstance(raw_bp_dir, (tuple, list)) and len(raw_bp_dir) == 3
+        else None
+    )
+    bp_name = _clean_text(getattr(body_physics, 'name', '')) if body_physics is not None else ''
+    bp_cls_matches = sum(1 for m in metrics if _classes_compatible(m['body_class'], bp_class))
+
+    nb_entries: list[tuple[str, str, tuple[float, float, float], float, float, float]] = []
+    for nb in nearby_bodies:
+        nb_vals = _valid_physical_radius_dist(getattr(nb, 'radius_m', None), getattr(nb, 'distance_m', None))
+        raw_nb_dir = getattr(nb, 'direction_ruf', None)
+        if nb_vals is None or not isinstance(raw_nb_dir, (tuple, list)) or len(raw_nb_dir) != 3:
+            continue
+        nb_dir = _norm3((float(raw_nb_dir[0]), float(raw_nb_dir[1]), float(raw_nb_dir[2])))
+        if nb_dir is None:
+            continue
+        nb_cls = _clean_text(getattr(nb, 'kind', 'unknown')).casefold()
+        nb_name = _clean_text(getattr(nb, 'name', ''))
+        nb_entries.append((nb_cls, nb_name, nb_dir, *nb_vals))
+
+    for m in metrics:
+        matched = False
+        if bp_vals is not None and _classes_compatible(m['body_class'], bp_class):
+            if bp_dir is not None:
+                matched = _dot3(bp_dir, m['local_ruf']) >= _PHYS_MATCH_MIN_DOT
+            elif bp_name and m['body_name']:
+                matched = bp_name.casefold() == m['body_name'].casefold()
+            elif bp_cls_matches == 1 and (m['in_front'] or len(metrics) == 1):
+                matched = True
+            if matched:
+                m['phys_radius_m'], m['phys_distance_m'], m['ang_rad_deg'] = bp_vals
+                if m['body_class'] == 'unknown' and bp_class != 'unknown':
+                    m['body_class'] = bp_class
+                if not m['body_name'] and bp_name:
+                    m['body_name'] = bp_name
+                continue
+
+        best_nb: tuple[float, str, str, float, float, float] | None = None
+        for nb_cls, nb_name, nb_dir, nb_r, nb_d, nb_ang in nb_entries:
+            if not _classes_compatible(m['body_class'], nb_cls):
+                continue
+            d_val = _dot3(nb_dir, m['local_ruf'])
+            if d_val >= _PHYS_MATCH_MIN_DOT and (best_nb is None or d_val > best_nb[0]):
+                best_nb = (d_val, nb_cls, nb_name, nb_r, nb_d, nb_ang)
+        if best_nb is not None:
+            _, nb_cls, nb_name, nb_r, nb_d, nb_ang = best_nb
+            m['phys_radius_m'], m['phys_distance_m'], m['ang_rad_deg'] = nb_r, nb_d, nb_ang
+            if m['body_class'] == 'unknown' and nb_cls in ('star', 'planet', 'moon'):
+                m['body_class'] = nb_cls
+            if not m['body_name'] and nb_name:
+                m['body_name'] = nb_name
+
+    if synthesize_missing:
+        if bp_vals is not None and bp_dir is not None:
+            bp_r, bp_d, bp_ang = bp_vals
+            has_match = any(
+                _classes_compatible(m['body_class'], bp_class) and _dot3(bp_dir, m['local_ruf']) >= _PHYS_MATCH_MIN_DOT
+                for m in metrics
+            )
+            if not has_match and (bp_ang >= 3.0 or bp_d <= 20.0 * bp_r):
+                metrics.append(_metric_from_physical_body(
+                    dir_ruf=bp_dir, radius_m=bp_r, distance_m=bp_d, ang_rad_deg=bp_ang,
+                    body_class=bp_class, body_name=bp_name,
+                ))
+        for nb_cls, nb_name, nb_dir, nb_r, nb_d, nb_ang in nb_entries:
+            has_match = any(
+                _classes_compatible(m['body_class'], nb_cls) and _dot3(nb_dir, m['local_ruf']) >= _PHYS_MATCH_MIN_DOT
+                for m in metrics
+            )
+            if not has_match and (nb_ang >= 3.0 or nb_d <= 20.0 * nb_r):
+                metrics.append(_metric_from_physical_body(
+                    dir_ruf=nb_dir, radius_m=nb_r, distance_m=nb_d, ang_rad_deg=nb_ang,
+                    body_class=nb_cls, body_name=nb_name,
+                ))
+    return metrics
+
+
+def _is_physically_blocking(
+    m: dict[str, Any],
+    *,
+    target_local_ruf: tuple[float, float, float] | None,
+    target_dist_m: float | None,
+    target_intent: TargetIntent,
+) -> bool:
+    if target_intent == TargetIntent.SURFACE_LANDING:
+        return False
+    r_m = m.get('phys_radius_m')
+    d_m = m.get('phys_distance_m')
+    if r_m is None or d_m is None or target_dist_m is None or target_local_ruf is None or not m['in_front']:
+        return False
+    along = d_m * _dot3(m['local_ruf'], target_local_ruf)
+    if along <= 0.0 or target_dist_m <= along:
+        return False
+    perp = math.sqrt(max(0.0, d_m * d_m - along * along))
+    return perp <= 1.05 * r_m
 
 
 def _select_threat_sphere(
@@ -148,8 +316,18 @@ def _select_threat_sphere(
     heat_pct: float | None,
     target_obscured: bool = False,
     impact_warning: bool = False,
+    body_physics: Any = None,
+    nearby_bodies: tuple[Any, ...] = (),
+    target_dist_m: float | None = None,
+    synthesize_missing: bool = True,
 ) -> dict[str, Any] | None:
     metrics = [m for m in (_extract_sphere_metrics(sp) for sp in spheres) if m is not None]
+    _enrich_metrics_with_physics(
+        metrics,
+        body_physics=body_physics,
+        nearby_bodies=nearby_bodies,
+        synthesize_missing=synthesize_missing,
+    )
     if not metrics:
         return None
     if len(metrics) == 1:
@@ -162,11 +340,19 @@ def _select_threat_sphere(
         bcls = m['body_class']
         in_front = m['in_front']
         is_danger = m['is_danger_rgba'] or m['is_hazard']
+        phys_block = _is_physically_blocking(
+            m,
+            target_local_ruf=target_local_ruf,
+            target_dist_m=target_dist_m,
+            target_intent=target_intent,
+        )
         if hot_now and (bcls == 'star' or m['is_danger_rgba']):
             prio = 0 if in_front else 1
         elif orbital_surface and not hot_now and bcls in ('planet', 'moon') and in_front:
             prio = 0
-        elif target_local_ruf is not None and in_front and (bcls == 'star' or is_danger or target_obscured or impact_warning):
+        elif target_local_ruf is not None and in_front and (
+            bcls == 'star' or is_danger or target_obscured or impact_warning or phys_block
+        ):
             sep = _angle_deg(target_local_ruf, m['local_ruf'])
             prio = 0 if sep <= (m['ang_rad_deg'] + 10.0) else (1 if is_danger else 2)
         elif in_front and (bcls == 'star' or is_danger):
@@ -384,6 +570,8 @@ class CelestialSituationBuilder:
             self._obscured_planet_active = False
 
         target_local_ruf = _extract_target_local_ruf(inp.compass_snap)
+        raw_nt_dist = getattr(nt, 'best_distance_m', None) if nt is not None else None
+        nt_dist_m = float(raw_nt_dist) if _is_finite(raw_nt_dist) and float(raw_nt_dist) > 0.0 else None
         radar_visible = bool(inp.radar_snap is not None and getattr(inp.radar_snap, 'visible', False))
         spheres = tuple(getattr(inp.radar_snap, 'spheres', ()) or ()) if radar_visible else ()
         threat_m = _select_threat_sphere(
@@ -395,6 +583,10 @@ class CelestialSituationBuilder:
             heat_pct=heat_val,
             target_obscured=bool(inp.target_obscured or self._obscured_planet_active),
             impact_warning=bool(inp.impact_warning),
+            body_physics=inp.body_physics,
+            nearby_bodies=tuple(inp.nearby_bodies or ()),
+            target_dist_m=nt_dist_m,
+            synthesize_missing=not (inp.docked or inp.landed or inp.hyperspace),
         )
 
         threat_present = threat_m is not None
@@ -422,10 +614,21 @@ class CelestialSituationBuilder:
         else:
             threat_clearance_deg = 180.0
 
+        physical_obscured = bool(
+            threat_m is not None
+            and _is_physically_blocking(
+                threat_m,
+                target_local_ruf=target_local_ruf,
+                target_dist_m=nt_dist_m,
+                target_intent=target_intent,
+            )
+        )
+        effective_inp_obscured = bool(inp.target_obscured or physical_obscured)
+
         if not obscured_phase_blocked:
-            if inp.target_obscured and threat_present and threat_in_front and threat_body_class in ('planet', 'moon'):
+            if effective_inp_obscured and threat_present and threat_in_front and threat_body_class in ('planet', 'moon'):
                 self._obscured_planet_active = True
-            elif not inp.target_obscured and self._obscured_planet_active:
+            elif not effective_inp_obscured and self._obscured_planet_active:
                 still_blocking_planet = bool(
                     threat_present
                     and threat_in_front
@@ -482,7 +685,7 @@ class CelestialSituationBuilder:
                 and threat_body_class in ('planet', 'moon')
                 and not threat_is_danger_rgba
                 and in_cone
-                and not inp.target_obscured
+                and not effective_inp_obscured
                 and not inp.impact_warning
             ):
                 is_intended_body = True
@@ -495,7 +698,7 @@ class CelestialSituationBuilder:
             and (threat_body_class == 'star' or threat_is_hazard or threat_is_danger_rgba)
             and target_sep_deg <= (threat_ang_rad_deg + 4.0)
         )
-        target_obscured = bool(inp.target_obscured or geometric_obscured)
+        target_obscured = bool(effective_inp_obscured or geometric_obscured)
 
         return CelestialSituation(
             now_mono=now,

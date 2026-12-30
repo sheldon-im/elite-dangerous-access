@@ -1553,6 +1553,102 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
         finally:
             hb.close()
 
+    def test_planetary_body_physics_horizon_arrival_angle_and_nav_speed_fallback_ko_en(self):
+        import math
+        from elite_access.planetary_body_physics import (
+            arrival_angle_deg,
+            evaluate_planetary_body_physics,
+            horizon_distance_m,
+            is_target_beyond_horizon,
+        )
+        from native.hubs.ship_state.views import ShipBodyPhysicsView, ShipNavTargetView
+
+        r_m = 1_314_723.0
+        h_m = 60_000.0
+        expected_hor = math.sqrt((r_m + h_m) ** 2 - r_m ** 2)
+        self.assertAlmostEqual(horizon_distance_m(r_m, h_m), expected_hor, places=1)
+        self.assertEqual(horizon_distance_m(0.0, h_m), 0.0)
+        self.assertEqual(horizon_distance_m(r_m, -10.0), 0.0)
+
+        # At exact horizon distance, arrival_angle_deg is ~0 deg; beyond horizon it is negative
+        self.assertAlmostEqual(arrival_angle_deg(r_m, h_m, expected_hor), 0.0, delta=0.1)
+        self.assertGreater(arrival_angle_deg(r_m, h_m, 100_000.0), 30.0)
+        self.assertLess(arrival_angle_deg(r_m, h_m, expected_hor * 1.3), 0.0)
+        self.assertTrue(is_target_beyond_horizon(r_m, h_m, expected_hor * 1.1))
+        self.assertFalse(is_target_beyond_horizon(r_m, h_m, 100_000.0))
+
+        bp = ShipBodyPhysicsView(
+            name='EQ Pegasi B 2',
+            distance_m=r_m + 38_000.0,
+            radius_m=r_m,
+            is_planet=True,
+            same_place=True,
+            direction_ruf=(0.0, 0.0, 1.0),
+        )
+        nt_fast = ShipNavTargetView(
+            locked_target_id=5,
+            target_name='Surface Port',
+            distance_m=70_000.0,
+            cruise_approach_active=True,
+            cruise_dist_m=70_000.0,
+            cruise_speed_m_s=5_200.0,  # 5.20 km/s (> 4.695 km/s cap at 38 km)
+        )
+        assess = evaluate_planetary_body_physics(
+            body_physics=bp,
+            nav_target=nt_fast,
+            altitude_m=38_000.0,
+            supercruise=True,
+        )
+        self.assertAlmostEqual(assess.radius_m or 0.0, r_m, places=1)
+        self.assertAlmostEqual(assess.cruise_speed_kms or 0.0, 5.20, places=3)
+        self.assertGreater(assess.arrival_deg or 0.0, 25.0)
+        self.assertFalse(assess.beyond_horizon)
+
+        for lang, expected_hor_tok, expected_over_tok in (
+            ('ko', '수평선 거리', '하강 과속'),
+            ('en', 'horizon distance', 'Descent too fast'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                mon = PlanetaryFlightMonitor()
+                # Seed without speed_text or hud distance; relies on body_physics + nav_target
+                r_seed = mon.update(
+                    _orb(pitch=0.0),
+                    body_name='EQ Pegasi B 2',
+                    altitude_m=100_000.0,
+                    supercruise=True,
+                    hud_snap=_hud(cruise_dist=None, speed=None),
+                    compass_snap=_cmp(in_front=True, el=-20.0),
+                    body_physics=bp,
+                    nav_target=ShipNavTargetView(
+                        locked_target_id=5,
+                        target_name='Surface Port',
+                        cruise_approach_active=True,
+                        cruise_dist_m=600_000.0,
+                        cruise_speed_m_s=3_000.0,
+                    ),
+                    now_mono=0.0,
+                )
+                self.assertIsNotNone(r_seed.horizon_distance_m)
+                self.assertIsNotNone(r_seed.arrival_angle_deg)
+                self.assertIn(expected_hor_tok, (r_seed.horizon_cue or '').lower())
+
+                # Nose down at 38km with missing hud_snap.speed_text -> nav_target 5.20 km/s triggers drp_overspeed!
+                r_fast = mon.update(
+                    _orb(pitch=-35.0),
+                    body_name='EQ Pegasi B 2',
+                    altitude_m=38_000.0,
+                    supercruise=True,
+                    hud_snap=_hud(cruise_dist=None, speed=None),
+                    compass_snap=_cmp(in_front=True, el=-35.0),
+                    body_physics=bp,
+                    nav_target=nt_fast,
+                    now_mono=2.0,
+                )
+                self.assertTrue(
+                    any(k == 'planet:drp_overspeed' and expected_over_tok in txt for txt, _, k in r_fast.alerts),
+                    msg=f'Expected drp_overspeed in {r_fast.alerts}',
+                )
+
 
 if __name__ == '__main__':
     unittest.main()

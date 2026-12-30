@@ -176,6 +176,8 @@ class SafetySituationInput:
     dashboard_open: bool = False
     docking_computer_active: bool = False
     compass_mode: int | None = None
+    body_physics: Any = None
+    nearby_bodies: tuple[Any, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -231,3 +231,37 @@ def format_duration_short(seconds: float, *, lang: str | None = None) -> str:
     if is_korean(lang):
         return f'{hrs}시간 {rem_min}분'
     return f'{plural_en(hrs, "hour")} {plural_en(rem_min, "minute")}'
+
+
+def format_ring_guidance_cue(
+    event: str,
+    *,
+    ring_name: str | None = None,
+    slant: bool = False,
+    lang: str | None = None,
+) -> str:
+    """Format bilingual KO/EN coaching text for 3D planetary ring guidance events."""
+    clean_name = ring_name.strip() if isinstance(ring_name, str) and '\0' not in ring_name else ''
+    label = clean_name or pick('고리', 'Ring', lang=lang)
+    if event == 'away':
+        return t(
+            '{ring}, 행성 근접, 비콘이 먼저 행성에서 멀어지도록 안내',
+            '{ring} blocking path, too close to planet, beacon guiding you away first',
+            ring=label,
+            lang=lang,
+        )
+    if event == 'around':
+        if slant:
+            return t(
+                '{ring} 진입을 위해 비콘이 경사 경로로 우회 안내',
+                '{ring} approach, beacon guiding above ring for slanted entry',
+                ring=label,
+                lang=lang,
+            )
+        return t(
+            '{ring} 길을 막음, 비콘이 우회 안내',
+            '{ring} in the way, beacon guiding you around it',
+            ring=label,
+            lang=lang,
+        )
+    return pick('경로 개방, 고리 통과 가능', 'Path clear, clear of ring', lang=lang)

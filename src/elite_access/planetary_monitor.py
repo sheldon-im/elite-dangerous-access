@@ -24,6 +24,7 @@ from typing import Any
 from .combat_arbiter import format_bound_action
 from .flight_monitor import parse_distance_km, parse_speed_kms
 from .i18n import pick, t
+from .planetary_body_physics import evaluate_planetary_body_physics, format_horizon_coaching_cue
 from .planetary_geometry import (
     DIVE_PREP_RESET_SHIP_DEG,
     DIVE_PREP_RESET_SURFACE_DEG,
@@ -78,6 +79,9 @@ class PlanetaryCueResult:
     hold_level: bool = False
     target_pitch_deg: float = 0.0
     pitch_band: tuple[float, float] | None = None
+    horizon_distance_m: float | None = None
+    arrival_angle_deg: float | None = None
+    horizon_cue: str | None = None
 
 
 def drp_overspeed_limit_kms(altitude_m: float) -> float:
@@ -225,6 +229,8 @@ class PlanetaryFlightMonitor:
         verbosity: str = 'normal',
         now_mono: float | None = None,
         bindings: Mapping[str, Any] | None = None,
+        body_physics: Any | None = None,
+        nav_target: Any | None = None,
     ) -> PlanetaryCueResult:
         if docked or landed:
             self.reset()
@@ -310,6 +316,15 @@ class PlanetaryFlightMonitor:
             if isinstance(raw_thr, (int, float)) and not isinstance(raw_thr, bool) and math.isfinite(raw_thr):
                 throttle_desired = float(raw_thr)
         target_dist_km = parse_distance_km(raw_dist) if raw_dist else None
+        phys = evaluate_planetary_body_physics(
+            body_physics=body_physics, nav_target=nav_target, altitude_m=alt_m, planet_radius_m=planet_radius_m,
+            target_dist_m=(target_dist_km * 1000.0 if target_dist_km is not None else None), supercruise=supercruise,
+        )
+        alt_m = alt_m if alt_m is not None else phys.height_m
+        planet_radius_m = phys.radius_m if phys.radius_m is not None else planet_radius_m
+        if target_dist_km is None and phys.distance_m is not None:
+            target_dist_km = phys.distance_m / 1000.0
+        horizon_cue = format_horizon_coaching_cue(phys)
 
         compass_in_front = None
         compass_el = None
@@ -319,7 +334,7 @@ class PlanetaryFlightMonitor:
             if isinstance(el_v, (int, float)) and math.isfinite(el_v):
                 compass_el = float(el_v)
 
-        clean_body = body_name.strip() if isinstance(body_name, str) and body_name.strip() else None
+        clean_body = body_name.strip() if isinstance(body_name, str) and body_name.strip() else (phys.body_name or None)
         body_key = clean_body or '__planet__'
 
         # 1. Surface gravity briefing (once per body; never repeat or double words on transient None)
@@ -439,11 +454,9 @@ class PlanetaryFlightMonitor:
                 init_target_pitch = 0.0
                 init_pitch_band = None
             return PlanetaryCueResult(
-                alerts=tuple(alerts),
-                terrain_ready_chime=False,
-                hold_level=init_hold_level,
-                target_pitch_deg=init_target_pitch,
-                pitch_band=init_pitch_band,
+                alerts=tuple(alerts), terrain_ready_chime=False, hold_level=init_hold_level,
+                target_pitch_deg=init_target_pitch, pitch_band=init_pitch_band,
+                horizon_distance_m=phys.horizon_m, arrival_angle_deg=phys.arrival_deg, horizon_cue=horizon_cue,
             )
 
         prev_alt = self._prev_alt_m
@@ -755,6 +768,8 @@ class PlanetaryFlightMonitor:
 
             # DRP overspeed guard before dropping out of Orbital Cruise
             sc_speed_kms = parse_speed_kms(getattr(hud_snap, 'speed_text', None)) if hud_snap is not None else None
+            if sc_speed_kms is None:
+                sc_speed_kms = phys.cruise_speed_kms
             if (sc_speed_kms is not None and alt_m is not None
                     and 0.0 < alt_m <= DRP_OVERSPEED_MAX_ALT_M
                     and pitch_deg is not None and pitch_deg <= -10.0
@@ -1107,9 +1122,7 @@ class PlanetaryFlightMonitor:
             pitch_band = None
 
         return PlanetaryCueResult(
-            alerts=tuple(alerts),
-            terrain_ready_chime=terrain_chime,
-            hold_level=hold_level,
-            target_pitch_deg=target_pitch_deg,
-            pitch_band=pitch_band,
+            alerts=tuple(alerts), terrain_ready_chime=terrain_chime, hold_level=hold_level,
+            target_pitch_deg=target_pitch_deg, pitch_band=pitch_band,
+            horizon_distance_m=phys.horizon_m, arrival_angle_deg=phys.arrival_deg, horizon_cue=horizon_cue,
         )

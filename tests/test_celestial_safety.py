@@ -1749,6 +1749,130 @@ class CelestialSafetyTests(unittest.TestCase):
         self.assertTrue(dec_imp.detour_active)
         self.assertTrue(dec_imp.override_beacon_target)
 
+    def test_20_physical_body_radius_overrides_unscaled_radar_sphere_and_falls_back(self) -> None:
+        from native.hubs.ship_state.views import NearbyBodyView, ShipBodyPhysicsView
+
+        # @oasis1701's 13 deg visual RadarSphere vs 46 deg true physical planet (R=1,438,680m at D=2,000,000m)
+        # Ship points at station (0, 0, 1); planet is 30 deg to the left (-sin 30, 0, cos 30).
+        unscaled_planet = _mk_sphere(
+            -math.sin(math.radians(30.0)), 0.0, math.cos(math.radians(30.0)),
+            radius=math.sin(math.radians(13.0)),
+            body_class='planet',
+            is_danger_rgba=False,
+        )
+        nav_station = ShipNavTargetView(
+            locked_target_id=201,
+            target_name='Far Coriolis',
+            target_type_code=LT_TYPE_CORIOLIS_STARPORT,
+            body_address=((12 & 0x1FF) << 55) | _SYS_A,
+            distance_m=5_000_000.0,
+            compass_mode=8,
+        )
+        cmp_ahead = _mk_compass(0.0, 0.0, 1.0)
+
+        # 1. Legacy fallback (no body_physics / nearby_bodies): uses 13 deg RadarSphere radius -> clearance ~ +17 deg
+        sit_legacy, dec_legacy = self._eval_one(
+            SafetySituationInput(
+                now_mono=1.0,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=False,
+                system_address=_SYS_A,
+                nav_target=nav_station,
+                radar_snap=_mk_radar(unscaled_planet),
+                compass_snap=cmp_ahead,
+            )
+        )
+        self.assertAlmostEqual(sit_legacy.threat_angular_radius_deg, 13.0, delta=0.3)
+        self.assertAlmostEqual(sit_legacy.threat_clearance_deg, 17.0, delta=0.5)
+        self.assertEqual(dec_legacy.tier, SafetyTier.CLEAR)
+        self.assertFalse(dec_legacy.detour_active)
+
+        # 2. Live ShipBodyPhysicsView (same_place=True, 46 deg angular radius) overrides 13 deg sphere -> detours!
+        phys_planet = ShipBodyPhysicsView(
+            captured_mono=1.0,
+            name='Big World',
+            distance_m=2_000_000.0,
+            radius_m=math.sin(math.radians(46.0)) * 2_000_000.0,
+            is_planet=True,
+            is_star=False,
+            same_place=True,
+            direction_ruf=(-math.sin(math.radians(30.0)), 0.0, math.cos(math.radians(30.0))),
+            body_id=12,
+        )
+        for lang in ('ko', 'en'):
+            with self.subTest(source='body_physics', lang=lang), use_language(lang):
+                sit_phys, dec_phys = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=1.0,
+                        supercruise=True,
+                        beacon_active=True,
+                        target_obscured=False,
+                        system_address=_SYS_A,
+                        nav_target=nav_station,
+                        radar_snap=_mk_radar(unscaled_planet),
+                        compass_snap=cmp_ahead,
+                        body_physics=phys_planet,
+                    )
+                )
+                self.assertAlmostEqual(sit_phys.threat_angular_radius_deg, 46.0, delta=0.3)
+                self.assertAlmostEqual(sit_phys.threat_clearance_deg, -16.0, delta=0.5)
+                self.assertTrue(sit_phys.target_obscured)
+                self.assertFalse(sit_phys.is_intended_body)
+                self.assertEqual(dec_phys.tier, SafetyTier.ADVISORY_DETOUR)
+                self.assertTrue(dec_phys.detour_active)
+                self.assertTrue(dec_phys.override_beacon_target)
+
+        # 3. NearbyBodyView also overrides 13 deg RadarSphere and detects blocking body even without radar spheres
+        nb_planet = NearbyBodyView(
+            body_id=12,
+            name='Big World',
+            kind='planet',
+            radius_m=math.sin(math.radians(46.0)) * 2_000_000.0,
+            distance_m=2_000_000.0,
+            direction_ruf=(-math.sin(math.radians(30.0)), 0.0, math.cos(math.radians(30.0))),
+        )
+        sit_nb, dec_nb = self._eval_one(
+            SafetySituationInput(
+                now_mono=1.0,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=False,
+                system_address=_SYS_A,
+                nav_target=nav_station,
+                radar_snap=None,
+                compass_snap=cmp_ahead,
+                nearby_bodies=(nb_planet,),
+            )
+        )
+        self.assertTrue(sit_nb.threat_present)
+        self.assertAlmostEqual(sit_nb.threat_angular_radius_deg, 46.0, delta=0.3)
+        self.assertTrue(sit_nb.target_obscured)
+        self.assertEqual(dec_nb.tier, SafetyTier.ADVISORY_DETOUR)
+        self.assertTrue(dec_nb.detour_active)
+
+        # 4. Invalid physical radius/distance (0 or radius >= distance) falls back cleanly to RadarSphere
+        bad_phys = ShipBodyPhysicsView(
+            distance_m=1_000_000.0,
+            radius_m=1_500_000.0,
+            is_planet=True,
+            same_place=True,
+            direction_ruf=(-math.sin(math.radians(30.0)), 0.0, math.cos(math.radians(30.0))),
+        )
+        sit_fb, _ = self._eval_one(
+            SafetySituationInput(
+                now_mono=1.0,
+                supercruise=True,
+                beacon_active=True,
+                system_address=_SYS_A,
+                nav_target=nav_station,
+                radar_snap=_mk_radar(unscaled_planet),
+                compass_snap=cmp_ahead,
+                body_physics=bad_phys,
+            )
+        )
+        self.assertAlmostEqual(sit_fb.threat_angular_radius_deg, 13.0, delta=0.3)
+
 
 if __name__ == '__main__':
     unittest.main()
