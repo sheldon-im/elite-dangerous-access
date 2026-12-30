@@ -258,9 +258,9 @@ class DashboardTacticalSyncMixin:
                 and not ui_live_for_cancel
             )
             if vehicle_ctx == 'on_foot':
-                from ..onfoot_align_assist import resolve_onfoot_move_vks
+                from ..onfoot_steering import resolve_onfoot_repeat_vks
                 flight_repeat_active = base_repeat_safe
-                axis_vks = resolve_onfoot_move_vks(self.bindings)
+                axis_vks = resolve_onfoot_repeat_vks(self.bindings)
             else:
                 flight_repeat_active = bool(
                     base_repeat_safe
@@ -273,9 +273,17 @@ class DashboardTacticalSyncMixin:
                     if hasattr(self, '_resolve_flight_axis_vks')
                     else frozenset()
                 )
+            hard_repeat_exit = bool(
+                (not in_game_now)
+                or (not is_fg)
+                or gui_focus not in (None, 0)
+                or dash_open
+                or ui_text_input
+            )
             self.dashboard_gate.configure_flight_repeat_filter(
                 active=flight_repeat_active,
                 axis_vks=axis_vks,
+                debounce_s=(0.0 if hard_repeat_exit else 0.150),
             )
 
         sync_fss = getattr(self, '_sync_fss', None)

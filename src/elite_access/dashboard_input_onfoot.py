@@ -9,6 +9,7 @@ VK_PRIOR = 0x21  # PageUp
 VK_NEXT = 0x22   # PageDown
 VK_END = 0x23
 VK_HOME = 0x24
+_VK_LSHIFT = 0xA0
 
 ONFOOT_PLAIN_HOTKEYS: dict[int, str] = {
     VK_PRIOR: 'onfoot:prev_target',
@@ -128,7 +129,7 @@ class OnFootKeyGateMixin:
                 self._suppressed_vks.add(vk)
                 self._enqueue(onfoot_cmd)
                 return True
-        elif not self._onfoot_damper_active:
+        elif not self._onfoot_damper_active and _VK_LSHIFT not in self._held_modifiers:
             fine_cmd = ONFOOT_SHIFT_HOTKEYS.get(vk)
             if fine_cmd is not None:
                 self._suppressed_vks.add(vk)

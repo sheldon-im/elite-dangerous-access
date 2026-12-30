@@ -26,12 +26,14 @@ from .dashboard_input_onfoot import (
     OnFootKeyGateMixin,
 )
 
-_VK_SHIFT = frozenset({0x10, 0xA0, 0xA1})
+_VK_LSHIFT = 0xA0
+_VK_SHIFT = frozenset({0x10, _VK_LSHIFT, 0xA1})
 _VK_CTRL = frozenset({0x11, 0xA2, 0xA3})
 _VK_LEFT_ALT = 0xA4
 _VK_RIGHT_ALT = 0xA5
 _VK_ALT = frozenset({0x12, _VK_LEFT_ALT, _VK_RIGHT_ALT})
 _VK_MODIFIERS = _VK_SHIFT | _VK_CTRL | _VK_ALT
+FLIGHT_REPEAT_DEBOUNCE_S = 0.150
 VK_TAB = 0x09
 VK_BACK = 0x08
 VK_DIVIDE = 0x6F  # Numpad '/' key
@@ -136,6 +138,7 @@ class DashboardKeyGate(OnFootKeyGateMixin):
         self._boost_override_until: float = 0.0
         self._boost_guard_blocks: int = 0
         self._flight_repeat_active: bool = False
+        self._flight_repeat_clear_deadline: float | None = None
         self._flight_axis_vks: frozenset[int] = frozenset()
         self._held_flight_repeat_vks: set[int] = set()
         self._flight_repeat_suppressed_count: int = 0
@@ -154,8 +157,19 @@ class DashboardKeyGate(OnFootKeyGateMixin):
         self.commands: queue.SimpleQueue[str] = queue.SimpleQueue()
         self.wake_event = wake_event or threading.Event()
 
+    def _is_flight_repeat_active_locked(self) -> bool:
+        if not self._flight_repeat_active:
+            return False
+        if self._flight_repeat_clear_deadline is not None and float(self._clock()) >= self._flight_repeat_clear_deadline:
+            self._flight_repeat_active = False
+            self._flight_repeat_clear_deadline = None
+            self._held_flight_repeat_vks.clear()
+            return False
+        return True
+
     def status(self) -> dict:
         with self._lock:
+            repeat_active = self._is_flight_repeat_active_locked()
             return {
                 'open': self._open,
                 'toggle_vk': self._toggle_vk,
@@ -173,7 +187,7 @@ class DashboardKeyGate(OnFootKeyGateMixin):
                 'boost_guard_reason': self._boost_guard_reason,
                 'boost_guard_vk': self._boost_guard_vk,
                 'boost_guard_blocks': self._boost_guard_blocks,
-                'flight_repeat_active': self._flight_repeat_active,
+                'flight_repeat_active': repeat_active,
                 'flight_axis_vks_count': len(self._flight_axis_vks),
                 'flight_repeat_suppressed_count': self._flight_repeat_suppressed_count,
                 'on_foot_scanner_active': self._on_foot_scanner_active,
@@ -226,6 +240,8 @@ class DashboardKeyGate(OnFootKeyGateMixin):
             if in_game_blocked is not None:
                 self._in_game_blocked = bool(in_game_blocked)
             if self._in_game_blocked:
+                self._flight_repeat_active = False
+                self._flight_repeat_clear_deadline = None
                 self._held_flight_repeat_vks.clear()
                 self._review_v_active = False
                 self._review_h_active = False
@@ -248,6 +264,10 @@ class DashboardKeyGate(OnFootKeyGateMixin):
                 self._clear_onfoot_damper_locked()
             if text_input_blocked is not None:
                 self._text_input_blocked = bool(text_input_blocked)
+                if self._text_input_blocked and self._flight_repeat_clear_deadline is not None:
+                    self._flight_repeat_active = False
+                    self._flight_repeat_clear_deadline = None
+                    self._held_flight_repeat_vks.clear()
             if on_foot_scanner_active is not None:
                 self._on_foot_scanner_active = bool(on_foot_scanner_active) and not self._in_game_blocked
                 if not self._on_foot_scanner_active:
@@ -363,33 +383,34 @@ class DashboardKeyGate(OnFootKeyGateMixin):
                 self._boost_override_window_s = max(0.0, float(override_window_s))
 
     def configure_flight_repeat_filter(
-        self,
-        *,
-        active: bool | None = None,
-        axis_vks: Iterable[int] | None = None,
+        self, *, active: bool | None = None, axis_vks: Iterable[int] | None = None, debounce_s: float = 0.0,
     ) -> None:
-        """Suppress OS key auto-repeat for verified flight-axis keys during pure cockpit flight.
-
-        Passes initial KEY_DOWN and final KEY_UP through untouched so ship steering stays
-        responsive while preventing Windows 30 Hz repeat KEY_DOWN events from cancelling NVDA
-        speech (such as continuous turn countdowns). Automatically clears on UI/dashboard open,
-        docking, text input, or foreground loss.
-        """
+        """Suppress OS key auto-repeat for verified movement/look keys (debounced on transient False)."""
         with self._lock:
             if axis_vks is not None:
                 cleaned = frozenset(
-                    int(vk)
-                    for vk in axis_vks
+                    int(vk) for vk in axis_vks
                     if type(vk) is int and 1 <= vk <= 255 and vk not in _VK_MODIFIERS
                 )
                 if cleaned != self._flight_axis_vks:
                     self._flight_axis_vks = cleaned
                     self._held_flight_repeat_vks.clear()
             if active is not None:
-                new_active = bool(active)
-                if not new_active:
+                if active:
+                    self._flight_repeat_active = True
+                    self._flight_repeat_clear_deadline = None
+                elif float(debounce_s) <= 0.0 or self._open or self._in_game_blocked or self._text_input_blocked:
+                    self._flight_repeat_active = False
+                    self._flight_repeat_clear_deadline = None
                     self._held_flight_repeat_vks.clear()
-                self._flight_repeat_active = new_active
+                elif self._flight_repeat_active:
+                    now = float(self._clock())
+                    if self._flight_repeat_clear_deadline is None:
+                        self._flight_repeat_clear_deadline = now + float(debounce_s)
+                    if now >= self._flight_repeat_clear_deadline:
+                        self._flight_repeat_active = False
+                        self._flight_repeat_clear_deadline = None
+                        self._held_flight_repeat_vks.clear()
 
     def force_close(self) -> None:
         """Close dashboard immediately on foreground loss, stop, or error."""
@@ -411,6 +432,7 @@ class DashboardKeyGate(OnFootKeyGateMixin):
             self._map_focus_guard_until_mono = 0.0
             self._held_flight_repeat_vks.clear()
             self._flight_repeat_active = False
+            self._flight_repeat_clear_deadline = None
             self._line_reader_active = False
             self._review_v_active = False
             self._review_h_active = False
@@ -451,10 +473,24 @@ class DashboardKeyGate(OnFootKeyGateMixin):
         """Return True iff the key event should be consumed by the dashboard or flight hotkeys."""
         with self._lock:
             if vk in _VK_MODIFIERS:
+                already_held = is_down and (vk in self._held_modifiers)
                 if is_down:
                     self._held_modifiers.add(vk)
                 else:
                     self._held_modifiers.discard(vk)
+                if (
+                    already_held
+                    and vk == _VK_LSHIFT
+                    and self._is_flight_repeat_active_locked()
+                    and self._on_foot_scanner_active
+                    and not self._open
+                    and not self._in_game_blocked
+                    and not self._text_input_blocked
+                    and not (self._held_modifiers & (_VK_CTRL | _VK_ALT))
+                    and not (live_modifiers is not None and (live_modifiers[0] or live_modifiers[1]))
+                ):
+                    self._flight_repeat_suppressed_count += 1
+                    return True
                 return False
 
             if not is_down:
@@ -513,6 +549,8 @@ class DashboardKeyGate(OnFootKeyGateMixin):
                 self._last_reject_reason = None
                 self._open = not self._open
                 if self._open:
+                    self._flight_repeat_active = False
+                    self._flight_repeat_clear_deadline = None
                     self._held_flight_repeat_vks.clear()
                     self._clear_onfoot_damper_locked()
                 self._suppressed_vks.add(vk)
@@ -709,7 +747,7 @@ class DashboardKeyGate(OnFootKeyGateMixin):
                 # KEY_DOWN events while the key remains physically held so NVDA speech
                 # (e.g., turn countdowns) is not cancelled at 30 Hz.
                 if (
-                    self._flight_repeat_active
+                    self._is_flight_repeat_active_locked()
                     and not self._in_game_blocked
                     and not self._text_input_blocked
                     and not alt_down

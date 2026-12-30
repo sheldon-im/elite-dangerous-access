@@ -292,6 +292,59 @@ class DashboardInputBoostGuardAndDockingHotkeyTests(unittest.TestCase):
                 self.assertTrue(gate.commands.empty())
                 self.assertTrue(gate.handle_key(toggle_vk, False, live_modifiers=(False, False, False)))
 
+    def test_onfoot_lshift_sprint_and_look_arrows_repeat_blocked_and_debounce_vs_hard_exit(self) -> None:
+        from elite_access.dashboard import VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN
+        from elite_access.onfoot_steering import resolve_onfoot_repeat_vks
+
+        clock = [10.0]
+        gate = DashboardKeyGate(_clock=lambda: clock[0])
+        gate.configure(on_foot_scanner_active=True)
+        gate.configure_flight_repeat_filter(active=True, axis_vks=resolve_onfoot_repeat_vks(None))
+
+        # 1. LeftShift (0xA0) sprint: initial KEY_DOWN and final KEY_UP pass untouched; 30Hz repeats blocked!
+        self.assertFalse(gate.handle_key(0xA0, True))
+        self.assertTrue(gate.handle_key(0xA0, True))
+        self.assertTrue(gate.handle_key(0xA0, True))
+        # Turning with look arrows while sprinting also passes initial KEY_DOWN + KEY_UP & blocks repeats!
+        self.assertFalse(gate.handle_key(VK_LEFT, True, live_modifiers=(False, False, True)))
+        self.assertTrue(gate.handle_key(VK_LEFT, True, live_modifiers=(False, False, True)))
+        self.assertFalse(gate.handle_key(VK_LEFT, False, live_modifiers=(False, False, True)))
+        self.assertFalse(gate.handle_key(0xA0, False))
+
+        # Plain look arrows (Up/Down/Right) pass initial KEY_DOWN & KEY_UP and swallow 30Hz repeats
+        for vk in (VK_RIGHT, VK_UP, VK_DOWN):
+            self.assertFalse(gate.handle_key(vk, True, live_modifiers=(False, False, False)))
+            self.assertTrue(gate.handle_key(vk, True, live_modifiers=(False, False, False)))
+            self.assertFalse(gate.handle_key(vk, False, live_modifiers=(False, False, False)))
+
+        # 2. Transient 1-frame False sync with debounce_s=0.150 keeps repeat filter active (< 150ms)
+        gate.configure_flight_repeat_filter(active=False, debounce_s=0.150)
+        self.assertTrue(gate.status()['flight_repeat_active'])
+        clock[0] += 0.100
+        self.assertTrue(gate.status()['flight_repeat_active'])
+        # Recovering True before 150ms resets deadline seamlessly
+        gate.configure_flight_repeat_filter(active=True)
+        self.assertTrue(gate.status()['flight_repeat_active'])
+        # If False persists >= 150ms, filter clears cleanly
+        gate.configure_flight_repeat_filter(active=False, debounce_s=0.150)
+        clock[0] += 0.151
+        self.assertFalse(gate.status()['flight_repeat_active'])
+
+        # 3. Hard exits (dash_open, text_input_blocked, not in_game, force_close) clear at 0 ms!
+        for exit_fn in (
+            lambda g: g.handle_key(VK_OEM_2, True, live_modifiers=(False, False, False)),
+            lambda g: g.configure(text_input_blocked=True),
+            lambda g: g.configure(in_game_blocked=True),
+            lambda g: g.force_close(),
+        ):
+            g = DashboardKeyGate(_clock=lambda: clock[0])
+            g.configure(on_foot_scanner_active=True)
+            g.configure_flight_repeat_filter(active=True, axis_vks=resolve_onfoot_repeat_vks(None))
+            g.configure_flight_repeat_filter(active=False, debounce_s=0.150)
+            self.assertTrue(g.status()['flight_repeat_active'])
+            exit_fn(g)
+            self.assertFalse(g.status()['flight_repeat_active'])
+
 
 if __name__ == '__main__':
     unittest.main()
