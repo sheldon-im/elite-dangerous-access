@@ -446,8 +446,8 @@ def read_bindings(directory: Path | None = None, install_root: Path | None = Non
             'x_mode': (mx_el.get('Value', '') if mx_el is not None else '') or '',
             'y_mode': (my_el.get('Value', '') if my_el is not None else '') or '',
             'sensitivity': sens_val if 0.1 <= sens_val <= 20.0 else 3.0,
-            'rotate_sensitivity': rot_sens if 0.25 <= rot_sens <= 4.0 else 1.0,
-            'pitch_sensitivity': pitch_sens if 0.25 <= pitch_sens <= 4.0 else 0.55,
+            'rotate_sensitivity': rot_sens if 0.10 <= rot_sens <= 4.0 else 1.0,
+            'pitch_sensitivity': pitch_sens if 0.10 <= pitch_sens <= 4.0 else 0.55,
         }
     actions_by_context = {context: actions_by_preset.get(preset, {}) for context, preset in selected.items()}
     on_foot_mouse = mouse_look_by_preset.get(selected['on_foot'], dict(default_mouse_look))

@@ -191,8 +191,6 @@ class DashboardKeyGate(OnFootKeyGateMixin):
                 'flight_axis_vks_count': len(self._flight_axis_vks),
                 'flight_repeat_suppressed_count': self._flight_repeat_suppressed_count,
                 'on_foot_scanner_active': self._on_foot_scanner_active,
-                'onfoot_damper_active': self._onfoot_damper_active,
-                'onfoot_damper_vks_count': len(self._onfoot_damper_vk_map),
             }
 
     @property
@@ -261,7 +259,6 @@ class DashboardKeyGate(OnFootKeyGateMixin):
                 self._map_focus_guard_until_mono = 0.0
                 self._boost_override_until = 0.0
                 self._on_foot_scanner_active = False
-                self._clear_onfoot_damper_locked()
             if text_input_blocked is not None:
                 self._text_input_blocked = bool(text_input_blocked)
                 if self._text_input_blocked and self._flight_repeat_clear_deadline is not None:
@@ -270,8 +267,6 @@ class DashboardKeyGate(OnFootKeyGateMixin):
                     self._held_flight_repeat_vks.clear()
             if on_foot_scanner_active is not None:
                 self._on_foot_scanner_active = bool(on_foot_scanner_active) and not self._in_game_blocked
-                if not self._on_foot_scanner_active:
-                    self._clear_onfoot_damper_locked()
             if galaxy_map_active is not None:
                 self._galaxy_map_active = bool(galaxy_map_active)
                 if not self._galaxy_map_active:
@@ -440,10 +435,7 @@ class DashboardKeyGate(OnFootKeyGateMixin):
             self._review_h_repeat = False
             self._review_next_repeat_mono.clear()
             self._on_foot_scanner_active = False
-            wake_damper = self._clear_onfoot_damper_locked(wake=False)
             self._boost_override_until = 0.0
-        if wake_damper is not None:
-            wake_damper.set()
         if was_open:
             self.commands.put('force_close')
             self.wake_event.set()
@@ -497,7 +489,6 @@ class DashboardKeyGate(OnFootKeyGateMixin):
                 self._held_flight_repeat_vks.discard(vk)
                 self._review_next_repeat_mono.pop(vk, None)
                 self._map_step_next_repeat_mono.pop(vk, None)
-                self._handle_onfoot_release_locked(vk)
                 if vk in self._suppressed_vks:
                     self._suppressed_vks.discard(vk)
                     return True
@@ -552,14 +543,11 @@ class DashboardKeyGate(OnFootKeyGateMixin):
                     self._flight_repeat_active = False
                     self._flight_repeat_clear_deadline = None
                     self._held_flight_repeat_vks.clear()
-                    self._clear_onfoot_damper_locked()
                 self._suppressed_vks.add(vk)
                 self._enqueue('toggle')
                 return True
 
             if not self._open:
-                if vk == VK_ESCAPE and self._onfoot_damper_held:
-                    self._clear_onfoot_damper_locked()
                 if vk in self._suppressed_vks:
                     if vk in self._review_next_repeat_mono:
                         spec = REVIEW_CURSOR_VK_MAP.get(vk)

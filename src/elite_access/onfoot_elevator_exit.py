@@ -18,6 +18,7 @@ from typing import Any, Callable
 from elite_access.i18n import pick, t
 from native.hubs.humanoid_state.views import HumanoidStateSnapshot, OnFootPlayerPose, OnFootTarget
 from native.hubs.humanoid_state.world_reader import project_target_to_player_frame
+from .onfoot_elevator_entry import ElevatorEntryGuide
 
 _INDOOR_ZONES = frozenset({'hangar', 'concourse', 'station_interior', 'planet_interior'})
 _ELEVATOR_UI_ROOTS = frozenset({
@@ -33,6 +34,7 @@ _EXIT_REACHED_DIST_M = 1.35
 _EXIT_MIN_PROGRESS_M = 2.8
 _EXIT_TIMEOUT_S = 45.0
 _PENDING_ARRIVAL_MAX_S = 8.0
+_TELEPORT_ZONE_SETTLE_S = 1.5
 _LIFT_ACTIVITY_WINDOW_S = 35.0
 _RETRIGGER_COOLDOWN_S = 6.0
 _SAME_ZONE_TELEPORT_MIN_M = 8.0
@@ -300,7 +302,8 @@ def compute_lead_guide_clearance_hints(
     # Never trigger false forward-wall pivot double-pings while walking straight up to a wall-mounted
     # final target (elevator button, terminal, vendor counter, or elevator exit threshold).
     final_goal_ahead = (
-        (getattr(steer_target, 'kind', '') == 'elevator_exit' and abs(az) <= 18.0)
+        (getattr(steer_target, 'kind', '') == 'elevator_exit' and abs(az) <= 28.0)
+        or (getattr(steer_target, 'kind', '') == 'elevator_entry' and abs(az) <= 30.0)
         or (
             intermediate_waypoint_count == 0
             and abs(az) <= 20.0
@@ -321,6 +324,7 @@ class ElevatorExitUpdate:
     target: OnFootTarget | None = None
     message: str = ''
     play_exit_cue: bool = False
+    play_slowdown_cue: bool = False
 
 
 class ElevatorExitGuide:
@@ -333,23 +337,45 @@ class ElevatorExitGuide:
         self._last_pos: tuple[float, float, float] | None = None
         self._last_lift_activity_mono: float = -999.0
         self._pending_arrival_mono: float | None = None
+        self._pending_wait_zone_settle: bool = False
         self._active: bool = False
         self._start_world: tuple[float, float, float] | None = None
         self._exit_world: tuple[float, float, float] | None = None
         self._exit_total_m: float = _EXIT_STEP_DIST_M
         self._activated_mono: float = -999.0
         self._last_announce_mono: float = -999.0
+        self._entry = ElevatorEntryGuide(clock=self._clock)
 
     @property
     def active(self) -> bool:
-        return self._active
+        return bool(self._active or self._entry.active)
 
     def cancel(self) -> None:
-        """Stop temporary exit guidance immediately (e.g. when player activates a real target beacon)."""
+        """Stop temporary exit/entry guidance immediately (e.g. when player activates a real target beacon)."""
         self._active = False
         self._pending_arrival_mono = None
+        self._pending_wait_zone_settle = False
         self._start_world = None
         self._exit_world = None
+        self._entry.cancel()
+
+    def note_lift_menu_open(
+        self,
+        snapshot: HumanoidStateSnapshot | None,
+        *,
+        active_root: str | None,
+        tracked_target: OnFootTarget | None = None,
+        navmesh: Any = None,
+        physics_grid: Any = None,
+    ) -> bool:
+        """Arm entry beacon handover at the moment an elevator destination menu opens."""
+        armed = self._entry.note_lift_menu_open(
+            snapshot, active_root=active_root, tracked_target=tracked_target,
+            navmesh=navmesh, physics_grid=physics_grid,
+        )
+        if armed:
+            self._last_lift_activity_mono = self._clock()
+        return armed
 
     def reset_for_non_onfoot(self, *, keep_lift_context: bool = True) -> None:
         """Clear active exit state when leaving on-foot; optionally keep brief lift-fade memory."""
@@ -392,6 +418,8 @@ class ElevatorExitGuide:
         )
 
     def current_target(self, snapshot: HumanoidStateSnapshot | None) -> OnFootTarget | None:
+        if self._entry.active:
+            return self._entry.current_target(snapshot)
         if not self._active or snapshot is None or snapshot.pose is None:
             return None
         return self._build_exit_target(snapshot.pose)
@@ -406,6 +434,7 @@ class ElevatorExitGuide:
         active_root: str | None = None,
         navmesh: Any = None,
         physics_grid: Any = None,
+        moving_forward: bool = False,
         lang: str | None = None,
     ) -> ElevatorExitUpdate:
         now = self._clock()
@@ -427,14 +456,19 @@ class ElevatorExitGuide:
                 and prev_z != zone
                 and (now - self._last_indoor_mono) <= _LIFT_ACTIVITY_WINDOW_S
             ):
-                if self._active and recently_activated:
+                if self._pending_arrival_mono is not None and self._pending_wait_zone_settle:
+                    # Zone flag caught up after position teleport -> release exit guidance now!
+                    self._pending_wait_zone_settle = False
+                elif self._active and recently_activated:
                     # Silently refine exit point for the updated zone without repeating speech
                     ref_w = compute_elevator_exit_point(snapshot, navmesh=navmesh, physics_grid=physics_grid)
                     if ref_w is not None:
                         self._exit_world = ref_w
                 elif not recently_activated:
                     self._pending_arrival_mono = now
+                    self._pending_wait_zone_settle = False
                     self._active = False
+                    self._entry.cancel()
             elif self._last_pos is not None and not recently_activated:
                 jump_m = _dist_horiz_world(self._last_pos, pose.world_pos, pose.up)
                 near_lift = any(
@@ -443,7 +477,9 @@ class ElevatorExitGuide:
                 )
                 if jump_m >= _SAME_ZONE_TELEPORT_MIN_M and (recent_lift or near_lift):
                     self._pending_arrival_mono = now
+                    self._pending_wait_zone_settle = True
                     self._active = False
+                    self._entry.cancel()
             self._last_indoor_zone = zone
             self._last_indoor_mono = now
         self._last_pos = pose.world_pos
@@ -453,14 +489,33 @@ class ElevatorExitGuide:
             self.cancel()
             return ElevatorExitUpdate()
 
-        # Activate once fade/menu settles after elevator arrival
+        # Seamless elevator entry handover (active only when no exit arrival is pending/running)
+        if not self._active and self._pending_arrival_mono is None:
+            entry_upd = self._entry.update(
+                snapshot, menu_open=menu_open, foreground=foreground,
+                scanner_beacon_enabled=scanner_beacon_enabled, active_root=active_root,
+                navmesh=navmesh, physics_grid=physics_grid, moving_forward=moving_forward, lang=lang,
+            )
+            if entry_upd.active or entry_upd.message or entry_upd.play_cue or entry_upd.play_slowdown_cue:
+                self._last_lift_activity_mono = now
+                return ElevatorExitUpdate(
+                    active=entry_upd.active, target=entry_upd.target,
+                    message=entry_upd.message, play_exit_cue=entry_upd.play_cue,
+                    play_slowdown_cue=entry_upd.play_slowdown_cue,
+                )
+
+        # Activate once fade/menu settles after elevator arrival (briefly wait for Flags2 zone catch-up)
         if self._pending_arrival_mono is not None:
             if (now - self._pending_arrival_mono) > _PENDING_ARRIVAL_MAX_S:
                 self._pending_arrival_mono = None
+                self._pending_wait_zone_settle = False
+            elif self._pending_wait_zone_settle and (now - self._pending_arrival_mono) < _TELEPORT_ZONE_SETTLE_S:
+                return ElevatorExitUpdate()
             elif not menu_open and foreground:
                 exit_w = compute_elevator_exit_point(snapshot, navmesh=navmesh, physics_grid=physics_grid)
                 if exit_w is not None:
                     self._pending_arrival_mono = None
+                    self._pending_wait_zone_settle = False
                     self._active = True
                     self._start_world = pose.world_pos
                     self._exit_world = exit_w

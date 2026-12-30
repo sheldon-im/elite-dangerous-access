@@ -5,7 +5,7 @@ import math
 from typing import Any
 
 ONFOOT_HUMANOID_SENSITIVITY_VALUES: tuple[tuple[str, str], ...] = (
-    ('HumanoidRotateSensitivity', '0.30'),
+    ('HumanoidRotateSensitivity', '0.24'),
     ('HumanoidPitchSensitivity', '0.25'),
 )
 
@@ -174,29 +174,7 @@ def resolve_onfoot_repeat_vks(bindings: dict | None) -> frozenset[int]:
     return resolve_onfoot_move_vks(bindings) | frozenset(resolve_onfoot_turn_vk_map(bindings).keys())
 
 
-ONFOOT_CAPTURE_CONE_DEG = 38.0
-ONFOOT_SETTLE_DEADZONE_DEG = 3.2
-ONFOOT_PULSE_MIN_S = 0.065
-ONFOOT_PULSE_MAX_S = 0.180
-ONFOOT_PULSE_SETTLE_S = 0.110
-ONFOOT_HUMAN_IDLE_DELAY_S = 0.16
-ONFOOT_FRESH_TARGET_MAX_AGE_S = 0.55
-ONFOOT_STALL_LIMIT = 4
-ONFOOT_STALL_BACKOFF_S = 2.0
-ONFOOT_STALL_MIN_CAM_DYAW_DEG = 0.8
-
-DAMPER_TARGET_YAW_DPS = 45.0
-DAMPER_TARGET_LOW_DPS = 35.0
-DAMPER_TARGET_HIGH_DPS = 55.0
-DAMPER_PULSE_YAW_S = 0.075
-DAMPER_PULSE_PITCH_S = 0.065
-DAMPER_GAP_S = 0.055
-DAMPER_HOLD_INIT_YAW_S = 0.105
-DAMPER_HOLD_INIT_PITCH_S = 0.090
-DAMPER_HOLD_MIN_YAW_S = 0.045
-DAMPER_HOLD_MAX_YAW_S = 0.220
-DAMPER_HOLD_MIN_GAP_S = 0.025
-DAMPER_HOLD_MAX_GAP_S = 0.085
+ONFOOT_PULSE_REF_SENSITIVITY = 0.24
 
 
 def _norm_az(az_deg: float) -> float:
@@ -229,38 +207,23 @@ def compute_pose_yaw_deg(pose: Any | None) -> float | None:
     return math.degrees(math.atan2(fe, fn)) % 360.0 if math.hypot(fe, fn) >= 1e-4 else None
 
 
-def compute_damper_pulse_timing(
-    axis: str,
-    hold_streak: int,
-    *,
-    tuned_yaw_pulse_s: float = DAMPER_HOLD_INIT_YAW_S,
-    tuned_yaw_gap_s: float = DAMPER_GAP_S,
-) -> tuple[float, float]:
-    """Return constant-speed ``(pulse_on_s, post_gap_s)`` for tap vs governed hold."""
-    is_yaw = axis.startswith('yaw_')
-    if max(0, int(hold_streak)) == 0:
-        return (DAMPER_PULSE_YAW_S if is_yaw else DAMPER_PULSE_PITCH_S), tuned_yaw_gap_s
-    if is_yaw:
-        p = max(DAMPER_HOLD_MIN_YAW_S, min(DAMPER_HOLD_MAX_YAW_S, float(tuned_yaw_pulse_s)))
-        g = max(DAMPER_HOLD_MIN_GAP_S, min(DAMPER_HOLD_MAX_GAP_S, float(tuned_yaw_gap_s)))
-        return round(p, 4), round(g, 4)
-    return DAMPER_HOLD_INIT_PITCH_S, DAMPER_GAP_S
-
-
-def compute_onfoot_align_pulse(
-    az_deg: float,
-    *,
-    capture_cone_deg: float = ONFOOT_CAPTURE_CONE_DEG,
-    settle_deadzone_deg: float = ONFOOT_SETTLE_DEADZONE_DEG,
-) -> tuple[str, float] | None:
-    """Decide one conservative proportional yaw pulse ``(axis, seconds)`` or ``None``."""
-    az = _norm_az(az_deg)
-    abs_az = abs(az)
-    if abs_az <= settle_deadzone_deg or abs_az > capture_cone_deg:
-        return None
-    axis = 'yaw_right' if az > 0.0 else 'yaw_left'
-    dur = max(ONFOOT_PULSE_MIN_S, min(ONFOOT_PULSE_MAX_S, 0.060 + abs_az * 0.0038))
-    return axis, round(dur, 4)
+def extract_onfoot_rotate_sensitivity(bindings: dict | None) -> float:
+    """Read live ``HumanoidRotateSensitivity`` from confirmed bindings (fallback 0.24)."""
+    if not isinstance(bindings, dict):
+        return ONFOOT_PULSE_REF_SENSITIVITY
+    if 'confirmed' in bindings and not bindings.get('confirmed'):
+        return ONFOOT_PULSE_REF_SENSITIVITY
+    mouse_cfg = bindings.get('on_foot_mouse_look')
+    if not isinstance(mouse_cfg, dict):
+        return ONFOOT_PULSE_REF_SENSITIVITY
+    raw = mouse_cfg.get('rotate_sensitivity')
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return ONFOOT_PULSE_REF_SENSITIVITY
+    if not math.isfinite(val):
+        return ONFOOT_PULSE_REF_SENSITIVITY
+    return max(0.10, min(4.0, val))
 
 
 def build_onfoot_preset_specs(spec_cls):

@@ -20,6 +20,7 @@ from .onfoot_guidance import (
     angle_diff_deg,
     classify_segment_cue,
     dist3,
+    dist_point_to_polyline_3d,
     dist_xz,
     get_navmesh_wall_index,
     insert_gate_stair_anchors,
@@ -28,7 +29,10 @@ from .onfoot_guidance import (
     poly_wall_verts,
     quantize_prop_npc_obstacles,
     relax_funnel_corners,
+    safe_segment_clearance_m,
     should_advance_waypoint_3d,
+    smooth_centerline_chain,
+    trim_passed_polyline_3d,
 )
 from .onfoot_hangar_router import (
     compute_stuck_escape_guidance,
@@ -39,12 +43,11 @@ from .onfoot_obstacle_grid import compute_pure_pursuit_target
 
 _MAX_ASTAR_EXPANSIONS = 4096
 _WAYPOINT_REACHED_VERT_M = 1.15
+_CACHE_MAX_OFF_CORRIDOR_M = 2.8
 _COUNTER_ENTER_M = 1.80
 _COUNTER_EXIT_M = 2.40
 _COUNTER_TAIL_MIN_M = 0.35
 _COUNTER_TAIL_MAX_M = 2.60
-_MIN_WAYPOINT_SPACING_M = 1.60
-_COLLINEAR_PRUNE_DEG = 15.0
 _WALL_EDGE_PENALTY_M = 0.75
 _DYNAMIC_OBS_PENALTY = 28.0
 _DETOUR_ANGLE_DIFF_DEG = 18.0
@@ -395,9 +398,7 @@ def string_pull_corridor(
         all_clear = all(
             is_segment_walkable_in_graph(
                 graph, f_pts[k], f_pts[k + 1], comp_id=comp_id, priority_polys=corridor_polys,
-                min_clearance_m=(seg_start_clr if k == 0 else _seg_clr_limit(
-                    wall_index, f_pts[k], f_pts[k + 1], is_start=False, start_req_clr=start_req_clr,
-                )),
+                min_clearance_m=safe_segment_clearance_m(wall_index, f_pts[k], f_pts[k + 1], cap=0.85),
                 wall_index=wall_index, extra_obs_local=extra_obs_local,
             )
             for k in range(len(f_pts) - 1)
@@ -428,48 +429,10 @@ def string_pull_corridor(
     final_seg = _build_verified_segment(seg_start, goal_pt, seg_portals, seg_mids, is_first_seg=is_first)
     raw_pts.extend(final_seg[1:])
 
-    cleaned: list[tuple[float, float, float]] = [raw_pts[0]]
-    for i in range(1, len(raw_pts) - 1):
-        pt, nxt = raw_pts[i], raw_pts[i + 1]
-        is_vert_step = abs(pt[1] - cleaned[-1][1]) >= 0.55
-        req_clr = _seg_clr_limit(
-            wall_index, cleaned[-1], nxt, is_start=(len(cleaned) == 1), start_req_clr=start_req_clr,
-        )
-        if is_vert_step or dist3(cleaned[-1], pt) >= _MIN_WAYPOINT_SPACING_M:
-            cleaned.append(pt)
-        elif not is_segment_walkable_in_graph(
-            graph, cleaned[-1], nxt, comp_id=comp_id, priority_polys=corridor_polys,
-            min_clearance_m=req_clr, wall_index=wall_index, extra_obs_local=extra_obs_local,
-        ):
-            cleaned.append(pt)
-    if dist3(cleaned[-1], raw_pts[-1]) > 0.05:
-        cleaned.append(raw_pts[-1])
-    elif len(cleaned) > 1:
-        cleaned[-1] = raw_pts[-1]
-
-    if len(cleaned) >= 3:
-        pruned: list[tuple[float, float, float]] = [cleaned[0]]
-        for i in range(1, len(cleaned) - 1):
-            a, b, c = pruned[-1], cleaned[i], cleaned[i + 1]
-            if abs(b[1] - a[1]) >= 0.45 or abs(c[1] - b[1]) >= 0.45:
-                pruned.append(b)
-                continue
-            v1x, v1z, v2x, v2z = b[0] - a[0], b[2] - a[2], c[0] - b[0], c[2] - b[2]
-            m1, m2 = math.hypot(v1x, v1z), math.hypot(v2x, v2z)
-            if m1 < 1e-3 or m2 < 1e-3:
-                continue
-            bend_deg = math.degrees(math.acos(max(-1.0, min(1.0, (v1x * v2x + v1z * v2z) / (m1 * m2)))))
-            req_clr = _seg_clr_limit(
-                wall_index, a, c, is_start=(len(pruned) == 1), start_req_clr=start_req_clr,
-            )
-            if bend_deg >= _COLLINEAR_PRUNE_DEG or not is_segment_walkable_in_graph(
-                graph, a, c, comp_id=comp_id, priority_polys=corridor_polys,
-                min_clearance_m=req_clr, wall_index=wall_index, extra_obs_local=extra_obs_local,
-            ):
-                pruned.append(b)
-        pruned.append(cleaned[-1])
-        cleaned = pruned
-
+    cleaned = smooth_centerline_chain(
+        graph, raw_pts, comp_id=comp_id, priority_polys=corridor_polys,
+        wall_index=wall_index, extra_obs_local=extra_obs_local,
+    )
     return insert_gate_stair_anchors(
         graph, cleaned, corridor, wall_index, comp_id=comp_id,
         priority_polys=corridor_polys, extra_obs_local=extra_obs_local,
@@ -482,6 +445,8 @@ def reroute_navmesh_around_propnpc(
     target: OnFootTarget,
     guidance: PathGuidance,
     dynamic_obstacles: tuple[tuple[float, float, float, float], ...],
+    *,
+    preferred_side: int = 0,
 ) -> PathGuidance:
     """Reroute an active NavMesh leg laterally inside walkable NavMesh around a blocking PropNPC."""
     if not dynamic_obstacles or not guidance.waypoints_world or target.world_pos is None:
@@ -518,14 +483,17 @@ def reroute_navmesh_around_propnpc(
         if hit is None or dist_xz(hit[1], cand_raw) > 0.22:
             continue
         bypass = hit[1]
-        if w_idx.point_wall_clearance_xz(bypass[0], bypass[2], py=bypass[1]) < 0.55:
+        clr = w_idx.point_wall_clearance_xz(bypass[0], bypass[2], py=bypass[1])
+        if clr < 0.55:
             continue
         if not is_segment_walkable_in_graph(graph, p_loc, bypass, comp_id=comp_id, extra_obs_local=obs_loc):
             continue
         if not is_segment_walkable_in_graph(graph, bypass, first_wp, comp_id=comp_id, extra_obs_local=obs_loc):
             continue
-        if best_bypass is None or abs(lat) < best_bypass[0]:
-            best_bypass = (abs(lat), bypass)
+        side_sgn = 1 if lat > 0.0 else -1
+        score = abs(lat) - min(0.8, clr * 0.25) - (0.65 if preferred_side == side_sgn else 0.0)
+        if best_bypass is None or score < best_bypass[0]:
+            best_bypass = (score, bypass)
     if best_bypass is None:
         return guidance
 
@@ -544,7 +512,7 @@ def reroute_navmesh_around_propnpc(
     steer_target = OnFootTarget(
         target_id=target.target_id, category=target.category, kind=target.kind,
         name=target.name, role=target.role, world_pos=bypass_w, local_xyz=wp_lxyz,
-        distance_m=max(0.1, min(total_dist, max(1.8, wp_dist * 1.4))), azimuth_deg=wp_az,
+        distance_m=max(0.1, wp_dist if inter_cnt > 0 else total_dist), azimuth_deg=wp_az,
         elevation_deg=wp_el, floor_delta_m=wp_lxyz[1], vendor_type=target.vendor_type,
         entity_addr=target.entity_addr, has_exact_3d=True,
     )
@@ -557,54 +525,60 @@ def reroute_navmesh_around_propnpc(
 
 
 class OnFootPathfinder:
-    """Detour NavMesh pathfinder producing live beacon steering guidance."""
+    """Detour NavMesh pathfinder with committed-corridor caching and smooth Pure Pursuit."""
 
     def __init__(self) -> None:
         self._direct_tail_targets: set[str] = set()
+        self._cache_key: tuple | None = None
+        self._cached_pts_local: list[tuple[float, float, float]] = []
+        self._cached_tail_gap: float = 0.0
+        self._propnpc_bypass_side: int = 0
 
-    def _compute_path_local_with_tail(
+    def reset(self) -> None:
+        self._direct_tail_targets.clear()
+        self._cache_key = None
+        self._cached_pts_local = []
+        self._cached_tail_gap = 0.0
+        self._propnpc_bypass_side = 0
+
+    def _solve_corridor_pts(
         self,
         graph: NavMeshGraph,
-        start_world: tuple[float, float, float],
-        goal_world: tuple[float, float, float],
-        *,
+        p_near: tuple[tuple[int, int], tuple[float, float, float]],
+        g_near: tuple[tuple[int, int], tuple[float, float, float]],
+        goal_local: tuple[float, float, float],
+        obs_loc: tuple[tuple[float, float, float, float], ...],
+    ) -> tuple[list[tuple[float, float, float]] | None, float]:
+        corridor = find_poly_corridor(graph, p_near[0], g_near[0], p_near[1], g_near[1], extra_obs_local=obs_loc)
+        if corridor is None:
+            return None, 0.0
+        pts = string_pull_corridor(graph, corridor, p_near[1], g_near[1], extra_obs_local=obs_loc)
+        tail_gap = dist3(pts[-1], goal_local)
+        if 0.4 <= tail_gap <= 4.5:
+            pts.append(goal_local)
+            return pts, tail_gap
+        return (None, 0.0) if (tail_gap > 4.5 and len(pts) <= 2) else (pts, 0.0)
+
+    def _compute_path_local_with_tail(
+        self, graph: NavMeshGraph, start_world: tuple[float, float, float],
+        goal_world: tuple[float, float, float], *,
         dynamic_obstacles: tuple[tuple[float, float, float, float], ...] = (),
     ) -> tuple[list[tuple[float, float, float]] | None, float]:
-        if not graph.polys:
+        if not graph.polys or not (
+            graph.contains_world_point(start_world, margin_m=12.0) and graph.contains_world_point(goal_world, margin_m=10.0)
+        ):
             return None, 0.0
-        if not (graph.contains_world_point(start_world, margin_m=12.0) and graph.contains_world_point(goal_world, margin_m=10.0)):
-            return None, 0.0
-        s_loc = graph.world_to_local(start_world)
-        g_loc = graph.world_to_local(goal_world)
-
+        s_loc, g_loc = graph.world_to_local(start_world), graph.world_to_local(goal_world)
         s_near = find_nearest_poly(graph, s_loc, max_horiz_m=10.0, max_vert_m=3.2)
         if s_near is None:
             return None, 0.0
-        player_comp = graph.poly_component.get(s_near[0])
-        g_near = find_nearest_poly(
-            graph, g_loc, max_horiz_m=9.0, max_vert_m=3.2, required_component=player_comp,
-        )
+        g_near = find_nearest_poly(graph, g_loc, max_horiz_m=9.0, max_vert_m=3.2, required_component=graph.poly_component.get(s_near[0]))
         if g_near is None:
             return None, 0.0
-
         obs_loc = quantize_prop_npc_obstacles(
-            dynamic_obstacles, world_to_local_fn=graph.world_to_local,
-            ref_local=s_near[1], goal_local=g_loc,
+            dynamic_obstacles, world_to_local_fn=graph.world_to_local, ref_local=s_near[1], goal_local=g_loc,
         )
-        corridor = find_poly_corridor(
-            graph, s_near[0], g_near[0], s_near[1], g_near[1], extra_obs_local=obs_loc,
-        )
-        if corridor is None:
-            return None, 0.0
-
-        pts = string_pull_corridor(graph, corridor, s_near[1], g_near[1], extra_obs_local=obs_loc)
-        tail_gap = dist3(pts[-1], g_loc)
-        if 0.4 <= tail_gap <= 4.5:
-            pts.append(g_loc)
-            return pts, tail_gap
-        if tail_gap > 4.5 and len(pts) <= 2:
-            return None, 0.0
-        return pts, 0.0
+        return self._solve_corridor_pts(graph, s_near, g_near, g_loc, obs_loc)
 
     def compute_path_local(
         self, graph: NavMeshGraph, start_world: tuple[float, float, float], goal_world: tuple[float, float, float],
@@ -634,25 +608,81 @@ class OnFootPathfinder:
             return None
         if graph is None or pose is None or target.world_pos is None or not target.has_exact_3d:
             return self._direct_guidance(target)
-        pts_local, tail_gap = self._compute_path_local_with_tail(
-            graph, pose.world_pos, target.world_pos, dynamic_obstacles=dynamic_obstacles,
-        )
-        if not pts_local or len(pts_local) < 2:
+        if not graph.polys or not (
+            graph.contains_world_point(pose.world_pos, margin_m=12.0)
+            and graph.contains_world_point(target.world_pos, margin_m=10.0)
+        ):
+            self._cache_key = None
             return self._direct_guidance(target)
 
         player_local = graph.world_to_local(pose.world_pos)
+        goal_local = graph.world_to_local(target.world_pos)
         p_near = find_nearest_poly(graph, player_local, max_horiz_m=10.0, max_vert_m=3.2)
-        player_comp = graph.poly_component.get(p_near[0]) if p_near is not None else None
-        player_nav = p_near[1] if (p_near is not None and dist_xz(player_local, p_near[1]) <= 0.55) else player_local
+        if p_near is None:
+            self._cache_key = None
+            return self._direct_guidance(target)
+        player_comp = graph.poly_component.get(p_near[0])
+        g_near = find_nearest_poly(
+            graph, goal_local, max_horiz_m=9.0, max_vert_m=3.2, required_component=player_comp,
+        )
+        if g_near is None:
+            self._cache_key = None
+            return self._direct_guidance(target)
+
+        player_nav = p_near[1] if dist_xz(player_local, p_near[1]) <= 0.55 else player_local
         wall_index = get_navmesh_wall_index(graph)
         player_clr = wall_index.point_wall_clearance_xz(player_nav[0], player_nav[2], py=player_nav[1])
-        escape_clr = 0.0 if player_clr < 0.70 else min(player_clr * 0.9, 1.15)
         obs_loc = quantize_prop_npc_obstacles(
             dynamic_obstacles, world_to_local_fn=graph.world_to_local,
-            ref_local=player_nav, goal_local=graph.world_to_local(target.world_pos),
+            ref_local=player_nav, goal_local=goal_local,
         )
+        gq = (round(goal_local[0] * 2.0) * 0.5, round(goal_local[1] * 2.0) * 0.5, round(goal_local[2] * 2.0) * 0.5)
+        ckey = (graph.cache_key, target.target_id, g_near[0], gq)
 
-        start_idx = 0 if dist_xz(player_local, pts_local[0]) >= 1.2 else 1
+        pts_local: list[tuple[float, float, float]] | None = None
+        tail_gap = 0.0
+        from_cache = False
+        if (
+            self._cache_key == ckey
+            and len(self._cached_pts_local) >= 2
+            and dist_point_to_polyline_3d(player_local, self._cached_pts_local) <= _CACHE_MAX_OFF_CORRIDOR_M
+        ):
+            cand_pts = trim_passed_polyline_3d(player_local, list(self._cached_pts_local))
+            in_cached_tail = _COUNTER_TAIL_MIN_M <= self._cached_tail_gap <= _COUNTER_TAIL_MAX_M
+            is_tail_pair = len(cand_pts) == 2 and in_cached_tail and dist3(cand_pts[1], goal_local) < 0.25
+            check_pt = cand_pts[0] if is_tail_pair else (cand_pts[1] if len(cand_pts) >= 2 else cand_pts[0])
+            if is_segment_walkable_in_graph(
+                graph, player_nav, check_pt, comp_id=player_comp,
+                min_clearance_m=0.0, wall_index=wall_index, extra_obs_local=obs_loc,
+            ):
+                pts_local = cand_pts
+                tail_gap = self._cached_tail_gap
+                from_cache = True
+
+        if pts_local is None:
+            pts_local, tail_gap = self._solve_corridor_pts(graph, p_near, g_near, goal_local, obs_loc)
+            if not pts_local:
+                self._cache_key = None
+                return self._direct_guidance(target)
+            self._cache_key = ckey
+            self._cached_pts_local = list(pts_local)
+            self._cached_tail_gap = tail_gap
+
+        if not pts_local or len(pts_local) < 2:
+            self._cache_key = None
+            return self._direct_guidance(target)
+
+        tid = target.target_id
+        in_tail = _COUNTER_TAIL_MIN_M <= tail_gap <= _COUNTER_TAIL_MAX_M
+        is_cached_tail_pair = bool(
+            from_cache and in_tail and len(pts_local) == 2 and dist3(pts_local[1], goal_local) < 0.25
+        )
+        if is_cached_tail_pair:
+            start_idx = 0
+        elif from_cache:
+            start_idx = 1
+        else:
+            start_idx = 0 if dist_xz(player_local, pts_local[0]) >= 1.2 else 1
         while start_idx < len(pts_local) - 1:
             cand = pts_local[start_idx]
             prev_pt = pts_local[start_idx - 1] if start_idx > 0 else None
@@ -665,15 +695,14 @@ class OnFootPathfinder:
                 player_local, prev_pt, cand, nxt_pt, is_stair=is_stair,
                 segment_ok_fn=lambda a, b: is_segment_walkable_in_graph(
                     graph, player_nav, b, comp_id=player_comp,
-                    min_clearance_m=escape_clr, wall_index=wall_index, extra_obs_local=obs_loc,
+                    min_clearance_m=safe_segment_clearance_m(wall_index, player_nav, b, cap=0.50),
+                    wall_index=wall_index, extra_obs_local=obs_loc,
                 ),
             ):
                 start_idx += 1
             else:
                 break
 
-        tid = target.target_id
-        in_tail = _COUNTER_TAIL_MIN_M <= tail_gap <= _COUNTER_TAIL_MAX_M
         if in_tail and start_idx == len(pts_local) - 2:
             cand = pts_local[start_idx]
             reach_m = _COUNTER_EXIT_M if tid in self._direct_tail_targets else _COUNTER_ENTER_M
@@ -682,62 +711,43 @@ class OnFootPathfinder:
                 and dist_xz(player_local, cand) <= reach_m
                 and is_segment_walkable_in_graph(
                     graph, player_nav, cand, comp_id=player_comp,
-                    min_clearance_m=escape_clr, wall_index=wall_index, extra_obs_local=obs_loc,
+                    min_clearance_m=safe_segment_clearance_m(wall_index, player_nav, cand, cap=0.50),
+                    wall_index=wall_index, extra_obs_local=obs_loc,
                 )
             ):
                 start_idx += 1
-        if in_tail and start_idx == len(pts_local) - 1:
-            self._direct_tail_targets.add(tid)
-        else:
-            self._direct_tail_targets.discard(tid)
+        (self._direct_tail_targets.add if (in_tail and start_idx == len(pts_local) - 1) else self._direct_tail_targets.discard)(tid)
 
         rem_local = pts_local[start_idx:]
+        self._cached_pts_local = [pts_local[max(0, start_idx - 1)], *rem_local]
         rem_world = tuple(graph.local_to_world(p) for p in rem_local)
-        active_local = rem_local[0]
-        following_local = rem_local[1] if len(rem_local) >= 2 else None
+        active_local, following_local = rem_local[0], (rem_local[1] if len(rem_local) >= 2 else None)
 
-        pursuit_local = active_local
-        if len(rem_local) >= 2:
-            on_stairs = (
-                abs(active_local[1] - player_local[1]) >= 0.65
-                or (following_local is not None and abs(following_local[1] - active_local[1]) >= 0.65)
-            )
-            corridor_poly = [pts_local[max(0, start_idx - 1)], *rem_local]
-            pursuit_local = compute_pure_pursuit_target(
-                player_local, corridor_poly, lookahead_m=(2.2 if on_stairs else 3.2), sharp_turn_deg=18.0,
-                segment_ok_fn=lambda a, b: is_segment_walkable_in_graph(
-                    graph, player_nav, b, comp_id=player_comp,
-                    min_clearance_m=escape_clr, wall_index=wall_index, extra_obs_local=obs_loc,
-                ),
-            )
-        active_world = graph.local_to_world(pursuit_local)
+        from .onfoot_nav_solution import is_route_sign_inverted
+        from .onfoot_wedge import compute_visibility_wedge_navmesh
 
-        total_dist = dist3(player_local, active_local) + sum(
-            dist3(rem_local[i], rem_local[i + 1]) for i in range(len(rem_local) - 1)
+        wedge = compute_visibility_wedge_navmesh(
+            graph, wall_index, player_local, player_nav, pose, rem_local,
+            comp_id=player_comp, extra_obs_local=obs_loc,
         )
-        goal_local = graph.world_to_local(target.world_pos)
+        active_world = wedge.aim_world
+
+        total_dist = dist3(player_local, active_local) + sum(dist3(rem_local[i], rem_local[i + 1]) for i in range(len(rem_local) - 1))
         rem_gap = dist3(rem_local[-1], goal_local)
         if len(rem_local) == 1 and dist3(player_local, rem_local[0]) <= 1.8 and rem_gap > 2.0:
             return self._direct_guidance(target)
-        if rem_gap > 0.4:
-            total_dist += rem_gap
-        total_dist = max(total_dist, float(target.distance_m))
+        total_dist = max(total_dist + (rem_gap if rem_gap > 0.4 else 0.0), float(target.distance_m))
 
-        wp_local_xyz, wp_dist, wp_az, wp_el = project_target_to_player_frame(
-            active_world, pose.world_pos, pose.right, pose.up, pose.forward,
-        )
+        wp_local_xyz, wp_dist, wp_az, wp_el = project_target_to_player_frame(active_world, pose.world_pos, pose.right, pose.up, pose.forward)
         inter_cnt = max(0, len(rem_local) - 1)
-        cue = classify_segment_cue(
-            player_local, active_local, following_local, wp_az, target.azimuth_deg, inter_cnt > 0,
-        )
+        cue = classify_segment_cue(player_local, active_local, following_local, wp_az, target.azimuth_deg, inter_cnt > 0)
         is_detour = bool(
             inter_cnt > 0
             or cue in ('stairs_up', 'stairs_down')
             or abs(angle_diff_deg(wp_az, target.azimuth_deg)) >= _DETOUR_ANGLE_DIFF_DEG
+            or is_route_sign_inverted(wp_az, target.azimuth_deg)
         )
-        beacon_dist = (
-            min(total_dist, max(1.8, wp_dist * 1.4)) if (inter_cnt > 0 and wp_dist <= 6.0) else total_dist
-        )
+        beacon_dist = wp_dist if inter_cnt > 0 else total_dist
         steer_target = OnFootTarget(
             target_id=target.target_id, category=target.category, kind=target.kind,
             name=target.name, role=target.role, world_pos=active_world, local_xyz=wp_local_xyz,
@@ -750,7 +760,23 @@ class OnFootPathfinder:
             total_path_distance_m=total_dist, next_waypoint_distance_m=wp_dist,
             next_waypoint_azimuth_deg=wp_az, intermediate_waypoint_count=inter_cnt,
             segment_cue=cue, is_detour=is_detour, route_mode='navmesh',
+            wedge_min_az_deg=wedge.wedge_min_az_deg,
+            wedge_max_az_deg=wedge.wedge_max_az_deg,
+            wedge_half_width_deg=wedge.wedge_half_width_deg,
         )
         if dynamic_obstacles:
-            return reroute_navmesh_around_propnpc(graph, pose, target, guidance, dynamic_obstacles)
+            rerouted = reroute_navmesh_around_propnpc(
+                graph, pose, target, guidance, dynamic_obstacles, preferred_side=self._propnpc_bypass_side,
+            )
+            if rerouted is not guidance and rerouted.waypoints_world:
+                bp_loc = graph.world_to_local(rerouted.waypoints_world[0])
+                seg_d = _norm_xz(active_local[0] - player_local[0], active_local[2] - player_local[2])
+                if seg_d is not None:
+                    lat_v = (bp_loc[0] - player_local[0]) * (-seg_d[1]) + (bp_loc[2] - player_local[2]) * seg_d[0]
+                    if abs(lat_v) > 0.1:
+                        self._propnpc_bypass_side = 1 if lat_v > 0.0 else -1
+            else:
+                self._propnpc_bypass_side = 0
+            return rerouted
+        self._propnpc_bypass_side = 0
         return guidance

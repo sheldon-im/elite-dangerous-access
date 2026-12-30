@@ -47,6 +47,9 @@ class PathGuidance:
     segment_cue: str  # 'straight' | 'stairs_up' | 'stairs_down' | 'turn_left' | 'turn_right' | 'around_corner'
     is_detour: bool
     route_mode: str = 'direct'  # 'direct' | 'navmesh' | 'physics_grid' | 'hangar' | 'detour'
+    wedge_min_az_deg: float | None = None
+    wedge_max_az_deg: float | None = None
+    wedge_half_width_deg: float = 0.0
 
     @property
     def using_structured_route(self) -> bool:
@@ -434,6 +437,122 @@ def relax_funnel_corners(
     return out
 
 
+def safe_segment_clearance_m(
+    wall_index: NavMeshWallIndex,
+    a: tuple[float, float, float],
+    b: tuple[float, float, float],
+    *,
+    cap: float = 0.50,
+) -> float:
+    """Endpoint-aware wall clearance ceiling so counter edges/narrow doorways never fail checks."""
+    ca = wall_index.point_wall_clearance_xz(a[0], a[2], py=a[1])
+    cb = wall_index.point_wall_clearance_xz(b[0], b[2], py=b[1])
+    seg_min = min(ca, cb)
+    return 0.0 if seg_min < 0.55 else min(cap, seg_min * 0.80)
+
+
+def smooth_centerline_chain(
+    graph: NavMeshGraph,
+    pts: list[tuple[float, float, float]],
+    *,
+    comp_id: int | None,
+    priority_polys: tuple[NavMeshPoly, ...],
+    wall_index: NavMeshWallIndex,
+    extra_obs_local: tuple[tuple[float, float, float, float], ...] = (),
+) -> list[tuple[float, float, float]]:
+    """Greedy LOS chord simplification preserving floor/stair slope breaks and centerline clearance."""
+    if len(pts) <= 2:
+        return list(pts)
+    out: list[tuple[float, float, float]] = [pts[0]]
+    idx = 0
+    n = len(pts)
+    while idx < n - 1:
+        a = pts[idx]
+        best = idx + 1
+        for cand in range(n - 1, idx + 1, -1):
+            b = pts[cand]
+            d_ab = dist_xz(a, b)
+            if d_ab > 0.25:
+                abx, abz = b[0] - a[0], b[2] - a[2]
+                inv_d2 = 1.0 / (d_ab * d_ab)
+                if any(
+                    abs(pts[m][1] - (a[1] + (b[1] - a[1]) * max(0.0, min(1.0, ((pts[m][0] - a[0]) * abx + (pts[m][2] - a[2]) * abz) * inv_d2)))) > 0.28
+                    for m in range(idx + 1, cand)
+                ):
+                    continue
+            elif abs(b[1] - a[1]) > 0.35:
+                continue
+            ca = wall_index.point_wall_clearance_xz(a[0], a[2], py=a[1])
+            cb = wall_index.point_wall_clearance_xz(b[0], b[2], py=b[1])
+            seg_min = min(ca, cb)
+            req = 0.0 if seg_min < 0.50 else min(0.95, seg_min * 0.80)
+            if is_segment_walkable_in_graph(
+                graph, a, b, comp_id=comp_id, priority_polys=priority_polys,
+                min_clearance_m=req, wall_index=wall_index, extra_obs_local=extra_obs_local,
+            ):
+                best = cand
+                break
+        if dist3(out[-1], pts[best]) > 0.15:
+            out.append(pts[best])
+        idx = best
+    if dist3(out[-1], pts[-1]) > 0.05:
+        out.append(pts[-1])
+    elif len(out) > 1:
+        out[-1] = pts[-1]
+    return out
+
+
+def dist_point_to_polyline_3d(
+    point_local: tuple[float, float, float],
+    pts_local: list[tuple[float, float, float]] | tuple[tuple[float, float, float], ...],
+    *,
+    max_vert_m: float = 1.8,
+) -> float:
+    """Minimum horizontal distance from ``point_local`` to same-floor polyline segments."""
+    best = float('inf')
+    px, py, pz = point_local
+    for i in range(len(pts_local) - 1):
+        ax, ay, az = pts_local[i]
+        bx, by, bz = pts_local[i + 1]
+        abx, aby, abz = bx - ax, by - ay, bz - az
+        denom = abx * abx + abz * abz
+        u = 0.0 if denom <= 1e-8 else max(0.0, min(1.0, ((px - ax) * abx + (pz - az) * abz) / denom))
+        if abs(py - (ay + aby * u)) > max_vert_m:
+            continue
+        d = math.hypot(px - (ax + abx * u), pz - (az + abz * u))
+        if d < best:
+            best = d
+    return best
+
+
+def trim_passed_polyline_3d(
+    point_local: tuple[float, float, float],
+    pts_local: list[tuple[float, float, float]],
+    *,
+    max_vert_m: float = 1.6,
+) -> list[tuple[float, float, float]]:
+    """Drop already-passed leading segments along a cached 3D corridor without floor jumps."""
+    if len(pts_local) <= 2:
+        return pts_local
+    px, py, pz = point_local
+    best_seg = 0
+    best_d = float('inf')
+    for i in range(len(pts_local) - 1):
+        ax, ay, az = pts_local[i]
+        bx, by, bz = pts_local[i + 1]
+        abx, aby, abz = bx - ax, by - ay, bz - az
+        denom = abx * abx + abz * abz
+        u = 0.0 if denom <= 1e-8 else max(0.0, min(1.0, ((px - ax) * abx + (pz - az) * abz) / denom))
+        cy = ay + aby * u
+        if abs(py - cy) > max_vert_m:
+            continue
+        d = math.hypot(px - (ax + abx * u), pz - (az + abz * u)) + abs(py - cy) * 0.4
+        if d < best_d - 0.10 or (abs(d - best_d) <= 0.10 and i > best_seg):
+            best_d = d
+            best_seg = i
+    return pts_local[best_seg:]
+
+
 def insert_gate_stair_anchors(
     graph: NavMeshGraph,
     pts: list[tuple[float, float, float]],
@@ -444,7 +563,7 @@ def insert_gate_stair_anchors(
     priority_polys: tuple[NavMeshPoly, ...],
     extra_obs_local: tuple[tuple[float, float, float, float], ...] = (),
 ) -> list[tuple[float, float, float]]:
-    """Insert perpendicular ``A_in``/``A_out`` anchors ONLY for true gates, reflex frames, or stairs."""
+    """Insert perpendicular ``A_in``/``A_out`` anchors ONLY for genuine narrow doorways (<= 2.4m)."""
     if len(pts) < 2 or len(corridor) < 2:
         return pts
     out = list(pts)
@@ -454,6 +573,17 @@ def insert_gate_stair_anchors(
         cand: tuple[float, float, float], a: tuple[float, float, float], b: tuple[float, float, float],
         min_clr: float, clr_m: float,
     ) -> tuple[float, float, float] | None:
+        ab = _norm_xz(b[0] - a[0], b[2] - a[2])
+        ac = _norm_xz(cand[0] - a[0], cand[2] - a[2])
+        cb_u = _norm_xz(b[0] - cand[0], b[2] - cand[2])
+        if ab is None or ac is None or cb_u is None:
+            return None
+        if (ac[0] * ab[0] + ac[1] * ab[1]) < 0.25 or (cb_u[0] * ab[0] + cb_u[1] * ab[1]) < 0.25:
+            return None
+        if (ac[0] * cb_u[0] + ac[1] * cb_u[1]) < 0.15:
+            return None
+        if dist_xz(a, cand) < 0.65 or dist_xz(cand, b) < 0.65:
+            return None
         hit = _find_nearest_poly_local(graph, cand, max_horiz_m=0.20, max_vert_m=0.6, required_component=comp_id)
         if hit is None or dist_xz(hit[1], cand) > 0.18:
             return None
@@ -461,11 +591,8 @@ def insert_gate_stair_anchors(
         c_pt = wall_index.point_wall_clearance_xz(pt[0], pt[2], py=pt[1])
         if c_pt < min_clr or c_pt < clr_m - 0.05:
             return None
-        ca = wall_index.point_wall_clearance_xz(a[0], a[2], py=a[1])
-        cb = wall_index.point_wall_clearance_xz(b[0], b[2], py=b[1])
-        req_a = 0.0 if ca < 0.70 else min(min_clr, ca * 0.9)
-        req_b = 0.0 if cb < 0.70 else min(min_clr, cb * 0.9)
-        for seg_a, seg_b, req in ((a, pt, req_a), (pt, b, req_b)):
+        for seg_a, seg_b in ((a, pt), (pt, b)):
+            req = safe_segment_clearance_m(wall_index, seg_a, seg_b, cap=min_clr)
             if not is_segment_walkable_in_graph(
                 graph, seg_a, seg_b, comp_id=comp_id, priority_polys=priority_polys,
                 min_clearance_m=req, wall_index=wall_index, extra_obs_local=extra_obs_local,
@@ -480,7 +607,7 @@ def insert_gate_stair_anchors(
             continue
         pp, cp = graph.polys[prev_key], graph.polys[cur_key]
         mid = ((va[0] + vb[0]) * 0.5, (va[1] + vb[1]) * 0.5, (va[2] + vb[2]) * 0.5)
-        if last_gate_m is not None and dist3(mid, last_gate_m) < 1.2:
+        if last_gate_m is not None and dist3(mid, last_gate_m) < 2.2:
             continue
         fwd_hint = _norm_xz(cp.centroid[0] - pp.centroid[0], cp.centroid[2] - pp.centroid[2])
         if fwd_hint is None:
@@ -503,47 +630,31 @@ def insert_gate_stair_anchors(
         n_gate = _norm_xz(wx_sum, wz_sum) or fwd_hint
         t_gate = (-n_gate[1], n_gate[0])
         w_proj = abs((vb[0] - va[0]) * t_gate[0] + (vb[2] - va[2]) * t_gate[1])
-        if w_proj < 0.35:
+        if not (0.35 <= w_proj <= 2.4):
             continue
         clr_m = wall_index.point_wall_clearance_xz(mid[0], mid[2], py=mid[1])
         clr_before = wall_index.point_wall_clearance_xz(mid[0] - n_gate[0] * 1.5, mid[2] - n_gate[1] * 1.5, py=mid[1])
         clr_after = wall_index.point_wall_clearance_xz(mid[0] + n_gate[0] * 1.5, mid[2] + n_gate[1] * 1.5, py=mid[1])
         width_exp = (2.0 * max(clr_before, clr_after) - min(w_proj, 2.0 * clr_m + 0.25)) >= _GATE_WIDTH_EXPANSION_M
-        is_stair = abs(cp.centroid[1] - pp.centroid[1]) / max(0.35, dist_xz(pp.centroid, cp.centroid)) >= _STAIR_SLOPE_MIN
-        is_reflex = False
-        if not width_exp and not is_stair:
-            wall_vs = poly_wall_verts(pp) | poly_wall_verts(cp)
-            if _qvert(va) in wall_vs and _qvert(vb) in wall_vs and w_proj <= 3.6:
-                for poly in (pp, cp):
-                    p_edges_r = {(_qvert(pva), _qvert(pvb)) for _d, pva, pvb in poly.neighbors} | {
-                        (_qvert(pvb), _qvert(pva)) for _d, pva, pvb in poly.neighbors
-                    }
-                    for vi in range(len(poly.verts)):
-                        e0, e1 = poly.verts[vi], poly.verts[(vi + 1) % len(poly.verts)]
-                        if (_qvert(e0), _qvert(e1)) not in p_edges_r and (
-                            _qvert(e0) in (_qvert(va), _qvert(vb)) or _qvert(e1) in (_qvert(va), _qvert(vb))
-                        ):
-                            eu = _norm_xz(e1[0] - e0[0], e1[2] - e0[2])
-                            if eu is not None and abs(eu[0] * t_gate[0] + eu[1] * t_gate[1]) >= 0.50:
-                                is_reflex = True
-                                break
-        if not (width_exp or is_stair or is_reflex):
+        if not width_exp:
             continue
 
         d_align = max(0.8, min(1.5, 0.55 * w_proj))
         min_clr = min(0.75, max(0.15, max(0.45, w_proj * 0.5, clr_m) - 0.15))
         match_i = min(range(len(out)), key=lambda idx: dist_xz(out[idx], mid) + abs(out[idx][1] - mid[1]) * 2.0)
-        if 0 < match_i < len(out) - 1 and dist_xz(out[match_i], mid) <= max(1.2, w_proj * 0.5 + 0.5):
+        if 0 < match_i < len(out) - 1 and dist_xz(out[match_i], mid) <= max(1.0, w_proj * 0.5 + 0.3):
             prev_p, gate_p, nxt_p = out[match_i - 1], out[match_i], out[match_i + 1]
+            trav = _norm_xz(nxt_p[0] - prev_p[0], nxt_p[2] - prev_p[2])
+            ng = n_gate if (trav is None or (n_gate[0] * trav[0] + n_gate[1] * trav[1]) >= 0.0) else (-n_gate[0], -n_gate[1])
             in_dir = _norm_xz(gate_p[0] - prev_p[0], gate_p[2] - prev_p[2])
             out_dir = _norm_xz(nxt_p[0] - gate_p[0], nxt_p[2] - gate_p[2])
             ins_in = ins_out = None
             if in_dir is not None and dist_xz(prev_p, gate_p) >= d_align + 0.65:
-                if math.degrees(math.acos(max(-1.0, min(1.0, in_dir[0] * n_gate[0] + in_dir[1] * n_gate[1])))) >= _GATE_OBLIQUE_MIN_DEG:
-                    ins_in = _valid_anchor((gate_p[0] - n_gate[0] * d_align, gate_p[1], gate_p[2] - n_gate[1] * d_align), prev_p, gate_p, min_clr, clr_m)
+                if math.degrees(math.acos(max(-1.0, min(1.0, in_dir[0] * ng[0] + in_dir[1] * ng[1])))) >= _GATE_OBLIQUE_MIN_DEG:
+                    ins_in = _valid_anchor((gate_p[0] - ng[0] * d_align, gate_p[1], gate_p[2] - ng[1] * d_align), prev_p, gate_p, min_clr, clr_m)
             if out_dir is not None and dist_xz(gate_p, nxt_p) >= d_align + 0.65:
-                if math.degrees(math.acos(max(-1.0, min(1.0, out_dir[0] * n_gate[0] + out_dir[1] * n_gate[1])))) >= _GATE_OBLIQUE_MIN_DEG:
-                    ins_out = _valid_anchor((gate_p[0] + n_gate[0] * d_align, gate_p[1], gate_p[2] + n_gate[1] * d_align), gate_p, nxt_p, min_clr, clr_m)
+                if math.degrees(math.acos(max(-1.0, min(1.0, out_dir[0] * ng[0] + out_dir[1] * ng[1])))) >= _GATE_OBLIQUE_MIN_DEG:
+                    ins_out = _valid_anchor((gate_p[0] + ng[0] * d_align, gate_p[1], gate_p[2] + ng[1] * d_align), gate_p, nxt_p, min_clr, clr_m)
             if ins_out is not None:
                 out.insert(match_i + 1, ins_out)
             if ins_in is not None:
@@ -560,13 +671,14 @@ def insert_gate_stair_anchors(
                 s_dir = _norm_xz(b[0] - a[0], b[2] - a[2])
                 if s_dir is None:
                     continue
-                ang = math.degrees(math.acos(max(-1.0, min(1.0, s_dir[0] * n_gate[0] + s_dir[1] * n_gate[1]))))
+                ng = n_gate if (n_gate[0] * s_dir[0] + n_gate[1] * s_dir[1]) >= 0.0 else (-n_gate[0], -n_gate[1])
+                ang = math.degrees(math.acos(max(-1.0, min(1.0, s_dir[0] * ng[0] + s_dir[1] * ng[1]))))
                 if ang < _GATE_OBLIQUE_MIN_DEG:
                     continue
                 hit_m = _find_nearest_poly_local(graph, mid, max_horiz_m=0.25, max_vert_m=0.6, required_component=comp_id)
                 gate_m = hit_m[1] if hit_m is not None else mid
-                ins_in = _valid_anchor((gate_m[0] - n_gate[0] * d_align, gate_m[1], gate_m[2] - n_gate[1] * d_align), a, gate_m, min_clr, clr_m) if dist_xz(a, gate_m) >= d_align + 0.5 else None
-                ins_out = _valid_anchor((gate_m[0] + n_gate[0] * d_align, gate_m[1], gate_m[2] + n_gate[1] * d_align), gate_m, b, min_clr, clr_m) if dist_xz(gate_m, b) >= d_align + 0.5 else None
+                ins_in = _valid_anchor((gate_m[0] - ng[0] * d_align, gate_m[1], gate_m[2] - ng[1] * d_align), a, gate_m, min_clr, clr_m) if dist_xz(a, gate_m) >= d_align + 0.5 else None
+                ins_out = _valid_anchor((gate_m[0] + ng[0] * d_align, gate_m[1], gate_m[2] + ng[1] * d_align), gate_m, b, min_clr, clr_m) if dist_xz(gate_m, b) >= d_align + 0.5 else None
                 if ins_in is not None or ins_out is not None:
                     ins = [p for p in (ins_in, gate_m, ins_out) if p is not None]
                     out[si + 1:si + 1] = ins
@@ -584,27 +696,12 @@ def should_advance_waypoint_3d(
     is_stair: bool,
     segment_ok_fn: Callable[[tuple[float, float, float], tuple[float, float, float]], bool],
 ) -> bool:
-    """Monotonic 3D arc-length stair progression (``s_proj`` + ``+-1.2m`` floor filter)."""
-    vert_lim = _STAIR_FLOOR_FILTER_M if is_stair else _WAYPOINT_REACHED_VERT_M
-    if abs(player_local[1] - cand[1]) > vert_lim:
-        return False
-    if is_stair and prev_pt is not None:
-        abx, aby, abz = cand[0] - prev_pt[0], cand[1] - prev_pt[1], cand[2] - prev_pt[2]
-        seg_len = math.sqrt(abx * abx + aby * aby + abz * abz)
-        if seg_len > 0.2:
-            apx, apy, apz = player_local[0] - prev_pt[0], player_local[1] - prev_pt[1], player_local[2] - prev_pt[2]
-            s_proj = (apx * abx + apy * aby + apz * abz) / seg_len
-            t_c = max(0.0, min(1.0, s_proj / seg_len))
-            perp = dist3(player_local, (prev_pt[0] + abx * t_c, prev_pt[1] + aby * t_c, prev_pt[2] + abz * t_c))
-            if s_proj >= seg_len - 0.65 and perp <= 1.85:
-                return s_proj >= seg_len - 0.15 or segment_ok_fn(player_local, nxt)
-        return False
-    h_d = dist_xz(player_local, cand)
-    if h_d <= _WAYPOINT_REACHED_STRICT_M:
-        return True
-    if h_d <= _WAYPOINT_REACHED_HORIZ_M and segment_ok_fn(player_local, nxt):
-        return True
-    return False
+    """Monotonic 3D arc-length stair progression or flat half-space corridor advance."""
+    from .onfoot_wedge import should_advance_waypoint_halfspace
+
+    return should_advance_waypoint_halfspace(
+        player_local, prev_pt, cand, nxt, is_stair=is_stair, segment_ok_fn=segment_ok_fn,
+    )
 
 
 def quantize_prop_npc_obstacles(
@@ -674,8 +771,8 @@ def classify_segment_cue(
     diff = angle_diff_deg(active_az, direct_az)
     if abs(direct_az) > 105.0:
         return 'around_corner'
-    if diff <= -_DETOUR_ANGLE_DIFF_DEG and active_az <= 15.0:
+    if diff <= -_DETOUR_ANGLE_DIFF_DEG and active_az < 0.0:
         return 'turn_left'
-    if diff >= _DETOUR_ANGLE_DIFF_DEG and active_az >= -15.0:
+    if diff >= _DETOUR_ANGLE_DIFF_DEG and active_az > 0.0:
         return 'turn_right'
     return 'around_corner'

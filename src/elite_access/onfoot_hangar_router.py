@@ -241,17 +241,14 @@ def _build_guidance_from_world_waypoints(
     active_world = rem_world[0]
     following_world = rem_world[1] if len(rem_world) >= 2 else None
 
-    # Apply Pure Pursuit lookahead over the corridor centerline when walking along an aisle/stair
-    steer_world = active_world
-    if corridor_world and len(corridor_world) >= 2:
-        steer_world = compute_pure_pursuit_target(
-            pose.world_pos,
-            corridor_world,
-            lookahead_m=lookahead_m,
-            sharp_turn_deg=32.0,
-            segment_ok_fn=segment_ok_fn,
-        )
+    # Compute 2D ballistic visibility wedge + Chebyshev Center over remaining waypoints
+    from .onfoot_nav_solution import is_route_sign_inverted
+    from .onfoot_wedge import compute_visibility_wedge_polyline
 
+    wedge = compute_visibility_wedge_polyline(
+        pose.world_pos, pose, rem_world, up_vec=up, segment_ok_fn=segment_ok_fn,
+    )
+    steer_world = wedge.aim_world
     total_dist = _dist3(pose.world_pos, active_world) + sum(
         _dist3(rem_world[i], rem_world[i + 1]) for i in range(len(rem_world) - 1)
     )
@@ -273,8 +270,9 @@ def _build_guidance_from_world_waypoints(
         inter_cnt > 0
         or cue in ('stairs_up', 'stairs_down')
         or abs(_angle_diff_deg(wp_az, target.azimuth_deg)) >= 18.0
+        or is_route_sign_inverted(wp_az, target.azimuth_deg)
     )
-    beacon_dist = min(total_dist, max(1.8, wp_dist * 1.4)) if (inter_cnt > 0 and wp_dist <= 6.5) else total_dist
+    beacon_dist = wp_dist if inter_cnt > 0 else total_dist
     steer_target = OnFootTarget(
         target_id=target.target_id, category=target.category, kind=target.kind,
         name=target.name, role=target.role, world_pos=steer_world, local_xyz=wp_local_xyz,
@@ -287,6 +285,9 @@ def _build_guidance_from_world_waypoints(
         total_path_distance_m=total_dist, next_waypoint_distance_m=wp_dist,
         next_waypoint_azimuth_deg=wp_az, intermediate_waypoint_count=inter_cnt,
         segment_cue=cue, is_detour=is_detour, route_mode=route_mode,
+        wedge_min_az_deg=wedge.wedge_min_az_deg,
+        wedge_max_az_deg=wedge.wedge_max_az_deg,
+        wedge_half_width_deg=wedge.wedge_half_width_deg,
     )
 
 
@@ -512,11 +513,13 @@ class ObstacleDetourTracker:
         self.hangar_side_memory: dict[str, float] = {}
         self._last_detour_wp: tuple[float, float, float] | None = None
         self._last_side: int = 1
+        self._propnpc_bypass_side: int = 0
 
     def reset(self) -> None:
         self.grid.reset()
         self.hangar_side_memory.clear()
         self._last_detour_wp = None
+        self._propnpc_bypass_side = 0
 
     @property
     def active_waypoint(self) -> tuple[float, float, float] | None:
@@ -578,20 +581,13 @@ class ObstacleDetourTracker:
                 return ('detour_back_right' if side > 0 else 'detour_back_left', az)
             return ('detour_right' if side > 0 else 'detour_left', az)
 
-        # Fallback if completely boxed in: step back & sideways
-        side = preferred_side if preferred_side in (-1, 1) else self._last_side
-        if obs.hit_count >= 3:
-            side = -side
-        self._last_side = side
-        px, py, pz = pose.world_pos
-        rx, ry, rz = pose.right
-        fx, fy, fz = pose.forward
-        lx = side * (4.5 if obs.hit_count == 1 else 5.8)
-        lz = 1.0 if obs.hit_count == 1 else -3.0
-        self._last_detour_wp = (px + lx * rx + lz * fx, py + lx * ry + lz * fy, pz + lx * rz + lz * fz)
-        if obs.hit_count >= 2:
-            return ('detour_back_right' if side > 0 else 'detour_back_left', 135.0 * side)
-        return ('detour_right' if side > 0 else 'detour_left', 75.0 * side)
+        # No valid A* detour exists: never invent a phantom waypoint or false detour voice cue
+        self._last_detour_wp = None
+        ref_tgt = steer_target if steer_target is not None else target
+        steer_az = _angle_diff_deg(ref_tgt.azimuth_deg, 0.0)
+        if abs(steer_az) >= 22.0:
+            return ('turn', steer_az)
+        return ('sidestep_either', 0.0)
 
     def apply_to_guidance(
         self,
@@ -613,7 +609,23 @@ class ObstacleDetourTracker:
             if navmesh is not None and dynamic_obstacles:
                 from .onfoot_pathfinder import reroute_navmesh_around_propnpc
 
-                return reroute_navmesh_around_propnpc(navmesh, pose, target, guidance, dynamic_obstacles)
+                rerouted = reroute_navmesh_around_propnpc(
+                    navmesh, pose, target, guidance, dynamic_obstacles, preferred_side=self._propnpc_bypass_side,
+                )
+                if rerouted is not guidance and rerouted.waypoints_world and guidance.waypoints_world:
+                    p_loc = navmesh.world_to_local(pose.world_pos)
+                    a_loc = navmesh.world_to_local(guidance.waypoints_world[0])
+                    b_loc = navmesh.world_to_local(rerouted.waypoints_world[0])
+                    dx, dz = a_loc[0] - p_loc[0], a_loc[2] - p_loc[2]
+                    mag = math.hypot(dx, dz)
+                    if mag > 1e-4:
+                        lat_v = (b_loc[0] - p_loc[0]) * (-dz / mag) + (b_loc[2] - p_loc[2]) * (dx / mag)
+                        if abs(lat_v) > 0.1:
+                            self._propnpc_bypass_side = 1 if lat_v > 0.0 else -1
+                else:
+                    self._propnpc_bypass_side = 0
+                return rerouted
+            self._propnpc_bypass_side = 0
             return guidance
         extra_obs = tuple(
             ((ox, oy, oz), max(0.35, float(rad)) + 0.42)
@@ -671,9 +683,10 @@ def format_path_announcement_suffix(
     guidance: PathGuidance | None,
     *,
     lang: str | None = None,
+    force: bool = False,
 ) -> str:
     """Format concise path-guided direction/distance suffix for ``Home`` / beacon start speech."""
-    if guidance is None or not guidance.using_structured_route or not guidance.is_detour:
+    if guidance is None or not guidance.using_structured_route or (not guidance.is_detour and not force):
         return ''
     from .onfoot_scanner import format_distance_m, format_relative_direction
 

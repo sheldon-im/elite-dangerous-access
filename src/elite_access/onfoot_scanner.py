@@ -17,7 +17,7 @@ from typing import Any, Callable
 from elite_access.i18n import pick, position_text, t
 from native.hubs.humanoid_state.views import HumanoidStateSnapshot, OnFootTarget
 from native.hubs.humanoid_state.world_reader import project_target_to_player_frame
-from .onfoot_nav_solution import is_target_interact_ready
+from .onfoot_nav_solution import is_target_interact_ready, should_use_route_direction
 
 GENERAL_HOLD_OVER_TTL_S = 1.5
 TRACKED_HOLD_OVER_TTL_S = 3.0
@@ -635,15 +635,11 @@ class OnFootScanner:
         if not items or idx < 0:
             return self._no_targets_message(lang=lang)
         tgt = items[idx]
-        has_detour = bool(
-            guidance is not None
-            and getattr(guidance, 'using_structured_route', getattr(guidance, 'using_navmesh', False))
-            and getattr(guidance, 'is_detour', False)
-        )
+        has_detour = should_use_route_direction(guidance, tgt)
         path_txt = ''
         if has_detour:
             from .onfoot_pathfinder import format_path_announcement_suffix
-            path_txt = format_path_announcement_suffix(guidance, lang=lang)
+            path_txt = format_path_announcement_suffix(guidance, lang=lang, force=True)
         parts = [self._format_item_announcement(
             tgt,
             idx=idx,
@@ -708,13 +704,9 @@ class OnFootScanner:
                 lang=lang,
             )
             return True, tgt, msg
-        if (
-            guidance is not None
-            and getattr(guidance, 'using_structured_route', getattr(guidance, 'using_navmesh', False))
-            and getattr(guidance, 'is_detour', False)
-        ):
+        if should_use_route_direction(guidance, tgt):
             from .onfoot_pathfinder import format_path_announcement_suffix
-            path_txt = format_path_announcement_suffix(guidance, lang=lang)
+            path_txt = format_path_announcement_suffix(guidance, lang=lang, force=True)
             if path_txt:
                 msg = t(
                     '경로 비콘 추적 시작: {}, {}.',

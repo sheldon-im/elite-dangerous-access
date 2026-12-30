@@ -51,11 +51,26 @@ from elite_access.onfoot_beacon_audio import (
     synth_release_cue_wav,
     synth_waypoint_cue_wav,
 )
+from elite_access.onfoot_nav_solution import (
+    ForwardBlockSchmitt,
+    LEAD_FWD_BLOCK_ENTER_M,
+    LEAD_FWD_BLOCK_EXIT_M,
+    LEAD_OPEN_SIDE_DIFF_M,
+    LEAD_OPEN_TURN_WINDOW_DEG,
+    compute_lead_guide_hints_schmitt,
+    compute_lead_guide_hints_with_clearance,
+)
+from elite_access.onfoot_vernier_audio import (
+    VERNIER_REAR_TREMOLO_HZ, VERNIER_WALL_ALERT_COOLDOWN_S, compute_ols_yaw_rate_dps,
+    compute_vernier_pan, compute_vernier_pitch_ratio, compute_walk_hold_tick_interval_s,
+    default_vernier_backend_factory as _default_vernier_backend_factory, evaluate_tzero_release,
+)
+from elite_access.onfoot_wedge import WalkHoldWedgeState
 from elite_access.spatial_beacon import DEFAULT_RADIUS
 from native.hubs.humanoid_state.views import OnFootTarget
 
-# Request #67 Lead-guide 1D stereo localizer tuning & 3-boundary Schmitt-Trigger
-DEFAULT_BEACON_MODE = 'lead_guide'
+# Beacon mode defaults (60 Hz continuous Vernier default; legacy lead_guide / hrtf_3d selectable)
+DEFAULT_BEACON_MODE = 'vernier_60hz'
 DEFAULT_PITCH_PROFILE = 'request_67'
 LEAD_CENTER_DEADZONE_DEG = 6.5
 LEAD_CENTER_EXIT_DEG = 8.5
@@ -68,10 +83,6 @@ LEAD_GENTLE_MAX_DEG = 45.0
 LEAD_PIVOT_EXIT_DEG = 38.0
 LEAD_TIER1_PIVOT_ENTER_DEG = 38.0
 LEAD_TIER1_PIVOT_EXIT_DEG = 32.0
-LEAD_FWD_BLOCK_ENTER_M = 1.25
-LEAD_FWD_BLOCK_EXIT_M = 1.60
-LEAD_OPEN_TURN_WINDOW_DEG = 35.0
-LEAD_OPEN_SIDE_DIFF_M = 0.80
 
 LEAD_MIN_OFFCENTER_PAN = 0.34
 LEAD_RETRIGGER_DEG = 12.0
@@ -101,96 +112,6 @@ _RELEASE_WINDOW_MAX_S = 0.28
 
 def _wrap_deg(deg: float) -> float:
     return ((float(deg) + 180.0) % 360.0) - 180.0
-
-
-class ForwardBlockSchmitt:
-    """Schmitt-Trigger for ``forward_blocked`` (1.25 m enter / 1.60 m exit; PropNPC never exempted)."""
-
-    def __init__(self) -> None:
-        self.latched: bool = False
-
-    def reset(self) -> None:
-        self.latched = False
-
-    def update(
-        self,
-        static_fwd_m: float | None,
-        *,
-        dynamic_fwd_m: float | None = None,
-        final_los_approach: bool = False,
-    ) -> bool:
-        """Update latched forward-blocked state; static exemption applies ONLY in final LOS approach."""
-        eff_static = None if final_los_approach else static_fwd_m
-        candidates = [v for v in (eff_static, dynamic_fwd_m) if v is not None]
-        if not candidates:
-            self.latched = False
-            return False
-        eff_fwd = min(candidates)
-        if self.latched:
-            if eff_fwd >= LEAD_FWD_BLOCK_EXIT_M:
-                self.latched = False
-        elif eff_fwd < LEAD_FWD_BLOCK_ENTER_M:
-            self.latched = True
-        return self.latched
-
-
-def compute_lead_guide_hints_schmitt(
-    snap: Any,
-    *,
-    navmesh: Any = None,
-    physics_grid: Any = None,
-    detour_tracker: Any = None,
-    steer_target: OnFootTarget | None = None,
-    intermediate_waypoint_count: int = 0,
-    schmitt: ForwardBlockSchmitt | None = None,
-) -> tuple[bool, int]:
-    """Compute ``(forward_blocked, preferred_turn_sign)`` with 1.25/1.60m Schmitt & |az|<35 deg open-side."""
-    if snap is None or getattr(snap, 'pose', None) is None or steer_target is None:
-        return False, 0
-    from elite_access.onfoot_obstacle_grid import probe_local_clearance
-
-    pose = snap.pose
-    obs_grid = getattr(detour_tracker, 'grid', None) if detour_tracker is not None else None
-    goal_w = getattr(steer_target, 'world_pos', None)
-    s_fwd, s_left, s_right = probe_local_clearance(
-        pose, navmesh=navmesh, physics_grid=physics_grid, obstacle_grid=obs_grid,
-        dynamic_obstacles=(), goal_world=goal_w,
-    )
-    dyn_obs = getattr(snap, 'dynamic_obstacles', ()) or ()
-    d_fwd = d_left = d_right = None
-    if dyn_obs:
-        d_fwd, d_left, d_right = probe_local_clearance(
-            pose, navmesh=None, physics_grid=None, obstacle_grid=None,
-            dynamic_obstacles=dyn_obs, goal_world=goal_w,
-        )
-    az = _wrap_deg(getattr(steer_target, 'azimuth_deg', 0.0))
-    dist = float(getattr(steer_target, 'distance_m', 999.0))
-    final_los = (
-        (getattr(steer_target, 'kind', '') == 'elevator_exit' and abs(az) <= 18.0)
-        or (
-            intermediate_waypoint_count == 0
-            and abs(az) <= 20.0
-            and dist <= 2.2
-            and (s_fwd is None or s_fwd >= max(0.45, dist - 0.85))
-        )
-    )
-    tracker = schmitt if schmitt is not None else ForwardBlockSchmitt()
-    fwd_blocked = tracker.update(s_fwd, dynamic_fwd_m=d_fwd, final_los_approach=final_los)
-    l_vals = [v for v in (s_left, d_left) if v is not None]
-    r_vals = [v for v in (s_right, d_right) if v is not None]
-    left_m = min(l_vals) if l_vals else None
-    right_m = min(r_vals) if r_vals else None
-    turn_sign = 0
-    if left_m is not None and right_m is not None and (
-        abs(az) >= 145.0 or (fwd_blocked and abs(az) < LEAD_OPEN_TURN_WINDOW_DEG)
-    ):
-        if right_m >= left_m + LEAD_OPEN_SIDE_DIFF_M:
-            turn_sign = 1
-        elif left_m >= right_m + LEAD_OPEN_SIDE_DIFF_M:
-            turn_sign = -1
-    if turn_sign == 0 and abs(az) >= 1.0:
-        turn_sign = 1 if az > 0.0 else -1
-    return fwd_blocked, turn_sign
 
 
 def compute_release_lead_deg(closing_dps: float) -> float:
@@ -260,16 +181,17 @@ def compute_lead_guide_interval_s(
     return max(base, LEAD_CENTER_MIN_INTERVAL_S)
 
 
-def compute_lead_guide_pan(az_deg: float) -> float:
+def compute_lead_guide_pan(az_deg: float, *, center_deadzone_deg: float | None = None) -> float:
     """Map signed relative steering error (deg) into unmistakable 1D stereo pan ``[-1.0, +1.0]``."""
     az = _wrap_deg(az_deg)
     a = abs(az)
-    if a <= LEAD_CENTER_DEADZONE_DEG:
+    dz = LEAD_CENTER_DEADZONE_DEG if center_deadzone_deg is None else max(0.5, float(center_deadzone_deg))
+    if a <= dz:
         return 0.0
     sign = 1.0 if az >= 0.0 else -1.0
     if a >= LEAD_GENTLE_MAX_DEG:
         return sign
-    u = (a - LEAD_CENTER_DEADZONE_DEG) / (LEAD_GENTLE_MAX_DEG - LEAD_CENTER_DEADZONE_DEG)
+    u = (a - dz) / max(1.0, LEAD_GENTLE_MAX_DEG - dz)
     pan = LEAD_MIN_OFFCENTER_PAN + (1.0 - LEAD_MIN_OFFCENTER_PAN) * (u ** 0.78)
     return sign * min(1.0, pan)
 
@@ -279,6 +201,7 @@ def compute_lead_guide_cue(
     *,
     forward_blocked: bool = False,
     preferred_turn_sign: int = 0,
+    sticky_pivot_sign: int = 0,
     distance_m: float | None = None,
     prev_mode: str = '',
     tier1_steering: bool = False,
@@ -288,6 +211,7 @@ def compute_lead_guide_cue(
     """Classify steering error into ``(mode, pitch_ratio, stereo_pan, double_ping)``."""
     az = _wrap_deg(az_deg)
     a = abs(az)
+    c_enter, _c_exit = compute_center_deadzone_deg(distance_m)
     mode = classify_lead_guide_mode(
         a,
         forward_blocked=forward_blocked,
@@ -301,9 +225,14 @@ def compute_lead_guide_cue(
         return 'center', (SEMITONE_RATIO if three_pitch else 1.0), 0.0, False
     if mode == 'steer':
         ratio = 1.0 if three_pitch else g_sharp
-        return 'steer', ratio, compute_lead_guide_pan(az), False
-    if (a >= 145.0 or (forward_blocked and a < LEAD_OPEN_TURN_WINDOW_DEG)) and preferred_turn_sign in (-1, 1):
+        return 'steer', ratio, compute_lead_guide_pan(az, center_deadzone_deg=c_enter), False
+    # Never invert front/side pan sign for |az| < 145 deg; only honor rear latch >= 145 deg (held > 120).
+    if sticky_pivot_sign in (-1, 1) and a > 120.0:
+        sign = float(sticky_pivot_sign)
+    elif a >= 145.0 and preferred_turn_sign in (-1, 1):
         sign = float(preferred_turn_sign)
+    elif forward_blocked and a <= c_enter:
+        sign = 0.0
     else:
         sign = 1.0 if az >= 0.0 else -1.0
     if extra_semi and not three_pitch:
@@ -328,43 +257,37 @@ class OnFootChimeBeacon:
         extra_semi: bool = False,
         tier1_steering: bool = False,
     ) -> None:
-        self._backend_factory = backend_factory or _default_backend_factory
+        self._beacon_mode = beacon_mode if beacon_mode in ('vernier_60hz', 'lead_guide', 'hrtf_3d') else DEFAULT_BEACON_MODE
+        self._backend_factory = backend_factory or (
+            _default_vernier_backend_factory if self._beacon_mode == 'vernier_60hz' else _default_backend_factory
+        )
         self._clock = clock or time.monotonic
-        self._beacon_mode = beacon_mode if beacon_mode in ('lead_guide', 'hrtf_3d') else DEFAULT_BEACON_MODE
         self._pitch_profile = pitch_profile if pitch_profile in (DEFAULT_PITCH_PROFILE, 'three_pitch') else DEFAULT_PITCH_PROFILE
-        self._extra_semi = bool(extra_semi)
-        self._tier1_steering = bool(tier1_steering)
+        self._extra_semi, self._tier1_steering = bool(extra_semi), bool(tier1_steering)
         self._lock = threading.RLock()
+        self._cond = threading.Condition(self._lock)
         self._backend: Any = None
-        self._backend_failed = False
-        self._enabled = False
-        self._hard_suppressed = False
-        self._directional_muted = False
+        self._backend_failed = self._enabled = self._hard_suppressed = self._directional_muted = self._closed = False
         self._target: OnFootTarget | None = None
-        self._target_updated_at: float = 0.0
-        self._next_chime_at: float = 0.0
-        self._last_chime_mono: float = 0.0
+        self._target_updated_at = self._next_chime_at = self._last_chime_mono = 0.0
         self._last_chime_az_deg: float | None = None
-        self._last_aligned: bool = False
-        self._last_mode: str = ''
-        self._forward_blocked: bool = False
-        self._preferred_turn_sign: int = 0
-        self._sticky_pivot_sign: int = 0
+        self._last_aligned = self._forward_blocked = self._release_armed = False
+        self._last_mode = ''
+        self._preferred_turn_sign = self._sticky_pivot_sign = self._rear_turn_sign = 0
         self._prev_az_deg: float | None = None
-        self._prev_az_time: float = 0.0
-        self._az_history: deque[tuple[float, float]] = deque(maxlen=8)
+        self._prev_az_time = self._prev_cam_yaw_time = 0.0
         self._prev_cam_yaw_deg: float | None = None
-        self._prev_cam_yaw_time: float = 0.0
+        self._az_history: deque[tuple[float, float]] = deque(maxlen=8)
         self._yaw_history: deque[tuple[float, float]] = deque(maxlen=12)
-        self._release_armed: bool = False
-        self._last_release_mono: float = -10.0
-        self._closed = False
-        self._stop_evt = threading.Event()
+        self._last_release_mono = self._last_wall_alert_mono = -10.0
+        self._wedge_min_az_deg: float | None = None
+        self._wedge_max_az_deg: float | None = None
+        self._wedge_half_width_deg = self._next_walk_tick_at = 0.0
+        self._acquire_deg = 2.8
+        self._walk_hold = WalkHoldWedgeState()
         self._thread: threading.Thread | None = None
         if start_thread:
-            self._thread = threading.Thread(
-                target=self._run_loop, name='onfoot-chime-beacon', daemon=True,
-            )
+            self._thread = threading.Thread(target=self._run_loop, name='onfoot-chime-beacon', daemon=True)
             self._thread.start()
 
     @property
@@ -388,30 +311,44 @@ class OnFootChimeBeacon:
             self._backend = None
         return self._backend
 
+    def set_tier1_steering(self, enabled: bool) -> None:
+        with self._lock:
+            self._tier1_steering = bool(enabled)
+
     def set_enabled(self, enabled: bool) -> None:
         with self._lock:
             was = self._enabled
             self._enabled = bool(enabled)
             if self._enabled and not was:
-                self._next_chime_at = 0.0
-                self._prev_az_deg = None
-                self._prev_az_time = 0.0
+                self._next_chime_at = self._target_updated_at = self._next_walk_tick_at = 0.0
+                self._prev_az_deg = self._prev_cam_yaw_deg = None
+                self._prev_az_time = self._prev_cam_yaw_time = 0.0
                 self._az_history.clear()
-                self._prev_cam_yaw_deg = None
-                self._prev_cam_yaw_time = 0.0
                 self._yaw_history.clear()
                 self._release_armed = False
+                self._walk_hold.reset()
+            self._cond.notify_all()
 
     def _evaluate_release_gate_locked(
-        self,
-        now: float,
-        cur_az: float,
-        abs_cur: float,
-        cam_yaw: float | None,
-        manual_turn_active: bool,
+        self, now: float, cur_az: float, abs_cur: float, cam_yaw: float | None, manual_turn_active: bool,
     ) -> Any:
         if abs_cur >= RELEASE_ARM_MIN_AZ_DEG:
             self._release_armed = True
+        if self._beacon_mode == 'vernier_60hz':
+            if not self._release_armed or (now - self._last_release_mono) < RELEASE_COOLDOWN_S:
+                return None
+            ols_dps = compute_ols_yaw_rate_dps(list(self._yaw_history) + ([(now, cam_yaw)] if cam_yaw is not None else []))
+            hit = evaluate_tzero_release(cur_az, ols_dps, armed=self._release_armed)
+            if not hit and cam_yaw is None and manual_turn_active and self._prev_az_deg is not None:
+                dt_m = now - self._prev_az_time
+                if _RELEASE_DT_MIN_S <= dt_m <= _RELEASE_DT_MAX_S:
+                    vel = _wrap_deg(cur_az - self._prev_az_deg) / dt_m
+                    hit = evaluate_tzero_release(cur_az, -vel, armed=self._release_armed)
+            if hit:
+                self._release_armed = False
+                self._last_release_mono = now
+                return self._ensure_backend()
+            return None
         ref_t, ref_az = self._prev_az_time, self._prev_az_deg
         for ht, haz in self._az_history:
             span = now - ht
@@ -484,6 +421,11 @@ class OnFootChimeBeacon:
         preferred_turn_sign: int | None = 0,
         camera_yaw_deg: float | None = None,
         manual_turn_active: bool = False,
+        wedge_min_az_deg: float | None = None,
+        wedge_max_az_deg: float | None = None,
+        wedge_half_width_deg: float = 0.0,
+        acquire_deg: float | None = None,
+        rear_turn_sign: int | None = None,
     ) -> None:
         now = self._clock()
         release_backend = None
@@ -501,35 +443,35 @@ class OnFootChimeBeacon:
                 self._forward_blocked = bool(forward_blocked)
             if preferred_turn_sign is not None:
                 self._preferred_turn_sign = preferred_turn_sign if preferred_turn_sign in (-1, 1) else 0
+            self._wedge_min_az_deg, self._wedge_max_az_deg = wedge_min_az_deg, wedge_max_az_deg
+            self._wedge_half_width_deg = max(0.0, float(wedge_half_width_deg or 0.0))
+            if acquire_deg is not None and math.isfinite(acquire_deg):
+                self._acquire_deg = max(2.8, min(6.5, float(acquire_deg)))
+            if rear_turn_sign is not None:
+                self._rear_turn_sign = rear_turn_sign if rear_turn_sign in (-1, 1) else 0
             if target is None:
-                self._prev_az_deg = None
-                self._prev_az_time = 0.0
+                self._prev_az_deg = self._prev_cam_yaw_deg = None
+                self._prev_az_time = self._prev_cam_yaw_time = 0.0
                 self._az_history.clear()
-                self._prev_cam_yaw_deg = None
-                self._prev_cam_yaw_time = 0.0
                 self._yaw_history.clear()
                 self._release_armed = False
-                self._sticky_pivot_sign = 0
+                self._sticky_pivot_sign = self._rear_turn_sign = 0
                 self._last_mode = ''
+                self._walk_hold.reset()
+                self._cond.notify_all()
                 return
-            self._target_updated_at = now
+            if pose_fresh or target.target_id != prev_id or self._target_updated_at <= 0.0:
+                self._target_updated_at = now
             cur_az = _wrap_deg(target.azimuth_deg)
             abs_cur = abs(cur_az)
-            if abs_cur >= 145.0 or (self._forward_blocked and abs_cur < LEAD_OPEN_TURN_WINDOW_DEG):
-                if self._sticky_pivot_sign not in (-1, 1):
-                    if self._preferred_turn_sign in (-1, 1):
-                        self._sticky_pivot_sign = self._preferred_turn_sign
-                    else:
-                        self._sticky_pivot_sign = 1 if cur_az >= 0.0 else -1
-            elif abs_cur <= 105.0 and not self._forward_blocked:
-                self._sticky_pivot_sign = 0
             if target.target_id != prev_id:
-                self._next_chime_at = 0.0
+                self._next_chime_at = self._next_walk_tick_at = 0.0
                 self._last_chime_az_deg = None
                 self._last_aligned = False
                 self._last_mode = ''
-                self._prev_az_deg = cur_az
-                self._prev_az_time = now
+                self._sticky_pivot_sign = 0
+                self._walk_hold.reset()
+                self._prev_az_deg, self._prev_az_time = cur_az, now
                 self._az_history.clear()
                 self._az_history.append((now, cur_az))
                 self._prev_cam_yaw_deg = cam_yaw
@@ -537,8 +479,16 @@ class OnFootChimeBeacon:
                 self._yaw_history.clear()
                 if cam_yaw is not None:
                     self._yaw_history.append((now, cam_yaw))
+                if abs_cur >= 145.0:
+                    self._sticky_pivot_sign = self._preferred_turn_sign if self._preferred_turn_sign in (-1, 1) else (1 if cur_az >= 0.0 else -1)
                 self._release_armed = abs_cur >= RELEASE_ARM_MIN_AZ_DEG
+                self._cond.notify_all()
                 return
+            if abs_cur >= 145.0:
+                if self._sticky_pivot_sign not in (-1, 1):
+                    self._sticky_pivot_sign = self._preferred_turn_sign if self._preferred_turn_sign in (-1, 1) else (1 if cur_az >= 0.0 else -1)
+            elif abs_cur <= 120.0:
+                self._sticky_pivot_sign = 0
 
             if pose_fresh:
                 if self._enabled and not self._suppressed and not self._closed and allow_release_cue:
@@ -561,6 +511,7 @@ class OnFootChimeBeacon:
                         cur_az,
                         forward_blocked=self._forward_blocked,
                         preferred_turn_sign=eff_sign,
+                        sticky_pivot_sign=self._sticky_pivot_sign,
                         distance_m=target.distance_m,
                         prev_mode=self._last_mode,
                         tier1_steering=self._tier1_steering,
@@ -584,6 +535,7 @@ class OnFootChimeBeacon:
                     earliest = max(now, self._last_chime_mono + gap_s)
                     if earliest < self._next_chime_at:
                         self._next_chime_at = earliest
+            self._cond.notify_all()
 
         if stop_dir_backend is not None:
             self._call_backend(stop_dir_backend, 'stop_directional')
@@ -621,10 +573,20 @@ class OnFootChimeBeacon:
         if backend is not None:
             self._call_backend(backend, 'play_waypoint')
 
+    def play_slowdown_cue(self) -> None:
+        with self._lock:
+            if self._closed or self._hard_suppressed:
+                return
+            backend = self._ensure_backend()
+        if backend is not None:
+            self._call_backend(backend, 'play_slowdown')
+
     def step(self) -> bool:
-        """Evaluate one scheduler tick; returns True if a chime was emitted."""
+        """Evaluate one scheduler tick; returns True if an audio cue/frame was emitted."""
         now = self._clock()
         with self._lock:
+            if self._beacon_mode == 'vernier_60hz':
+                return self._step_vernier_locked(now)
             if self._closed or not self._enabled or self._suppressed:
                 return False
             tgt = self._target
@@ -647,6 +609,7 @@ class OnFootChimeBeacon:
                     tgt.azimuth_deg,
                     forward_blocked=self._forward_blocked,
                     preferred_turn_sign=eff_sign,
+                    sticky_pivot_sign=self._sticky_pivot_sign,
                     distance_m=tgt.distance_m,
                     prev_mode=self._last_mode,
                     tier1_steering=self._tier1_steering,
@@ -688,15 +651,85 @@ class OnFootChimeBeacon:
         except Exception:
             return False
 
+    def _step_vernier_locked(self, now: float) -> bool:
+        tgt = self._target
+        stale = bool(tgt is not None and self._target_updated_at > 0.0 and (now - self._target_updated_at) > STALE_TARGET_TIMEOUT_S)
+        if self._closed or not self._enabled or self._suppressed or tgt is None or stale:
+            if self._backend is not None and callable(getattr(self._backend, 'update_vernier', None)):
+                try:
+                    self._backend.update_vernier(pan=0.0, pitch_ratio=1.0, gain=0.0, active=False, now=now)
+                except Exception:
+                    pass
+            return False
+        backend = self._ensure_backend()
+        if backend is None:
+            return False
+        cur_az = _wrap_deg(tgt.azimuth_deg)
+        abs_cur = abs(cur_az)
+        locked, just_acquired = self._walk_hold.update(
+            target_id=tgt.target_id, az_deg=cur_az, acquire_deg=self._acquire_deg,
+            wedge_min_az_deg=self._wedge_min_az_deg, wedge_max_az_deg=self._wedge_max_az_deg,
+            wedge_half_width_deg=self._wedge_half_width_deg, forward_blocked=self._forward_blocked,
+        )
+        prox = compute_proximity_factor(tgt.distance_m)
+        tick_fn = getattr(backend, 'play_walk_hold_tick', None)
+        vernier_fn = getattr(backend, 'update_vernier', None)
+        if just_acquired:
+            self._last_mode = 'locked'
+            self._last_aligned = True
+            self._next_walk_tick_at = now + compute_walk_hold_tick_interval_s(tgt.distance_m)
+            self._call_backend(backend, 'play_lock_confirm')
+            if callable(vernier_fn):
+                vernier_fn(pan=0.0, pitch_ratio=1.0, gain=0.0, active=False, now=now)
+        elif locked:
+            self._last_mode = 'locked'
+            self._last_aligned = True
+            if callable(vernier_fn):
+                vernier_fn(pan=0.0, pitch_ratio=1.0, gain=0.0, active=False, now=now)
+            if now >= self._next_walk_tick_at and callable(tick_fn):
+                self._next_walk_tick_at = now + compute_walk_hold_tick_interval_s(tgt.distance_m)
+                try:
+                    tick_fn(gain=round(0.18 + 0.10 * prox, 3))
+                except Exception:
+                    pass
+        else:
+            self._last_mode = 'vernier'
+            self._last_aligned = False
+            eff_rear = self._rear_turn_sign or self._sticky_pivot_sign or self._preferred_turn_sign
+            pan = compute_vernier_pan(cur_az, rear_turn_sign=eff_rear)
+            pitch_ratio = compute_vernier_pitch_ratio(abs_cur)
+            gain = round(0.24 + 0.34 * prox, 3)
+            tremolo = VERNIER_REAR_TREMOLO_HZ if abs_cur > 90.0 else 0.0
+            if callable(vernier_fn):
+                try:
+                    vernier_fn(pan=pan, pitch_ratio=pitch_ratio, gain=gain, tremolo_hz=tremolo, active=True, now=now)
+                except Exception:
+                    pass
+        if self._forward_blocked and (now - self._last_wall_alert_mono) >= VERNIER_WALL_ALERT_COOLDOWN_S:
+            self._last_wall_alert_mono = now
+            self._call_backend(backend, 'play_wall_ahead')
+        return True
+
     def _run_loop(self) -> None:
-        while not self._stop_evt.wait(0.015):
+        while True:
+            with self._lock:
+                if self._closed:
+                    return
+                wait_s = 0.016 if (self._enabled and not self._suppressed and self._beacon_mode == 'vernier_60hz') else (
+                    0.015 if (self._enabled and not self._suppressed) else 0.10
+                )
+                self._cond.wait(wait_s)
+                if self._closed:
+                    return
             self.step()
 
     def stop(self) -> None:
         with self._lock:
             self._enabled = False
             self._target = None
+            self._walk_hold.reset()
             backend = self._backend
+            self._cond.notify_all()
         if backend is not None:
             self._call_backend(backend, 'stop_directional')
 
@@ -707,9 +740,10 @@ class OnFootChimeBeacon:
             self._closed = True
             self._enabled = False
             self._target = None
+            self._walk_hold.reset()
             backend = self._backend
             self._backend = None
-        self._stop_evt.set()
+            self._cond.notify_all()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=0.5)
         if backend is not None:

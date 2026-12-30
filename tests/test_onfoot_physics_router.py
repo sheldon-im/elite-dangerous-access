@@ -299,6 +299,265 @@ class OnFootPhysicsRouterTests(unittest.TestCase):
             prev_inter = g.intermediate_waypoint_count
         self.assertEqual(prev_inter, 0)
 
+    def test_large_hangar_weighted_astar_and_negative_cache(self) -> None:
+        from unittest import mock
+
+        from native.hubs.humanoid_state.physics_grid_model import PhysicsNavGrid
+
+        # Large ~100m x 40m grid at 0.5m resolution (200 x 80) with a wide center obstacle
+        # and a wall-adjacent goal alcove to verify weighted A* finds a route fast.
+        cell_m = 0.5
+        cells: dict[tuple[int, int, int], float] = {}
+        col_layers: dict[tuple[int, int], tuple[int, ...]] = {}
+        clearance: dict[tuple[int, int, int], float] = {}
+        for ix in range(0, 200):
+            for iz in range(0, 80):
+                # Wide center obstacle spanning x=[20..70]m, z=[10..30]m -> cells [40..140] x [20..60]
+                if 40 <= ix <= 140 and 20 <= iz <= 60:
+                    continue
+                # Wall-adjacent alcove at goal (ix in 194..199, iz in 38..42)
+                k = (ix, iz, 0)
+                cells[k] = 0.0
+                col_layers[(ix, iz)] = (0,)
+                # Approximate distance to boundary wall/obstacle
+                wall_d = min(ix, 199 - ix, iz, 79 - iz) * cell_m
+                clearance[k] = min(3.0, wall_d)
+        grid = PhysicsNavGrid(
+            cache_key=('large_hangar_test',),
+            origin_world=(0.0, 0.0, 0.0),
+            right_world=(1.0, 0.0, 0.0),
+            up_world=(0.0, 1.0, 0.0),
+            forward_world=(0.0, 0.0, 1.0),
+            cell_m=cell_m,
+            cells=cells,
+            col_layers=col_layers,
+            clearance=clearance,
+            local_bmin=(0.0, 0.0, 0.0),
+            local_bmax=(100.0, 0.0, 40.0),
+            triangle_count=0,
+            cell_count=len(cells),
+        )
+        chain = find_physics_grid_path(grid, (5.0, 0.0, 20.0), (99.0, 0.0, 20.0))
+        self.assertIsNotNone(chain)
+        assert chain is not None
+        self.assertGreater(len(chain), 150)
+
+        # Negative-result cache: unreachable goal calls A* once, then skips within 2.5m until moved >= 3.0m or reset
+        disc_cells = dict(cells)
+        disc_cols = dict(col_layers)
+        disc_clr = dict(clearance)
+        for ix in range(202, 210):
+            for iz in range(36, 44):
+                k = (ix, iz, 0)
+                disc_cells[k] = 0.0
+                disc_cols[(ix, iz)] = (0,)
+                disc_clr[k] = 1.0
+        disc_grid = PhysicsNavGrid(
+            cache_key=('large_hangar_disc',),
+            origin_world=(0.0, 0.0, 0.0),
+            right_world=(1.0, 0.0, 0.0),
+            up_world=(0.0, 1.0, 0.0),
+            forward_world=(0.0, 0.0, 1.0),
+            cell_m=cell_m,
+            cells=disc_cells,
+            col_layers=disc_cols,
+            clearance=disc_clr,
+            local_bmin=(0.0, 0.0, 0.0),
+            local_bmax=(105.0, 0.0, 40.0),
+            triangle_count=0,
+            cell_count=len(disc_cells),
+        )
+        router = PhysicsGridRouter()
+        call_count = [0]
+        orig_find = find_physics_grid_path
+
+        def _counting_find(*args, **kwargs):
+            call_count[0] += 1
+            return orig_find(*args, **kwargs)
+
+        def _pose_at(x: float) -> OnFootPlayerPose:
+            return OnFootPlayerPose(
+                world_pos=(x, 0.0, 20.0), right=(1.0, 0.0, 0.0), up=(0.0, 1.0, 0.0), forward=(0.0, 0.0, 1.0),
+            )
+
+        with mock.patch('elite_access.onfoot_physics_router.find_physics_grid_path', side_effect=_counting_find):
+            p0 = _pose_at(5.0)
+            tgt = _make_target('disc:1', 'elevator', 'hangar_turbolift', '1', (103.0, 0.0, 20.0), p0)
+            self.assertIsNone(router.compute_guidance(disc_grid, p0, tgt))
+            self.assertEqual(call_count[0], 1)
+            # Same pose -> 0 additional A* calls
+            self.assertIsNone(router.compute_guidance(disc_grid, p0, tgt))
+            self.assertEqual(call_count[0], 1)
+            # Moved 1.5m (<= 2.5m) -> still cached, 0 additional A* calls
+            p1 = _pose_at(6.5)
+            self.assertIsNone(router.compute_guidance(disc_grid, p1, tgt))
+            self.assertEqual(call_count[0], 1)
+            # Moved 3.0m (> 2.5m) -> retries A*
+            p2 = _pose_at(8.0)
+            self.assertIsNone(router.compute_guidance(disc_grid, p2, tgt))
+            self.assertEqual(call_count[0], 2)
+            # reset() clears negative cache
+            router.reset()
+            self.assertIsNone(router.compute_guidance(disc_grid, p2, tgt))
+            self.assertEqual(call_count[0], 3)
+
+    def test_tilted_coriolis_pure_pursuit_and_guidance_memoization(self) -> None:
+        from unittest import mock
+
+        from elite_access.onfoot_obstacle_grid import compute_pure_pursuit_target
+        from elite_access.runtime.monitors_onfoot import OnFootMonitorsMixin
+
+        # Flat Coriolis aisle oriented along right = (-0.5, 0.8660254, 0.0) with up = (-0.8660254, -0.5, 0.0)
+        up = (-0.8660254, -0.5, 0.0)
+        right = (-0.5, 0.8660254, 0.0)
+
+        def _pt(s: float, h: float = 0.0) -> tuple[float, float, float]:
+            return (right[0] * s + up[0] * h, right[1] * s + up[1] * h, right[2] * s + up[2] * h)
+
+        # Even though world Y changes by > 1.7m between each waypoint, true vertical delta along `up` is 0.0m!
+        flat_aisle = [_pt(0.0), _pt(2.0), _pt(4.0), _pt(8.0)]
+        target_flat = compute_pure_pursuit_target(_pt(0.0), flat_aisle, lookahead_m=6.0, up_vec=up)
+        # Must advance smoothly to s=6.0m instead of clamping at s=2.0m!
+        proj_s = target_flat[0] * right[0] + target_flat[1] * right[1] + target_flat[2] * right[2]
+        self.assertAlmostEqual(proj_s, 6.0, delta=0.1)
+
+        # Real vertical step of +1.0m along `up` at s=2.0m MUST still clamp at the step waypoint!
+        stepped_aisle = [_pt(0.0, 0.0), _pt(2.0, 0.0), _pt(4.0, 1.0), _pt(8.0, 1.0)]
+        target_step = compute_pure_pursuit_target(_pt(0.0), stepped_aisle, lookahead_m=6.0, up_vec=up)
+        proj_step_s = target_step[0] * right[0] + target_step[1] * right[1] + target_step[2] * right[2]
+        self.assertAlmostEqual(proj_step_s, 2.0, delta=0.1)
+
+        # Guidance memoization on OnFootMonitorsMixin._compute_path_guidance
+        grid = build_synthetic_hangar_grid(high_belly=True, tilted=False)
+        assert grid is not None
+        pose = OnFootPlayerPose(
+            world_pos=(0.0, 2.0, -7.0), right=(1.0, 0.0, 0.0), up=(0.0, 1.0, 0.0), forward=(0.0, 0.0, 1.0),
+        )
+        tgt = _make_target('ship:own', 'ship', 'ship_boarding', 'Ship Boarding', (0.0, 0.0, 15.0), pose)
+        snap = HumanoidStateSnapshot(on_foot=True, zone='hangar', pose=pose, targets=(tgt,))
+
+        class _StubHost(OnFootMonitorsMixin):
+            def _latest_humanoid_snapshot(self):
+                return snap
+
+            def _latest_humanoid_navmesh(self):
+                return None
+
+            def _latest_humanoid_physics_grid(self):
+                return grid
+
+        host = _StubHost()
+        with mock.patch.object(
+            PhysicsGridRouter,
+            'compute_guidance',
+            wraps=host._ensure_onfoot_physics_router().compute_guidance,
+        ) as spy:
+            for lang in ('ko', 'en'):
+                with use_language(lang):
+                    g1 = host._compute_path_guidance(tgt, snapshot=snap)
+                    g2 = host._compute_path_guidance(tgt, snapshot=snap)
+                    self.assertIsNotNone(g1)
+                    self.assertIs(g1, g2)
+            self.assertEqual(spy.call_count, 1)
+
+    def test_smooth_physics_grid_path_long_straight_and_adaptive_lookahead(self) -> None:
+        from elite_access.onfoot_physics_router import (
+            compute_adaptive_physics_lookahead_m,
+            smooth_physics_grid_path,
+        )
+        from native.hubs.humanoid_state.physics_grid_model import PhysicsNavGrid
+
+        # 95m x 12m flat open Hangar deck (190 x 24 cells at 0.5m) -> MUST collapse into 2 points!
+        cell_m = 0.5
+        cells: dict[tuple[int, int, int], float] = {}
+        col_layers: dict[tuple[int, int], tuple[int, ...]] = {}
+        clearance: dict[tuple[int, int, int], float] = {}
+        for ix in range(190):
+            for iz in range(24):
+                k = (ix, iz, 0)
+                cells[k] = 0.0
+                col_layers[(ix, iz)] = (0,)
+                clearance[k] = min(3.0, min(ix, 189 - ix, iz, 23 - iz) * cell_m)
+        flat_grid = PhysicsNavGrid(
+            cache_key=('long_flat_95m',),
+            origin_world=(0.0, 0.0, 0.0), right_world=(1.0, 0.0, 0.0),
+            up_world=(0.0, 1.0, 0.0), forward_world=(0.0, 0.0, 1.0),
+            cell_m=cell_m, cells=cells, col_layers=col_layers, clearance=clearance,
+            local_bmin=(0.0, 0.0, 0.0), local_bmax=(95.0, 0.0, 12.0),
+            triangle_count=0, cell_count=len(cells),
+        )
+        chain = find_physics_grid_path(flat_grid, (2.0, 0.0, 6.0), (92.0, 0.0, 6.0))
+        self.assertIsNotNone(chain)
+        assert chain is not None
+        self.assertGreater(len(chain), 170)
+        smoothed = smooth_physics_grid_path(flat_grid, chain)
+        self.assertEqual(len(smoothed), 2)
+
+        # Flat -> ramp -> flat MUST still preserve landing transition vertices!
+        stair_grid = build_synthetic_hangar_grid(high_belly=True, tilted=False)
+        assert stair_grid is not None
+        s_chain = find_physics_grid_path(
+            stair_grid,
+            stair_grid.world_to_local((0.0, 0.0, 15.0)),
+            stair_grid.world_to_local((0.0, 2.0, -7.0)),
+        )
+        assert s_chain is not None
+        s_pts = smooth_physics_grid_path(stair_grid, s_chain)
+        self.assertGreaterEqual(len(s_pts), 3)
+        self.assertTrue(any(0.05 < abs(p[1] - s_pts[0][1]) < 1.95 or abs(p[1] - s_pts[0][1]) <= 0.15 for p in s_pts[1:-1]))
+
+        # Clearance-adaptive Pure Pursuit lookahead bounds
+        self.assertEqual(compute_adaptive_physics_lookahead_m(True, 3.0), 2.2)
+        self.assertEqual(compute_adaptive_physics_lookahead_m(False, 1.0), 3.6)
+        self.assertEqual(compute_adaptive_physics_lookahead_m(False, 1.4), 3.6)
+        mid = compute_adaptive_physics_lookahead_m(False, 1.8)
+        self.assertGreater(mid, 4.9)
+        self.assertLess(mid, 5.2)
+        self.assertEqual(compute_adaptive_physics_lookahead_m(False, 2.2), 6.5)
+        self.assertEqual(compute_adaptive_physics_lookahead_m(False, 3.0), 6.5)
+
+    def test_elevator_goal_snaps_to_front_doorway_not_side_alcove(self) -> None:
+        from elite_access.onfoot_physics_router import _resolve_physics_goal_cell
+        from native.hubs.humanoid_state.physics_grid_model import PhysicsNavGrid
+
+        # Model Hangar platform z=[117.5..119.5] in front of closed doors (z=120..122)
+        # plus narrow side alcove columns at x=-8.5..-7.5, z=119.5..122.0 that are
+        # closer in raw Euclidean distance to Lift 1 (-6.0, 1.97, 122.2) than z=119.5!
+        cell_m = 0.5
+        cells: dict[tuple[int, int, int], float] = {}
+        col_layers: dict[tuple[int, int], tuple[int, ...]] = {}
+        clearance: dict[tuple[int, int, int], float] = {}
+        for ix in range(-20, 20):
+            for iz in range(230, 240):  # z = 115.0 .. 119.5
+                k = (ix, iz, 0)
+                cells[k] = 1.97
+                col_layers[(ix, iz)] = (0,)
+                clearance[k] = 2.0
+        for ix in (-17, -16):  # x = -8.5 .. -8.0 side alcove wall strip closer to (-6.0, 122.2)
+            for iz in range(240, 245):  # z = 120.0 .. 122.0
+                k = (ix, iz, 0)
+                cells[k] = 1.97
+                col_layers[(ix, iz)] = (0,)
+                clearance[k] = 0.5
+        grid = PhysicsNavGrid(
+            cache_key=('hangar_alcove_test',),
+            origin_world=(0.0, 0.0, 0.0), right_world=(1.0, 0.0, 0.0),
+            up_world=(0.0, 1.0, 0.0), forward_world=(0.0, 0.0, 1.0),
+            cell_m=cell_m, cells=cells, col_layers=col_layers, clearance=clearance,
+            local_bmin=(-10.0, 0.0, 115.0), local_bmax=(10.0, 3.0, 125.0),
+            triangle_count=0, cell_count=len(cells),
+        )
+        pose = OnFootPlayerPose(
+            world_pos=(-6.0, 1.97, 116.0), right=(1.0, 0.0, 0.0), up=(0.0, 1.0, 0.0), forward=(0.0, 0.0, 1.0),
+        )
+        lift1 = _make_target('elevator:1', 'elevator', 'hangar_turbolift', '1', (-6.0, 1.97, 122.2), pose)
+        gc = _resolve_physics_goal_cell(grid, (-6.0, 1.97, 122.2), lift1)
+        self.assertIsNotNone(gc)
+        assert gc is not None
+        gc_pt = grid.cell_center_local(gc)
+        self.assertAlmostEqual(gc_pt[0], -6.0, delta=0.6)
+        self.assertLessEqual(gc_pt[2], 120.0)
+
 
 if __name__ == '__main__':
     unittest.main()

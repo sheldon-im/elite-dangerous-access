@@ -69,12 +69,14 @@ def compute_pure_pursuit_target(
     lookahead_m: float = 5.5,
     sharp_turn_deg: float = 32.0,
     segment_ok_fn: Callable[[tuple[float, float, float], tuple[float, float, float]], bool] | None = None,
+    up_vec: tuple[float, float, float] | None = None,
 ) -> tuple[float, float, float]:
     """Compute a Pure Pursuit lookahead target along ``polyline`` clamping at sharp turns/stairs."""
     if not polyline:
         return player_pos
     if len(polyline) == 1:
         return polyline[0]
+    up_n = _vnorm(up_vec) if up_vec is not None else None
     best_seg, best_pt, best_d = 0, polyline[0], float('inf')
     for i in range(min(len(polyline) - 1, 4)):
         cp, _u = _closest_point_on_seg_3d(player_pos, polyline[i], polyline[i + 1])
@@ -94,16 +96,34 @@ def compute_pure_pursuit_target(
         cur = nxt
         if seg_idx + 2 < len(polyline):
             after, prev = polyline[seg_idx + 2], polyline[seg_idx]
-            if abs(nxt[1] - prev[1]) >= 0.65 or abs(after[1] - nxt[1]) >= 0.65:
-                candidate = nxt
-                break
-            m1 = math.hypot(nxt[0] - prev[0], nxt[2] - prev[2])
-            m2 = math.hypot(after[0] - nxt[0], after[2] - nxt[2])
-            if m1 > 1e-3 and m2 > 1e-3:
-                cos_a = max(-1.0, min(1.0, ((nxt[0] - prev[0]) * (after[0] - nxt[0]) + (nxt[2] - prev[2]) * (after[2] - nxt[2])) / (m1 * m2)))
-                if math.degrees(math.acos(cos_a)) >= sharp_turn_deg:
+            if up_n is not None:
+                d1 = _vsub(nxt, prev)
+                d2 = _vsub(after, nxt)
+                u1 = _vdot(d1, up_n)
+                u2 = _vdot(d2, up_n)
+                if abs(u1) >= 0.65 or abs(u2) >= 0.65:
                     candidate = nxt
                     break
+                h1 = (d1[0] - up_n[0] * u1, d1[1] - up_n[1] * u1, d1[2] - up_n[2] * u1)
+                h2 = (d2[0] - up_n[0] * u2, d2[1] - up_n[1] * u2, d2[2] - up_n[2] * u2)
+                m1 = math.sqrt(_vdot(h1, h1))
+                m2 = math.sqrt(_vdot(h2, h2))
+                if m1 > 1e-3 and m2 > 1e-3:
+                    cos_a = max(-1.0, min(1.0, _vdot(h1, h2) / (m1 * m2)))
+                    if math.degrees(math.acos(cos_a)) >= sharp_turn_deg:
+                        candidate = nxt
+                        break
+            else:
+                if abs(nxt[1] - prev[1]) >= 0.65 or abs(after[1] - nxt[1]) >= 0.65:
+                    candidate = nxt
+                    break
+                m1 = math.hypot(nxt[0] - prev[0], nxt[2] - prev[2])
+                m2 = math.hypot(after[0] - nxt[0], after[2] - nxt[2])
+                if m1 > 1e-3 and m2 > 1e-3:
+                    cos_a = max(-1.0, min(1.0, ((nxt[0] - prev[0]) * (after[0] - nxt[0]) + (nxt[2] - prev[2]) * (after[2] - nxt[2])) / (m1 * m2)))
+                    if math.degrees(math.acos(cos_a)) >= sharp_turn_deg:
+                        candidate = nxt
+                        break
         seg_idx += 1
         candidate = nxt
     if segment_ok_fn is not None and not segment_ok_fn(player_pos, candidate):
@@ -189,9 +209,19 @@ class LocalObstacleGrid:
             if (now - obs.recorded_mono) > _OBSTACLE_TTL_S:
                 continue
             if pose is not None and goal_world is not None:
-                px, _py, pz = pose.world_pos
-                ox, _oy, oz = obs.world_pos
-                gx, _gy, gz = goal_world
+                if (
+                    self._origin is not None
+                    and self._right is not None
+                    and self._up is not None
+                    and self._forward is not None
+                ):
+                    px, _py, pz = self._world_to_2d(pose.world_pos)
+                    ox, _oy, oz = self._world_to_2d(obs.world_pos)
+                    gx, _gy, gz = self._world_to_2d(goal_world)
+                else:
+                    px, _py, pz = pose.world_pos
+                    ox, _oy, oz = obs.world_pos
+                    gx, _gy, gz = goal_world
                 d_po = math.hypot(ox - px, oz - pz)
                 d_pg = math.hypot(gx - px, gz - pz)
                 d_og = math.hypot(gx - ox, gz - oz)
@@ -633,9 +663,15 @@ def probe_local_clearance(
         return None, None, None
 
     px, py, pz = pose.world_pos
-    rx, ry, rz = pose.right
-    fx, fy, fz = pose.forward
-    dirs = ((fx, fy, fz), (-rx, -ry, -rz), (rx, ry, rz))
+    up_n = _vnorm(pose.up) or (0.0, 1.0, 0.0)
+
+    def _horiz_dir(v: tuple[float, float, float]) -> tuple[float, float, float]:
+        du = _vdot(v, up_n)
+        return _vnorm((v[0] - up_n[0] * du, v[1] - up_n[1] * du, v[2] - up_n[2] * du)) or v
+
+    r_h = _horiz_dir(pose.right)
+    f_h = _horiz_dir(pose.forward)
+    dirs = (f_h, (-r_h[0], -r_h[1], -r_h[2]), r_h)
     steps = max(1, int(math.floor(max_dist_m / max(0.2, step_m))))
     out: list[float | None] = []
     for axis_i, (dx, dy, dz) in enumerate(dirs):

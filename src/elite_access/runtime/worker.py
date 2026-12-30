@@ -172,7 +172,7 @@ class ProductWorker(
         self.proximity_beacon = None
         self.mining_sonar = None
         self.onfoot_beacon = None
-        self.onfoot_align = None
+        self.onfoot_yaw_tracker = None
         self._onfoot_monitor_interval_s = 0.12
         self.flight_alert_audio = FlightAlertAudio()
         self._horizon_beacon_enabled = init_settings.horizon_beacon_enabled

@@ -466,12 +466,16 @@ class OnFootBeaconTests(unittest.TestCase):
         self.assertFalse(fbs.update(0.80, dynamic_fwd_m=None, final_los_approach=True))
         self.assertTrue(fbs.update(2.50, dynamic_fwd_m=1.10, final_los_approach=True))
 
-        # 3. Forward wall blocked expands open-side turn preference to |az| < 35 deg!
+        # 3. Forward wall blocked NEVER inverts front/side pan sign opposite geometric azimuth!
         mode_b, ratio_b, pan_b, dbl_b = compute_lead_guide_cue(28.0, forward_blocked=True, preferred_turn_sign=-1)
-        self.assertEqual((mode_b, pan_b, dbl_b), ('pivot', -1.0, True))
+        self.assertEqual((mode_b, pan_b, dbl_b), ('pivot', 1.0, True))
         self.assertAlmostEqual(ratio_b, 1.0 / SEMITONE_RATIO, places=5)
+        # Bug #7: 2.2-2.5 m off-center steer uses c_enter so pan is NEVER 0.000
+        mode_cw, _r_cw, pan_cw, _d_cw = compute_lead_guide_cue(5.94, distance_m=2.5)
+        self.assertEqual(mode_cw, 'steer')
+        self.assertGreater(pan_cw, 0.30)
 
-        # 4. Live scheduler tests: sticky pivot sign & cadence floors (0.28 / 0.38 / 0.50 s)
+        # 4. Live scheduler tests: rear sticky pivot sign & cadence floors (0.28 / 0.38 / 0.50 s)
         class _LeadBackend:
             def __init__(self) -> None:
                 self.cues: list[dict] = []
@@ -487,7 +491,7 @@ class OnFootBeaconTests(unittest.TestCase):
 
         now = [500.0]
         lb = _LeadBackend()
-        beacon = OnFootChimeBeacon(backend_factory=lambda: lb, clock=lambda: now[0], start_thread=False)
+        beacon = OnFootChimeBeacon(backend_factory=lambda: lb, clock=lambda: now[0], start_thread=False, beacon_mode='lead_guide')
         beacon.set_enabled(True)
 
         def _t(az: float) -> OnFootTarget:
@@ -519,12 +523,12 @@ class OnFootBeaconTests(unittest.TestCase):
             compute_lead_guide_interval_s(2.0, 'pivot', az_deg=50.0),
         )
 
-        # Sync updates passing forward_blocked=None / preferred_turn_sign=None preserve probed state
+        # Sync updates passing forward_blocked=None / preferred_turn_sign=None preserve probed state (pan stays geometrically faithful)
         now[0] += 0.60
         beacon.update_target(_t(1.0), suppressed=False, forward_blocked=True, preferred_turn_sign=-1)
         beacon.update_target(_t(1.0), suppressed=False, pose_fresh=False, forward_blocked=None, preferred_turn_sign=None)
         self.assertTrue(beacon.step())
-        self.assertEqual((lb.cues[-1]['mode'], lb.cues[-1]['pan'], lb.cues[-1]['double_ping']), ('pivot', -1.0, True))
+        self.assertEqual((lb.cues[-1]['mode'], lb.cues[-1]['pan'], lb.cues[-1]['double_ping']), ('pivot', 0.0, True))
         beacon.update_target(_t(1.0), suppressed=False, forward_blocked=False, preferred_turn_sign=0)
 
         # Close-range pivot non-chopping: sweeping after 0.25s (< 0.34s gap) MUST NOT truncate/retrigger!
@@ -553,7 +557,7 @@ class OnFootBeaconTests(unittest.TestCase):
                 self.releases += 1
 
         rb = _RelBackend()
-        b2 = OnFootChimeBeacon(backend_factory=lambda: rb, clock=lambda: now[0], start_thread=False)
+        b2 = OnFootChimeBeacon(backend_factory=lambda: rb, clock=lambda: now[0], start_thread=False, beacon_mode='lead_guide')
         b2.set_enabled(True)
         yaw = 10.0
         b2.update_target(_close(16.0), suppressed=False, pose_fresh=True, camera_yaw_deg=yaw)
@@ -564,6 +568,123 @@ class OnFootBeaconTests(unittest.TestCase):
         self.assertEqual(rb.releases, 1)
         b2.close()
         beacon.close()
+
+    def test_sticky_pivot_sign_prevents_flip_flop_across_35_and_145_deg_boundaries(self) -> None:
+        from elite_access.onfoot_beacon import STALE_TARGET_TIMEOUT_S
+
+        class _LeadBackend:
+            def __init__(self) -> None:
+                self.cues: list[dict] = []
+
+            def play_lead_guide(self, *, pan, gain, pitch_ratio, double_ping, mode) -> None:
+                self.cues.append({
+                    'pan': pan, 'gain': gain, 'pitch_ratio': pitch_ratio,
+                    'double_ping': double_ping, 'mode': mode,
+                })
+
+            def close(self) -> None:
+                pass
+
+        now = [600.0]
+        lb = _LeadBackend()
+        beacon = OnFootChimeBeacon(backend_factory=lambda: lb, clock=lambda: now[0], start_thread=False, beacon_mode='lead_guide')
+        beacon.set_enabled(True)
+
+        def _t(az: float, tid: str = 'lift:1') -> OnFootTarget:
+            return OnFootTarget(
+                target_id=tid, category='elevator', kind='hangar_turbolift', name='1',
+                local_xyz=(0.0, 0.0, 20.0), distance_m=20.0, azimuth_deg=az,
+            )
+
+        # Bug #1: Front/side target with forward_blocked=True NEVER flips pan opposite geometric azimuth!
+        for az in (-10.0, -25.0, -36.0, -55.0):
+            beacon.update_target(
+                _t(az), suppressed=False, pose_fresh=True, allow_release_cue=False,
+                forward_blocked=True, preferred_turn_sign=1,
+            )
+            now[0] += 0.60
+            self.assertTrue(beacon.step())
+            self.assertEqual((lb.cues[-1]['mode'], lb.cues[-1]['pan']), ('pivot', -1.0))
+
+        # Rear hemisphere (>= 145 deg) latches turn sign cleanly across +/-180 deg wrap
+        beacon.update_target(
+            _t(170.0), suppressed=False, pose_fresh=True, allow_release_cue=False,
+            forward_blocked=False, preferred_turn_sign=1,
+        )
+        now[0] += 0.60
+        self.assertTrue(beacon.step())
+        self.assertEqual((lb.cues[-1]['mode'], lb.cues[-1]['pan']), ('pivot', 1.0))
+        beacon.update_target(
+            _t(-170.0), suppressed=False, pose_fresh=True, allow_release_cue=False,
+            forward_blocked=False, preferred_turn_sign=-1,
+        )
+        now[0] += 0.60
+        self.assertTrue(beacon.step())
+        self.assertEqual((lb.cues[-1]['mode'], lb.cues[-1]['pan']), ('pivot', 1.0))
+
+        # Bug #2: Switching targets immediately resets sticky pivot sign (no leak onto new -125 deg target!)
+        beacon.update_target(
+            _t(-125.0, tid='lift:2'), suppressed=False, pose_fresh=True, allow_release_cue=False,
+            forward_blocked=False, preferred_turn_sign=-1,
+        )
+        now[0] += 0.60
+        self.assertTrue(beacon.step())
+        self.assertEqual((lb.cues[-1]['mode'], lb.cues[-1]['pan']), ('pivot', -1.0))
+
+        # Repeated pose_fresh=False sync updates MUST NOT refresh staleness timer past STALE_TARGET_TIMEOUT_S
+        now[0] += STALE_TARGET_TIMEOUT_S - 0.5
+        beacon.update_target(_t(10.0, tid='lift:2'), suppressed=False, pose_fresh=False, allow_release_cue=False)
+        now[0] += 1.0
+        beacon.update_target(_t(10.0, tid='lift:2'), suppressed=False, pose_fresh=False, allow_release_cue=False)
+        self.assertFalse(beacon.step())
+
+        beacon.close()
+
+    def test_vendor_counter_final_los_avoids_false_forward_block_flip(self) -> None:
+        from unittest.mock import patch
+        from elite_access.onfoot_beacon import compute_lead_guide_hints_with_clearance
+        from native.hubs.humanoid_state.views import HumanoidStateSnapshot, OnFootPlayerPose
+
+        pose = OnFootPlayerPose(
+            world_pos=(0.0, 0.0, 0.0), right=(1.0, 0.0, 0.0), up=(0.0, 1.0, 0.0), forward=(0.0, 0.0, 1.0),
+        )
+        vendor_25 = OnFootTarget(
+            target_id='v:apex', category='vendor', kind='apex', name='Arron Bass', role='Apex Interstellar',
+            world_pos=(-0.4, 0.0, 2.47), local_xyz=(-0.4, 0.0, 2.47), distance_m=2.5, azimuth_deg=-10.0,
+            has_exact_3d=True,
+        )
+        snap = HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=pose, targets=(vendor_25,))
+        # 1. Vendor 2.5m ahead behind a 1.7m counter (s_fwd=0.8m, inter_cnt=0, az=-10 deg) -> NOT blocked!
+        with patch('elite_access.onfoot_obstacle_grid.probe_local_clearance', return_value=(0.80, 2.5, 2.5)):
+            blk, _sign, _l, _r = compute_lead_guide_hints_with_clearance(
+                snap, steer_target=vendor_25, intermediate_waypoint_count=0,
+            )
+            self.assertFalse(blk)
+
+        # 2. Real wall 0.45m ahead when vendor is 3.0m away -> STILL blocked!
+        vendor_30 = OnFootTarget(
+            target_id='v:apex', category='vendor', kind='apex', name='Arron Bass', role='Apex Interstellar',
+            world_pos=(-0.5, 0.0, 2.96), local_xyz=(-0.5, 0.0, 2.96), distance_m=3.0, azimuth_deg=-10.0,
+            has_exact_3d=True,
+        )
+        with patch('elite_access.onfoot_obstacle_grid.probe_local_clearance', return_value=(0.45, 2.5, 2.5)):
+            blk_wall, _sign, _l, _r = compute_lead_guide_hints_with_clearance(
+                snap, steer_target=vendor_30, intermediate_waypoint_count=0,
+            )
+            self.assertTrue(blk_wall)
+
+        # 3. Dynamic PropNPC 0.9m ahead in front of vendor -> STILL blocked (never exempted)!
+        snap_npc = HumanoidStateSnapshot(
+            on_foot=True, zone='concourse', pose=pose, targets=(vendor_25,),
+            dynamic_obstacles=((0.0, 0.0, 1.1, 0.45),),
+        )
+        def _probe_side_effect(*_args, dynamic_obstacles=(), **_kw):
+            return (0.90, 2.5, 2.5) if dynamic_obstacles else (0.80, 2.5, 2.5)
+        with patch('elite_access.onfoot_obstacle_grid.probe_local_clearance', side_effect=_probe_side_effect):
+            blk_npc, _sign, _l, _r = compute_lead_guide_hints_with_clearance(
+                snap_npc, steer_target=vendor_25, intermediate_waypoint_count=0,
+            )
+            self.assertTrue(blk_npc)
 
 
 if __name__ == '__main__':

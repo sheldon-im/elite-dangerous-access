@@ -881,6 +881,152 @@ class OnFootPathfinderTests(unittest.TestCase):
         assert hfwd is not None
         self.assertLess(hfwd, 1.35)
 
+    def test_concourse_corridor_commitment_smoothing_and_counter_edge_progression(self) -> None:
+        from elite_access.onfoot_guidance import dist3
+        from elite_access.onfoot_pathfinder import reroute_navmesh_around_propnpc
+        from native.hubs.humanoid_state.world_reader import project_target_to_player_frame
+
+        # 1. Multi-triangle diagonal corridor (6 alternating Recast triangles, 2.2m wide) -> collapses cleanly
+        tris = []
+        for i in range(3):
+            z0, z1 = float(i * 4), float((i + 1) * 4)
+            k0, k1 = (0, i * 2), (0, i * 2 + 1)
+            n0 = [((k1), (2.2, 0.0, z1), (0.0, 0.0, z0))]
+            if i > 0:
+                n0.append(((0, i * 2 - 1), (0.0, 0.0, z0), (2.2, 0.0, z0)))
+            n1 = [((k0), (0.0, 0.0, z0), (2.2, 0.0, z1))]
+            if i < 2:
+                n1.append(((0, (i + 1) * 2), (2.2, 0.0, z1), (0.0, 0.0, z1)))
+            tris.append(_quad_poly(k0, ((0.0, 0.0, z0), (2.2, 0.0, z0), (2.2, 0.0, z1)), tuple(n0)))
+            tris.append(_quad_poly(k1, ((0.0, 0.0, z0), (2.2, 0.0, z1), (0.0, 0.0, z1)), tuple(n1)))
+        g_diag = _make_graph(tris)
+        pts_diag = OnFootPathfinder().compute_path_local(g_diag, (1.1, 0.0, 0.5), (1.1, 0.0, 11.5))
+        self.assertIsNotNone(pts_diag)
+        assert pts_diag is not None
+        self.assertEqual(len(pts_diag), 2)
+
+        # 2. Symmetric two-branch atrium around central pillar (x in [-1.5..1.5], z in [4..8]):
+        #    committing to one side and drifting 0.35m laterally toward the opposite side holds the committed branch!
+        s_hall = _quad_poly(
+            (0, 0), ((-4.5, 0.0, 0.0), (4.5, 0.0, 0.0), (4.5, 0.0, 4.0), (-4.5, 0.0, 4.0)),
+            (((0, 1), (-4.5, 0.0, 4.0), (-1.5, 0.0, 4.0)), ((0, 2), (1.5, 0.0, 4.0), (4.5, 0.0, 4.0))),
+        )
+        left_b = _quad_poly(
+            (0, 1), ((-4.5, 0.0, 4.0), (-1.5, 0.0, 4.0), (-1.5, 0.0, 8.0), (-4.5, 0.0, 8.0)),
+            (((0, 0), (-1.5, 0.0, 4.0), (-4.5, 0.0, 4.0)), ((0, 3), (-4.5, 0.0, 8.0), (-1.5, 0.0, 8.0))),
+        )
+        right_b = _quad_poly(
+            (0, 2), ((1.5, 0.0, 4.0), (4.5, 0.0, 4.0), (4.5, 0.0, 8.0), (1.5, 0.0, 8.0)),
+            (((0, 0), (4.5, 0.0, 4.0), (1.5, 0.0, 4.0)), ((0, 3), (1.5, 0.0, 8.0), (4.5, 0.0, 8.0))),
+        )
+        n_hall = _quad_poly(
+            (0, 3), ((-4.5, 0.0, 8.0), (4.5, 0.0, 8.0), (4.5, 0.0, 12.0), (-4.5, 0.0, 12.0)),
+            (((0, 1), (-1.5, 0.0, 8.0), (-4.5, 0.0, 8.0)), ((0, 2), (4.5, 0.0, 8.0), (1.5, 0.0, 8.0))),
+        )
+        g_atrium = _make_graph([s_hall, left_b, right_b, n_hall])
+        pf = OnFootPathfinder()
+        goal_w = (0.0, 0.0, 11.0)
+
+        def _q_atrium(x: float, z: float, obs=()):
+            pose = OnFootPlayerPose(world_pos=(x, 0.0, z), right=(1, 0, 0), up=(0, 1, 0), forward=(0, 0, 1))
+            lxyz, dist, az, el = project_target_to_player_frame(goal_w, pose.world_pos, pose.right, pose.up, pose.forward)
+            tgt = OnFootTarget(
+                target_id='t:atrium', category='terminal', kind='concourse_terminal', name='Terminal',
+                world_pos=goal_w, local_xyz=lxyz, distance_m=dist, azimuth_deg=az, elevation_deg=el,
+                floor_delta_m=0.0, has_exact_3d=True,
+            )
+            g = pf.compute_guidance(g_atrium, pose, tgt, dynamic_obstacles=obs)
+            self.assertIsNotNone(g)
+            assert g is not None
+            return g
+
+        g1 = _q_atrium(0.25, 1.0)
+        committed_sign = 1 if g1.waypoints_world[0][0] >= 0.0 else -1
+        # Drift 0.35m past center toward the opposite side -> committed corridor MUST NOT flip!
+        g2 = _q_atrium(-0.10 * committed_sign, 1.2)
+        self.assertEqual(1 if g2.waypoints_world[0][0] >= 0.0 else -1, committed_sign)
+        # After reset(), fresh replan from the opposite side may choose the opposite branch
+        pf.reset()
+        g_after = _q_atrium(-1.2 * committed_sign, 1.2)
+        self.assertEqual(1 if g_after.waypoints_world[0][0] >= 0.0 else -1, -committed_sign)
+
+        # 3. Walking past intermediate waypoint toward clr=0.00m counter edge advances cleanly without snapping back
+        hall_c = _quad_poly(
+            (0, 0), ((-3.0, 0.0, 0.0), (3.0, 0.0, 0.0), (3.0, 0.0, 10.0), (-3.0, 0.0, 10.0)), (),
+        )
+        g_counter = _make_graph([hall_c])
+        pf_c = OnFootPathfinder()
+        vendor_w = (3.0, 0.0, 8.0)  # right on wall edge (clr = 0.00m)
+        pose_c = OnFootPlayerPose(world_pos=(0.0, 0.0, 2.0), right=(1, 0, 0), up=(0, 1, 0), forward=(0, 0, 1))
+        lxyz_c, dist_c, az_c, el_c = project_target_to_player_frame(vendor_w, pose_c.world_pos, pose_c.right, pose_c.up, pose_c.forward)
+        v_tgt = OnFootTarget(
+            target_id='v:edge', category='vendor', kind='apex', name='Vendor', role='Apex',
+            world_pos=vendor_w, local_xyz=lxyz_c, distance_m=dist_c, azimuth_deg=az_c, elevation_deg=el_c,
+            floor_delta_m=0.0, has_exact_3d=True,
+        )
+        g_c1 = pf_c.compute_guidance(g_counter, pose_c, v_tgt)
+        self.assertIsNotNone(g_c1)
+        assert g_c1 is not None
+        self.assertTrue(g_c1.using_navmesh)
+        pose_c2 = OnFootPlayerPose(world_pos=(1.5, 0.0, 6.0), right=(1, 0, 0), up=(0, 1, 0), forward=(0, 0, 1))
+        g_c2 = pf_c.compute_guidance(g_counter, pose_c2, v_tgt)
+        self.assertIsNotNone(g_c2)
+        assert g_c2 is not None
+        self.assertLessEqual(dist3(g_c2.steer_target.world_pos, vendor_w), 0.1)
+
+        # 4. PropNPC lateral bypass keeps committed side across small 0.1m lateral jitter
+        #    (in reroute_navmesh_around_propnpc, perp=(-seg_z, seg_x) so +Z travel maps side=+1 to -X and side=-1 to +X)
+        base_pose = OnFootPlayerPose(world_pos=(0.0, 0.0, 1.0), right=(1, 0, 0), up=(0, 1, 0), forward=(0, 0, 1))
+        open_hall = _quad_poly((0, 0), ((-4.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.0, 0.0, 12.0), (-4.0, 0.0, 12.0)), ())
+        g_open = _make_graph([open_hall])
+        end_w = (0.0, 0.0, 10.0)
+        end_tgt = OnFootTarget(
+            target_id='t:open', category='terminal', kind='concourse_terminal', name='T',
+            world_pos=end_w, local_xyz=(0.0, 0.0, 9.0), distance_m=9.0, azimuth_deg=0.0, has_exact_3d=True,
+        )
+        base_g = PathGuidance(
+            using_navmesh=True, steer_target=end_tgt, waypoints_world=(end_w,),
+            total_path_distance_m=9.0, next_waypoint_distance_m=9.0, next_waypoint_azimuth_deg=0.0,
+            intermediate_waypoint_count=0, segment_cue='straight', is_detour=False, route_mode='navmesh',
+        )
+        bp_neg_x = reroute_navmesh_around_propnpc(
+            g_open, base_pose, end_tgt, base_g, ((0.0, 0.0, 4.5, 0.45),), preferred_side=1,
+        )
+        self.assertIsNot(bp_neg_x, base_g)
+        self.assertLess(bp_neg_x.waypoints_world[0][0], 0.0)
+        # Small 0.1m jitter pushing NPC slightly toward -X must NOT flip committed -X bypass to +X!
+        bp_neg_x_jitter = reroute_navmesh_around_propnpc(
+            g_open, base_pose, end_tgt, base_g, ((-0.1, 0.0, 4.5, 0.45),), preferred_side=1,
+        )
+        self.assertIsNot(bp_neg_x_jitter, base_g)
+        self.assertLess(bp_neg_x_jitter.waypoints_world[0][0], 0.0)
+        # Opposite committed side (-1) stays on +X across +0.1m jitter!
+        bp_pos_x = reroute_navmesh_around_propnpc(
+            g_open, base_pose, end_tgt, base_g, ((0.1, 0.0, 4.5, 0.45),), preferred_side=-1,
+        )
+        self.assertIsNot(bp_pos_x, base_g)
+        self.assertGreater(bp_pos_x.waypoints_world[0][0], 0.0)
+
+    def test_segment_cue_sign_consistency_and_route_sign_inversion_guard(self) -> None:
+        from elite_access.onfoot_guidance import classify_segment_cue
+        from elite_access.onfoot_nav_solution import is_route_sign_inverted, should_use_route_direction
+        from elite_access.onfoot_pathfinder import PathGuidance
+
+        # Bug #6: active_az = +12 (right) with direct_az = +45 (farther right) must NEVER emit 'turn_left'!
+        self.assertEqual(classify_segment_cue((0.0, 0.0, 0.0), (1.0, 0.0, 5.0), None, 12.0, 45.0, True), 'around_corner')
+        self.assertEqual(classify_segment_cue((0.0, 0.0, 0.0), (-1.0, 0.0, 5.0), None, -12.0, 20.0, True), 'turn_left')
+        self.assertEqual(classify_segment_cue((0.0, 0.0, 0.0), (1.0, 0.0, 5.0), None, 12.0, -20.0, True), 'turn_right')
+
+        # Bug #5: 17.5 deg sign inversion (-10.5 direct vs +7.0 route) forces route direction in Home/End!
+        self.assertTrue(is_route_sign_inverted(7.0, -10.5))
+        tgt = OnFootTarget(target_id='t:1', category='vendor', kind='apex', name='V', distance_m=10.0, azimuth_deg=-10.5)
+        g = PathGuidance(
+            using_navmesh=True, steer_target=tgt, waypoints_world=((1.0, 0.0, 8.0),),
+            total_path_distance_m=10.0, next_waypoint_distance_m=8.0, next_waypoint_azimuth_deg=7.0,
+            intermediate_waypoint_count=0, segment_cue='straight', is_detour=False, route_mode='navmesh',
+        )
+        self.assertTrue(should_use_route_direction(g, tgt))
+
 
 if __name__ == '__main__':
     unittest.main()
