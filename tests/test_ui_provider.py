@@ -4383,6 +4383,116 @@ class CollectorResolutionTests(unittest.TestCase):
                     stop.set()
                     self.assertTrue(prov.stop().complete)
 
+    def test_monitor_polling_invalidates_pending_physics_grid_when_nav_covers_concourse_or_boarding_ko_en(self):
+        from types import SimpleNamespace
+        from elite_access.ui.monitor_polling import MonitorPollingMixin
+        from elite_access.ui.polling import _PollLoopState
+
+        class _Harness(MonitorPollingMixin):
+            IDLE_POLL_SECONDS = 0.22
+
+            def __init__(self) -> None:
+                self._lock = threading.Lock()
+                self._context = CONTEXT
+                self._input_gate = None
+                self._gui_focus = None
+                self._cockpit_ui_absent_confirmed = True
+                self._last_native_status = None
+                self._last_ui_root_snapshot = None
+                self._last_humanoid_snapshot = None
+                self._onfoot_read_seq = 0
+                self._last_humanoid_navmesh = None
+                self._last_humanoid_navmesh_ns = None
+                self._last_humanoid_physics_grid = None
+                self._last_humanoid_physics_grid_ns = None
+                self._onfoot_discovery_mono = 0.0
+                self._onfoot_markers_mono = 0.0
+
+            def has_active_ui_context(self) -> bool:
+                return False
+
+        pose = SimpleNamespace(
+            world_pos=(0.0, 0.0, 0.0),
+            right=(1.0, 0.0, 0.0),
+            up=(0.0, 1.0, 0.0),
+            forward=(0.0, 0.0, 1.0),
+        )
+        cfg = {
+            'input_epoch': 1,
+            'gui_focus': None,
+            'compass_streaming': False,
+            'compass_cb': None,
+            'hud_monitor': False,
+            'hud_monitor_cb': None,
+            'hud_monitor_iv': 0.5,
+            'hud_monitor_topic': 'all',
+            'sc_monitor': False,
+            'sc_monitor_cb': None,
+            'sc_monitor_iv': 0.5,
+            'sc_last_idx': None,
+            'orbital_monitor': False,
+            'orbital_monitor_cb': None,
+            'orbital_monitor_iv': 0.5,
+            'docking_monitor': False,
+            'docking_monitor_cb': None,
+            'docking_monitor_iv': 0.5,
+            'cs_monitor': False,
+            'cs_monitor_cb': None,
+            'cs_monitor_iv': 0.5,
+            'cs_monitor_read_combat': False,
+            'collision_monitor': False,
+            'collision_monitor_cb': None,
+            'collision_monitor_iv': 0.5,
+            'radar_monitor': False,
+            'radar_monitor_cb': None,
+            'radar_monitor_iv': 0.5,
+            'onfoot_monitor': True,
+            'onfoot_monitor_cb': None,
+            'onfoot_monitor_iv': 0.05,
+        }
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                for case_name, of_snap, nav_obj in (
+                    (
+                        'nav_covers',
+                        SimpleNamespace(on_foot=True, zone='hangar', pose=pose, targets=()),
+                        SimpleNamespace(polys=(1,), contains_world_point=lambda *_a, **_k: True),
+                    ),
+                    (
+                        'concourse',
+                        SimpleNamespace(on_foot=True, zone='concourse', pose=pose, targets=()),
+                        None,
+                    ),
+                    (
+                        'boarding',
+                        SimpleNamespace(on_foot=False, zone='', pose=None, targets=()),
+                        None,
+                    ),
+                ):
+                    with self.subTest(case=case_name):
+                        inv_calls = [0]
+
+                        class _PendingPhysReader:
+                            def read_humanoid_state(self, _ctx, **_kw):
+                                return of_snap, time.monotonic_ns()
+
+                            def read_humanoid_navmesh(self, _ctx, **_kw):
+                                return (nav_obj, time.monotonic_ns()) if nav_obj is not None else None
+
+                            def has_pending_humanoid_physics_grid(self):
+                                return True
+
+                            def invalidate_humanoid_physics_grid(self):
+                                inv_calls[0] += 1
+
+                        h = _Harness()
+                        ls = _PollLoopState()
+                        ls.last_onfoot_physics_was_pending = True
+                        h._poll_cockpit_monitors(_PendingPhysReader(), ls, cfg, fg_ns=True)
+                        self.assertEqual(inv_calls[0], 1, f'{case_name} must invalidate pending physics grid')
+                        self.assertFalse(ls.last_onfoot_physics_was_pending)
+
 
 if __name__ == '__main__':
     unittest.main()

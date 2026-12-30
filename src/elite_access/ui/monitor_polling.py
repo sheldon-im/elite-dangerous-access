@@ -153,17 +153,39 @@ class MonitorPollingMixin:
                                     and cur_nav.contains_world_point(of_snap.pose.world_pos, margin_m=8.0)
                                 )
                                 if nav_covers:
-                                    if cur_phys is not None:
+                                    has_pending_fn = getattr(reader, 'has_pending_humanoid_physics_grid', None)
+                                    had_pending = bool(callable(has_pending_fn) and has_pending_fn())
+                                    if cur_phys is not None or had_pending:
                                         with self._lock:
                                             self._last_humanoid_physics_grid = None
                                             self._last_humanoid_physics_grid_ns = None
+                                        inv_fn = getattr(reader, 'invalidate_humanoid_physics_grid', None)
+                                        if callable(inv_fn):
+                                            try:
+                                                inv_fn()
+                                            except Exception:
+                                                pass
                                     loop_state.last_onfoot_physics_fail_mono = 0.0
                                     loop_state.last_onfoot_physics_fail_pos = None
                                     loop_state.last_onfoot_physics_was_pending = False
                                 elif of_snap.zone == 'concourse':
                                     # Concourse always uses Detour NavMesh; skip wasteful PhysicsNavGrid builds
                                     # during initial NavMesh hydration or pre-Flags2 teleport lag.
-                                    pass
+                                    has_pending_fn = getattr(reader, 'has_pending_humanoid_physics_grid', None)
+                                    had_pending = bool(callable(has_pending_fn) and has_pending_fn())
+                                    if cur_phys is not None or had_pending:
+                                        with self._lock:
+                                            self._last_humanoid_physics_grid = None
+                                            self._last_humanoid_physics_grid_ns = None
+                                        inv_fn = getattr(reader, 'invalidate_humanoid_physics_grid', None)
+                                        if callable(inv_fn):
+                                            try:
+                                                inv_fn()
+                                            except Exception:
+                                                pass
+                                    loop_state.last_onfoot_physics_fail_mono = 0.0
+                                    loop_state.last_onfoot_physics_fail_pos = None
+                                    loop_state.last_onfoot_physics_was_pending = False
                                 else:
                                     need_phys = (
                                         loop_state.last_onfoot_physics_zone != of_snap.zone
@@ -258,11 +280,13 @@ class MonitorPollingMixin:
                                     had_phys = self._last_humanoid_physics_grid is not None
                                     self._last_humanoid_physics_grid = None
                                     self._last_humanoid_physics_grid_ns = None
+                                has_pending_fn = getattr(reader, 'has_pending_humanoid_physics_grid', None)
+                                had_pending = bool(callable(has_pending_fn) and has_pending_fn())
                                 loop_state.last_onfoot_physics_zone = None
                                 loop_state.last_onfoot_physics_fail_mono = 0.0
                                 loop_state.last_onfoot_physics_fail_pos = None
                                 loop_state.last_onfoot_physics_was_pending = False
-                                if had_phys:
+                                if had_phys or had_pending:
                                     inv_fn = getattr(reader, 'invalidate_humanoid_physics_grid', None)
                                     if callable(inv_fn):
                                         try:
