@@ -623,7 +623,9 @@ class KeyboardPresetTests(unittest.TestCase):
             self.assertIn('Ctrl+J', txt)
             self.assertIn('Ctrl+U', txt)
             self.assertIn('Shift+V', txt)
-            self.assertIn('Shift + 화살표' if lang == 'ko' else 'Shift + Arrows', txt)
+            self.assertNotIn('Shift + 화살표' if lang == 'ko' else 'Shift + Arrows', txt)
+            self.assertIn('A5', txt)
+            self.assertIn('G#5', txt)
 
     def test_read_bindings_extracts_on_foot_mouse_look_metadata(self) -> None:
         from elite_access.environment import read_bindings
@@ -641,6 +643,11 @@ class KeyboardPresetTests(unittest.TestCase):
         self.assertIsInstance(ml_kb, dict)
         self.assertEqual(ml_kb['x_mode'], '')
         self.assertEqual(ml_kb['y_mode'], '')
+        self.assertAlmostEqual(ml_kb['rotate_sensitivity'], 0.30, places=2)
+        self.assertAlmostEqual(ml_kb['pitch_sensitivity'], 0.25, places=2)
+        xml_root = ET.fromstring((self.bdir / PRESET_FILENAME).read_text(encoding='utf-8-sig'))
+        self.assertEqual(xml_root.find('HumanoidRotateSensitivity').get('Value'), '0.30')
+        self.assertEqual(xml_root.find('HumanoidPitchSensitivity').get('Value'), '0.25')
         on_foot = parsed['actions_by_context']['on_foot']
         self.assertEqual(on_foot['HumanoidRotateLeftButton'][0]['key'], 'Key_LeftArrow')
         self.assertEqual(on_foot['HumanoidRotateRightButton'][0]['key'], 'Key_RightArrow')

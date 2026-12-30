@@ -76,9 +76,9 @@ _SHORTCUT_HELP_KO = (
     '- Ctrl + PageUp / PageDown: 주변 카테고리 순환 (상점·벤더, 터미널, 엘리베이터, NPC·미션, 내 함선)\n'
     '- PageUp / PageDown: 현재 카테고리 내 가까운 대상 순환\n'
     '- Home: 선택 대상의 방향, 거리, 위층/아래층 안내 및 목록 새로고침\n'
-    '- End: 선택 대상 3D A음 기준 차임 비콘 켜기/끄기 (정면 A#, 좌우 A, 후면 G#)\n'
+    '- End: 선택 대상 A음 기준 가이드 비콘 켜기/끄기 (정중앙 A5 단일 핑, 조향 이탈 G#5 좌우 핑, 큰 회전·전방 장애물 G#5 이중 핑, 회전 해제 A6 핑)\n'
     '- Ctrl + End: 현재 구역, 나침반 방위, 시선 상하 각도 읽기\n'
-    '- Shift + 화살표 (우측 Shift 권장): 도보 정밀 미세 회전(좌·우 약 7도) 및 미세 시선 조절(상·하 약 5도)'
+    '- 화살표 키 시선 회전: EliteAccessKeyboard 프리셋의 차분한 도보 회전 감도로 직접 부드럽게 조향합니다.'
 )
 
 _SHORTCUT_HELP_EN = (
@@ -156,7 +156,7 @@ _SHORTCUT_HELP_EN = (
     '- Ctrl + PageUp / PageDown: Cycle populated categories (Vendors, Terminals, Elevators, NPCs, My Ship)\n'
     '- PageUp / PageDown: Cycle nearest targets in the active category\n'
     '- Home: Announce target direction, distance, upper/lower floor, and refresh\n'
-    '- End: Toggle 3D A-note chime beacon for the selected target (A# front, A side, G# rear)\n'
+    '- End: Toggle A-note lead-guide beacon for the selected target (A5 center single ping, G#5 panned steer ping, G#5 double-ping for sharp turns or walls ahead, A6 release ping)\n'
     '- Ctrl + End: Announce current zone, compass heading, and gaze pitch\n'
-    '- Shift + Arrows (Right Shift recommended): Fine on-foot turn (~7 deg left/right) and fine gaze tilt (~5 deg up/down)'
+    '- Arrow-key look: Smooth direct keyboard turning using the calm EliteAccessKeyboard on-foot sensitivity defaults.'
 )

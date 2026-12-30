@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 
 from . import i18n
 from .environment import bindings_directory, discover_install, read_bindings
-from .onfoot_preset_specs import build_onfoot_preset_specs
+from .onfoot_preset_specs import ONFOOT_HUMANOID_SENSITIVITY_VALUES, build_onfoot_preset_specs
 from .preset_controllers import ControllerInputs, collect_controller_inputs, restore_controller_inputs
 
 
@@ -833,6 +833,8 @@ def apply_keyboard_preset(*, directory: Path | None = None, install_root: Path |
     # accidental trackpad touch never causes continuous virtual-joystick drift.
     for axis_tag in MOUSE_DRIFT_AXIS_TAGS:
         _set_value_element(root, axis_tag, '')
+    for sens_tag, sens_val in ONFOOT_HUMANOID_SENSITIVITY_VALUES:
+        _set_value_element(root, sens_tag, sens_val)
     lost = restore_controller_inputs(
         root, controllers,
         preset_actions={spec.action for spec in KEYBOARD_PRESET_SPECS},

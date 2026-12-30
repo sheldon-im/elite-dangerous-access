@@ -356,7 +356,10 @@ def read_bindings(directory: Path | None = None, install_root: Path | None = Non
     preset_file = selector if selector.is_file() else directory / 'StartPreset.start'
     contexts = ('general', 'ship', 'srv', 'on_foot')
     empty = {context: {} for context in contexts}
-    default_mouse_look = {'x_mode': '', 'y_mode': '', 'sensitivity': 3.0}
+    default_mouse_look = {
+        'x_mode': '', 'y_mode': '', 'sensitivity': 3.0,
+        'rotate_sensitivity': 1.0, 'pitch_sensitivity': 0.55,
+    }
     if not preset_file.is_file():
         return {'confirmed': False, 'reason': 'StartPreset selector missing', 'presets': [],
                 'actions': {}, 'actions_by_context': empty, 'files': [], 'unresolved_presets': [],
@@ -425,14 +428,26 @@ def read_bindings(directory: Path | None = None, install_root: Path | None = Non
         mx_el = tree.find('MouseHumanoidXMode')
         my_el = tree.find('MouseHumanoidYMode')
         ms_el = tree.find('MouseHumanoidSensitivity')
+        rs_el = tree.find('HumanoidRotateSensitivity')
+        ps_el = tree.find('HumanoidPitchSensitivity')
         try:
             sens_val = float(ms_el.get('Value', '3.0')) if ms_el is not None else 3.0
         except (TypeError, ValueError):
             sens_val = 3.0
+        try:
+            rot_sens = float(rs_el.get('Value', '1.0')) if rs_el is not None else 1.0
+        except (TypeError, ValueError):
+            rot_sens = 1.0
+        try:
+            pitch_sens = float(ps_el.get('Value', '0.55')) if ps_el is not None else 0.55
+        except (TypeError, ValueError):
+            pitch_sens = 0.55
         mouse_look_by_preset[preset] = {
             'x_mode': (mx_el.get('Value', '') if mx_el is not None else '') or '',
             'y_mode': (my_el.get('Value', '') if my_el is not None else '') or '',
             'sensitivity': sens_val if 0.1 <= sens_val <= 20.0 else 3.0,
+            'rotate_sensitivity': rot_sens if 0.25 <= rot_sens <= 4.0 else 1.0,
+            'pitch_sensitivity': pitch_sens if 0.25 <= pitch_sens <= 4.0 else 0.55,
         }
     actions_by_context = {context: actions_by_preset.get(preset, {}) for context, preset in selected.items()}
     on_foot_mouse = mouse_look_by_preset.get(selected['on_foot'], dict(default_mouse_look))

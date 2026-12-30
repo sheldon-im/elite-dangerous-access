@@ -3,15 +3,14 @@ from __future__ import annotations
 
 import time
 
-from ..onfoot_align_assist import (
-    OnFootAlignAssist,
-    compute_pose_yaw_deg,
-    resolve_onfoot_turn_vk_map,
-    resolve_onfoot_walk_vks,
+from ..onfoot_beacon import (
+    ForwardBlockSchmitt,
+    OnFootChimeBeacon,
+    compute_lead_guide_hints_schmitt,
 )
-from ..onfoot_beacon import OnFootChimeBeacon
-from ..onfoot_elevator_exit import ElevatorExitGuide, compute_lead_guide_clearance_hints
+from ..onfoot_elevator_exit import ElevatorExitGuide
 from ..onfoot_hangar_router import ObstacleDetourTracker, build_hangar_frame, compute_hangar_guidance
+from ..onfoot_monitor import default_movement_vector
 from ..onfoot_nav_solution import (
     ONFOOT_TARGET_INTERACTION_ROOTS,
     OnFootNavSolution,
@@ -21,22 +20,19 @@ from ..onfoot_nav_solution import (
 )
 from ..onfoot_pathfinder import OnFootPathfinder, PathGuidance
 from ..onfoot_physics_router import PhysicsGridRouter
+from ..onfoot_steering import (
+    FINE_TURN_ACTION_MAP,
+    OnFootSteeringAssist,
+    compute_pose_yaw_deg,
+    execute_onfoot_fine_turn,
+    resolve_onfoot_turn_vk_map,
+    resolve_onfoot_walk_vks,
+)
 from ..ui import UIProvider
-from ..windows import InputGuard, foreground_pid
 
 _ONFOOT_INTERACT_ARRIVAL_MAX_DIST_M = 5.0
 _ONFOOT_INTERACT_PROMPT_GRACE_S = 4.0
 _ONFOOT_TARGET_INTERACTION_ROOTS = ONFOOT_TARGET_INTERACTION_ROOTS
-_FINE_TURN_MOUSE_BASE_YAW = 56.0
-_FINE_TURN_MOUSE_BASE_PITCH = 42.0
-_FINE_TURN_KEY_YAW_S = 0.032
-_FINE_TURN_KEY_PITCH_S = 0.025
-_FINE_TURN_ACTION_MAP: dict[str, tuple[str, str, int]] = {
-    'fine_turn_left': ('HumanoidRotateLeftButton', 'yaw', -1),
-    'fine_turn_right': ('HumanoidRotateRightButton', 'yaw', +1),
-    'fine_pitch_up': ('HumanoidPitchUpButton', 'pitch', -1),
-    'fine_pitch_down': ('HumanoidPitchDownButton', 'pitch', +1),
-}
 
 
 class OnFootMonitorsMixin:
@@ -44,7 +40,8 @@ class OnFootMonitorsMixin:
 
     def _ensure_onfoot_beacon(self) -> OnFootChimeBeacon:
         if getattr(self, 'onfoot_beacon', None) is None:
-            self.onfoot_beacon = OnFootChimeBeacon()
+            tier1 = not bool(getattr(self, '_on_foot_auto_steer', False))
+            self.onfoot_beacon = OnFootChimeBeacon(tier1_steering=tier1)
         return self.onfoot_beacon
 
     def _onfoot_steer_input_probe(self) -> tuple[bool, int]:
@@ -54,13 +51,14 @@ class OnFootMonitorsMixin:
         fn = getattr(obs.gate, 'onfoot_steer_input_state', None)
         return fn() if callable(fn) else obs.gate.human_input_state()
 
-    def _ensure_onfoot_align(self) -> OnFootAlignAssist:
+    def _ensure_onfoot_align(self) -> OnFootSteeringAssist:
         align = getattr(self, 'onfoot_align', None)
         obs = getattr(self, 'input_observer', None)
         bindings = getattr(self, 'bindings', None)
         if obs is not None and callable(getattr(obs.gate, 'set_onfoot_walk_vks', None)):
             obs.gate.set_onfoot_walk_vks(resolve_onfoot_walk_vks(bindings))
         gate = getattr(self, 'dashboard_gate', None)
+        tier2 = bool(getattr(self, '_on_foot_auto_steer', False))
         if align is None:
             align_clock = obs.gate.clock_ns if obs is not None else time.perf_counter_ns
             damper_probe = (
@@ -68,16 +66,19 @@ class OnFootMonitorsMixin:
                 if (gate is not None and callable(getattr(gate, 'consume_onfoot_damper_state', None)))
                 else None
             )
-            align = OnFootAlignAssist(
+            align = OnFootSteeringAssist(
                 key_sender=self._send_align_key,
                 human_input_probe=self._onfoot_steer_input_probe,
                 damper_probe=damper_probe,
                 bindings=bindings,
                 clock_ns=align_clock,
+                tier2_auto_steer=tier2,
             )
             self.onfoot_align = align
         else:
             align.set_bindings(bindings)
+            if callable(getattr(align, 'set_tier2_auto_steer', None)):
+                align.set_tier2_auto_steer(tier2)
         if gate is not None and callable(getattr(gate, 'configure_onfoot_turn_damper', None)):
             gate.configure_onfoot_turn_damper(
                 vk_to_axis=resolve_onfoot_turn_vk_map(bindings),
@@ -143,6 +144,9 @@ class OnFootMonitorsMixin:
         pr = getattr(self, '_onfoot_physics_router', None)
         if pr is not None:
             pr.reset()
+        fbs = getattr(self, '_onfoot_fwd_block_schmitt', None)
+        if fbs is not None:
+            fbs.reset()
 
     def _reset_onfoot_runtime_state(self) -> None:
         scanner = getattr(self, 'onfoot_scanner', None)
@@ -315,8 +319,12 @@ class OnFootMonitorsMixin:
         allow_release_cue: bool,
         forward_blocked: bool | None,
         preferred_turn_sign: int | None,
+        camera_yaw_deg: float | None = None,
+        manual_turn_active: bool = False,
+        pose=None,
     ) -> None:
         self._latest_onfoot_nav_solution = nav_sol
+        tier2_enabled = bool(getattr(self, '_on_foot_auto_steer', False))
         if beacon is not None:
             beacon.set_enabled(nav_sol.beacon_enabled)
             beacon.update_target(
@@ -327,17 +335,24 @@ class OnFootMonitorsMixin:
                 allow_release_cue=allow_release_cue,
                 forward_blocked=forward_blocked,
                 preferred_turn_sign=preferred_turn_sign,
+                camera_yaw_deg=camera_yaw_deg,
+                manual_turn_active=manual_turn_active,
             )
         if align is not None:
+            fwd_held = bool(default_movement_vector()[1] > 0.0) if tier2_enabled else False
+            speed_m_s = float(getattr(pose, 'speed_m_s', 0.0) or 0.0) if pose is not None else 0.0
             align.update_context(
                 foreground=is_fg,
                 menu_open=menu_open,
                 dashboard_open=dash_open,
                 interact_ready=(nav_sol.arrival_state == 'interact_ready'),
+                forward_walk_held=fwd_held,
+                speed_m_s=speed_m_s,
+                pose=pose,
             )
-            align.set_damper_enabled(damper_enabled)
-            align.set_enabled(nav_sol.beacon_enabled)
-            align.update_target(nav_sol.steer_target if nav_sol.beacon_enabled else None)
+            align.set_damper_enabled(bool(damper_enabled and getattr(self, '_on_foot_turn_damper', False)))
+            align.set_enabled(bool(nav_sol.beacon_enabled and tier2_enabled))
+            align.update_target(nav_sol.steer_target if (nav_sol.beacon_enabled and tier2_enabled) else None)
             if isinstance(getattr(self, 'state', None), dict):
                 self.state['onfoot_align'] = align.status()
 
@@ -395,11 +410,13 @@ class OnFootMonitorsMixin:
 
         beacon = getattr(self, 'onfoot_beacon', None)
         align = getattr(self, 'onfoot_align', None)
-        if align is None and self.dashboard_gate is not None and callable(getattr(self, '_send_align_key', None)):
+        want_damper = bool(getattr(self, '_on_foot_turn_damper', False))
+        want_auto_steer = bool(getattr(self, '_on_foot_auto_steer', False))
+        if align is None and (want_damper or want_auto_steer) and self.dashboard_gate is not None and callable(getattr(self, '_send_align_key', None)):
             align = self._ensure_onfoot_align()
         if self.dashboard_gate is not None and callable(getattr(self.dashboard_gate, 'configure_onfoot_turn_damper', None)):
             self.dashboard_gate.configure_onfoot_turn_damper(
-                active=bool(scanner_active and align is not None),
+                active=bool(want_damper and scanner_active and align is not None),
                 wake_event=(align.damper_wake if align is not None else None),
             )
         if beacon is not None or align is not None or eff_beacon_active:
@@ -469,9 +486,18 @@ class OnFootMonitorsMixin:
     def _lead_guide_clearance_hints(
         self, snap, navmesh, detour_tracker, steer_tgt, *, inter_cnt: int = 0,
     ) -> tuple[bool, int]:
-        return compute_lead_guide_clearance_hints(
-            snap, navmesh=navmesh, physics_grid=self._latest_humanoid_physics_grid(),
-            detour_tracker=detour_tracker, steer_target=steer_tgt, intermediate_waypoint_count=inter_cnt,
+        fbs = getattr(self, '_onfoot_fwd_block_schmitt', None)
+        if fbs is None:
+            fbs = ForwardBlockSchmitt()
+            self._onfoot_fwd_block_schmitt = fbs
+        return compute_lead_guide_hints_schmitt(
+            snap,
+            navmesh=navmesh,
+            physics_grid=self._latest_humanoid_physics_grid(),
+            detour_tracker=detour_tracker,
+            steer_target=steer_tgt,
+            intermediate_waypoint_count=inter_cnt,
+            schmitt=fbs,
         )
 
     def _poll_onfoot_monitor(self) -> None:
@@ -559,16 +585,18 @@ class OnFootMonitorsMixin:
             forward_blocked=fwd_blocked,
             preferred_turn_sign=turn_sign,
         )
-        if align is not None:
-            pose_now = getattr(latest, 'pose', None)
-            if pose_now is not None and callable(getattr(align, 'update_heading', None)):
-                align.update_heading(compute_pose_yaw_deg(pose_now))
+        pose_now = getattr(latest, 'pose', None)
+        cam_yaw = compute_pose_yaw_deg(pose_now) if pose_now is not None else None
+        manual_turn, _manual_ns = self._onfoot_steer_input_probe()
+        if align is not None and cam_yaw is not None and callable(getattr(align, 'update_heading', None)):
+            align.update_heading(cam_yaw)
         self._apply_onfoot_nav_solution(
             nav_sol, beacon, align,
             is_fg=is_fg, menu_open=menu_open, dash_open=dash_open,
             damper_enabled=bool(latest.on_foot and not nav_sol.hard_suppressed),
             pose_fresh=True, allow_release_cue=(not align_pulsing),
             forward_blocked=nav_sol.forward_blocked, preferred_turn_sign=nav_sol.preferred_turn_sign,
+            camera_yaw_deg=cam_yaw, manual_turn_active=bool(manual_turn), pose=pose_now,
         )
         if beacon is not None and active_beacon:
             path_msgs = self._evaluate_path_transition_cues(
@@ -584,90 +612,8 @@ class OnFootMonitorsMixin:
         )
 
     def _handle_onfoot_fine_turn(self, action: str) -> None:
-        """Execute one player-triggered micro camera turn (~6-8 deg yaw / ~5 deg pitch) on foot."""
-        spec = _FINE_TURN_ACTION_MAP.get(action)
-        if spec is None or self.engine is None:
-            return
-        if (self.stop.is_set() or not self.state.get('product_running')
-                or self.retained_game().get('status') != 'running'):
-            return
-        game = self.state.get('game')
-        gui_val = self._read_valid_state('navigation.gui_focus')
-        gui_focus = gui_val if type(gui_val) is int else None
-        if not isinstance(game, dict) or foreground_pid() != game.get('pid') or self._is_onfoot_menu_open(gui_focus):
-            return
-
-        bind_action, axis, direction = spec
-        bindings = self.bindings if isinstance(self.bindings, dict) else {}
-        mouse_cfg = bindings.get('on_foot_mouse_look') if isinstance(bindings.get('on_foot_mouse_look'), dict) else {}
-        x_mode = str(mouse_cfg.get('x_mode') or '')
-        y_mode = str(mouse_cfg.get('y_mode') or '')
-        try:
-            sens = float(mouse_cfg.get('sensitivity', 3.0))
-        except (TypeError, ValueError):
-            sens = 3.0
-        sens = max(0.5, min(20.0, sens))
-
-        guard = InputGuard(game, self.stop)
-        sent_method = ''
-        try:
-            if axis == 'yaw' and x_mode == 'Bindings_MouseYaw':
-                step = max(18, min(140, int(round(_FINE_TURN_MOUSE_BASE_YAW * 3.0 / sens))))
-                guard.move_mouse(direction * step, 0)
-                sent_method = f'mouse_yaw:{direction * step}'
-            elif axis == 'pitch' and y_mode == 'Bindings_MousePitch':
-                step = max(14, min(110, int(round(_FINE_TURN_MOUSE_BASE_PITCH * 3.0 / sens))))
-                guard.move_mouse(0, direction * step)
-                sent_method = f'mouse_pitch:{direction * step}'
-            else:
-                on_foot_actions = bindings.get('actions_by_context', {}).get('on_foot', {})
-                entries = on_foot_actions.get(bind_action) if isinstance(on_foot_actions, dict) else None
-                entry = entries[0] if isinstance(entries, list) and entries and isinstance(entries[0], dict) else None
-                if entry is None or not entry.get('key'):
-                    return
-                pulse_s = _FINE_TURN_KEY_YAW_S if axis == 'yaw' else _FINE_TURN_KEY_PITCH_S
-                guard.press(entry['key'], list(entry.get('modifiers') or []), seconds=pulse_s)
-                sent_method = f"key_pulse:{entry['key']}:{pulse_s:.3f}s"
-        except Exception:
-            return
-
-        self.record('system', 'onfoot_fine_turn', {'action': action, 'method': sent_method})
-        # Refresh pose + [E] marker promptly so the updated 3D chime / [E] prompt responds immediately
-        if not self.stop.wait(0.04) and isinstance(self.provider, UIProvider):
-            fresh = self.provider.request_humanoid_snapshot(timeout=0.18)
-            if not self._refresh_owner_after_blocking_call():
-                return
-            if fresh is not None:
-                self._latest_humanoid_snap = fresh
-                self.onfoot_scanner.update_snapshot(fresh)
-                active_beacon = bool(self.onfoot_scanner.beacon_enabled and fresh.on_foot)
-                tracked = self.onfoot_scanner.tracked_target() if active_beacon else None
-                guidance = self._compute_path_guidance(tracked, snapshot=fresh) if tracked is not None else None
-                interact_ready = self._is_interact_prompt_ready(fresh, tracked) if tracked is not None else False
-                eg = getattr(self, '_onfoot_elevator_exit', None)
-                exit_tgt = eg.current_target(fresh) if (not active_beacon and eg is not None and eg.active) else None
-                beacon = getattr(self, 'onfoot_beacon', None)
-                if beacon is not None and (active_beacon or exit_tgt is not None):
-                    steer_tgt = (guidance.steer_target if guidance is not None else tracked) if active_beacon else exit_tgt
-                    ft_inter = guidance.intermediate_waypoint_count if (active_beacon and guidance is not None) else 0
-                    ft_blk, ft_sign = self._lead_guide_clearance_hints(
-                        fresh, self._latest_humanoid_navmesh(), self._ensure_onfoot_detour_tracker(), steer_tgt, inter_cnt=ft_inter,
-                    )
-                    beacon.update_target(
-                        steer_tgt,
-                        hard_suppressed=False,
-                        directional_muted=interact_ready,
-                        forward_blocked=ft_blk,
-                        preferred_turn_sign=ft_sign,
-                    )
-                    if not interact_ready:
-                        beacon.trigger_immediate()
-                events = self.onfoot_monitor.update(
-                    fresh, menu_open=False, foreground=True, tracked_target=tracked, guidance=guidance, navmesh=self._latest_humanoid_navmesh(),
-                )
-                if events.play_arrival_cue:
-                    self._ensure_onfoot_beacon().play_arrival_cue()
-                self._deliver_onfoot_texts(list(events.messages), 'onfoot:fine')
+        """Delegate legacy Shift+Arrow fine camera turn into ``onfoot_steering.py``."""
+        execute_onfoot_fine_turn(self, action)
 
     def _retarget_beacon_after_command(
         self,
@@ -701,7 +647,7 @@ class OnFootMonitorsMixin:
     def _handle_onfoot_command(self, action: str) -> None:
         if self.engine is None:
             return
-        if action in _FINE_TURN_ACTION_MAP:
+        if action in FINE_TURN_ACTION_MAP:
             self._handle_onfoot_fine_turn(action)
             return
         if isinstance(self.provider, UIProvider) and (

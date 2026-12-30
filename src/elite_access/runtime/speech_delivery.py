@@ -360,15 +360,18 @@ class SpeechDeliveryMixin:
         pending, coalesced = self._coalesce_heat_alerts(pending)
         pending, echo_coalesced = self._coalesce_toggle_echoes(pending)
         pending = self._with_fuel_runtime(pending)
+        of_align = getattr(self, 'onfoot_align', None)
+        if pending or getattr(self, '_deferred_onfoot_speech', None):
+            from ..onfoot_steering import filter_deferred_fillet_speech
+            pending = filter_deferred_fillet_speech(self, pending, of_align)
         prepared_at = common.now() if pending else None
         # Pause non-emergency auto-align pulses before handing speech to NVDA so
         # synthetic SendInput keystrokes never trigger NVDA's keyboard hook mid-utterance.
-        if pending and (self.compass_align is not None or getattr(self, 'onfoot_align', None) is not None):
+        if pending and (self.compass_align is not None or of_align is not None):
             total_chars = sum(len(getattr(m, 'text', '') or '') for m in pending)
             if total_chars > 0:
                 if self.compass_align is not None:
                     self.compass_align.pause_for_speech(total_chars)
-                of_align = getattr(self, 'onfoot_align', None)
                 if of_align is not None:
                     of_align.pause_for_speech(total_chars)
         # Enqueue speech before writing trace records so NVDA never waits on
@@ -527,6 +530,9 @@ class SpeechDeliveryMixin:
         self._fuel_burn.reset()
         self._prev_fuel_main = None
         self._coalesce_last_mono.clear()
+        deferred_buf = getattr(self, '_deferred_onfoot_speech', None)
+        if isinstance(deferred_buf, list):
+            deferred_buf.clear()
         self._last_sc_destination_drop = False
         self.docking_monitor.reset()
         self.combat_survival_monitor.reset()
