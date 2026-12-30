@@ -135,3 +135,6 @@ class HumanoidReaderMixin:
     def invalidate_humanoid_physics_grid(self) -> None:
         if self._humanoid_hub is not None:
             self._humanoid_hub.invalidate_physics_grid()
+
+    def has_pending_humanoid_physics_grid(self) -> bool:
+        return bool(self._humanoid_hub is not None and self._humanoid_hub.has_pending_physics_grid())

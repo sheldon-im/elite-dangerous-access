@@ -285,6 +285,7 @@ class LiveStatusSnapshot:
     health: float | None = None
     temperature: float | None = None
     gravity: float | None = None
+    status_mgr_slab_base: int = 0
 
     @property
     def is_transient_zero_frame(self) -> bool:
@@ -575,6 +576,7 @@ class NativeStatusBridge:
             health=_clean_unit_float(health_raw),
             temperature=temp_val,
             gravity=gravity_val,
+            status_mgr_slab_base=slab_base,
         )
 
     def read_etds_subsystems(self, session, game: dict[str, Any]) -> dict[str, int] | None:

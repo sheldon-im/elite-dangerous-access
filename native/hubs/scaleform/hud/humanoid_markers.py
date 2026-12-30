@@ -35,7 +35,9 @@ from native.hubs.scaleform.resources import (
 from native.hubs.scaleform.scheduler_discovery import read_ui_scheduler_components
 
 _HUMANOID_MARKERS_APP_CLASSES = frozenset({'HumanoidMarkersApp'})
-_OUT_OF_RANGE_MARKERS = ('too far', 'out of range', 'blocked', 'unavailable')
+_OUT_OF_RANGE_MARKERS = (
+    'too far', 'out of range', 'blocked', 'unavailable', 'please wait', 'in use', 'busy',
+)
 
 
 @dataclass(frozen=True)

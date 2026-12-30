@@ -229,6 +229,7 @@ class HumanoidStateHub:
         self._booth_index_by_addr: dict[int, int] = {}
         self._last_zone: str = ''
         self._last_status_mgr_addr: int = 0
+        self._last_status_mgr_slab_base: int = 0
 
     def invalidate(self) -> None:
         self._identity = None
@@ -242,6 +243,7 @@ class HumanoidStateHub:
         self._booth_index_by_addr.clear()
         self._last_zone = ''
         self._last_status_mgr_addr = 0
+        self._last_status_mgr_slab_base = 0
 
     def invalidate_physics_grid(self) -> None:
         self._physics_grid_reader.invalidate()
@@ -254,6 +256,9 @@ class HumanoidStateHub:
 
     def cached_physics_grid(self) -> PhysicsNavGrid | None:
         return self._physics_grid_reader.cached_grid()
+
+    def has_pending_physics_grid(self) -> bool:
+        return self._physics_grid_reader.has_pending_job()
 
     def read_navmesh(
         self,
@@ -341,6 +346,7 @@ class HumanoidStateHub:
 
         if status_hint is not None and getattr(status_hint, 'status_mgr_addr', 0):
             self._last_status_mgr_addr = int(status_hint.status_mgr_addr)
+            self._last_status_mgr_slab_base = int(getattr(status_hint, 'status_mgr_slab_base', 0) or 0)
         flags2 = int(status_hint.flags2) if status_hint is not None else 0
         on_foot = bool(flags2 & FLAGS2_ON_FOOT) if status_hint is not None else True
         zone = detect_on_foot_zone(flags2) if status_hint is not None else 'on_foot'
@@ -452,6 +458,8 @@ class HumanoidStateHub:
                     player_xform_slot=int(world_meta.get('player_xform_slot', 0) or 0),
                     player_eye_ptr=int(world_meta.get('player_eye_ptr', 0) or 0),
                     player_eye_slot=int(world_meta.get('player_eye_slot', 0) or 0),
+                    player_eye_owner=int(world_meta.get('player_eye_owner', 0) or 0),
+                    player_eye_span=int(world_meta.get('player_eye_span', 0) or 0),
                 )
 
             elapsed_ms = (time.monotonic() - t0) * 1000.0
@@ -515,6 +523,7 @@ class HumanoidStateHub:
 
         if status_hint is not None and getattr(status_hint, 'status_mgr_addr', 0):
             self._last_status_mgr_addr = int(status_hint.status_mgr_addr)
+            self._last_status_mgr_slab_base = int(getattr(status_hint, 'status_mgr_slab_base', 0) or 0)
         heading_deg = None
         if humanoid_hud is not None:
             raw_h = getattr(humanoid_hud, 'heading_deg', None)
@@ -535,6 +544,7 @@ class HumanoidStateHub:
                 player_ent=base_snap.player_entity_addr,
                 tracked_entity_addr=tracked_entity_addr,
                 status_mgr_addr=self._last_status_mgr_addr,
+                status_mgr_slab_base=self._last_status_mgr_slab_base,
                 heading_deg=heading_deg,
             )
             end_fn = getattr(session, 'end_retry', None) or getattr(session, 'end', None)

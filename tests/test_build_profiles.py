@@ -595,11 +595,24 @@ class BuildProfilesTests(unittest.TestCase):
         from native.hubs import build_support
         from native.hubs.humanoid_state.constants import KNOWN_HUMANOID_RECIPES_BY_BUILD, resolve_humanoid_recipe
 
-        # 4.5.0.2 remains strictly fail-closed for humanoid memory bridges in M0.
-        self.assertIsNone(pr.resolve_humanoid_recipes(BUILD_4502))
-        self.assertIsNone(resolve_humanoid_recipe(BUILD_4502))
-        self.assertEqual(build_support.humanoid_capabilities(BUILD_4502), frozenset())
-        self.assertFalse(build_support.is_humanoid_build_supported(BUILD_4502))
+        # 4.5.0.2 ships live-verified Tier 3 humanoid_recipes (all 4 capability groups).
+        rec_4502 = resolve_humanoid_recipe(BUILD_4502)
+        self.assertIsNotNone(pr.resolve_humanoid_recipes(BUILD_4502))
+        self.assertIsNotNone(rec_4502)
+        assert rec_4502 is not None
+        self.assertEqual(rec_4502.entity_vtable_rva, 0x51D9720)
+        self.assertEqual(rec_4502.navmesh_owner_vtable_rva, 0x51F6BE0)
+        self.assertEqual(
+            build_support.humanoid_capabilities(BUILD_4502),
+            frozenset({'pose', 'targets', 'navmesh', 'physics'}),
+        )
+        self.assertTrue(build_support.is_humanoid_build_supported(BUILD_4502))
+
+        # Unknown build remains strictly fail-closed.
+        self.assertIsNone(pr.resolve_humanoid_recipes(ALT_BUILD))
+        self.assertIsNone(resolve_humanoid_recipe(ALT_BUILD))
+        self.assertEqual(build_support.humanoid_capabilities(ALT_BUILD), frozenset())
+        self.assertFalse(build_support.is_humanoid_build_supported(ALT_BUILD))
 
         # Legacy acfbf3b2 continues resolving from KNOWN_HUMANOID_RECIPES_BY_BUILD without claiming BuildProfile support.
         acf_bid = next(iter(KNOWN_HUMANOID_RECIPES_BY_BUILD))

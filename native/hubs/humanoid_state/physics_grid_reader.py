@@ -169,6 +169,10 @@ class PhysicsNavGridReader:
         with self._lock:
             return self._job_in_flight
 
+    def has_pending_job(self) -> bool:
+        with self._lock:
+            return bool(self._job_in_flight or self._job_result is not None)
+
     def wait_pending_job(self, timeout_s: float = 2.0) -> PhysicsNavGrid | None:
         """Wait for an in-flight background rasterization job (for deterministic tests)."""
         with self._lock:

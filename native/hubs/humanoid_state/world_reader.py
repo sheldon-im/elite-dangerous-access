@@ -310,8 +310,9 @@ def read_on_foot_world_in_packet(
         return player_ent, None, ()
 
     p_speed = math.sqrt(p_vel[0] ** 2 + p_vel[1] ** 2 + p_vel[2] ** 2)
+    eye_anchor: dict[str, int] = {}
     gaze_pitch, eye_pos, eye_h_right, eye_h_fwd, eye_ptr, eye_slot = read_player_eye_frame(
-        session, mb, recipe, player_ent, p_up, p_fwd, tid_eye=tid_eye,
+        session, mb, recipe, player_ent, p_up, p_fwd, tid_eye=tid_eye, out_anchor=eye_anchor,
     )
     pose_yaw_source = 'body_fallback'
     if eye_h_right is not None and eye_h_fwd is not None:
@@ -325,6 +326,8 @@ def read_on_foot_world_in_packet(
         if eye_ptr:
             out_meta['player_eye_ptr'] = eye_ptr
             out_meta['player_eye_slot'] = eye_slot
+            out_meta['player_eye_owner'] = eye_anchor.get('owner', eye_ptr)
+            out_meta['player_eye_span'] = eye_anchor.get('span', recipe.eye_matrix_offset + 0x40)
     pose = OnFootPlayerPose(
         world_pos=p_pos,
         right=p_right,

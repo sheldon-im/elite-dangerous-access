@@ -16,12 +16,19 @@ from typing import Any
 
 from elite_access.native_client import NativeReadError
 from native.collector.packet_session import PacketAnchorChanged
-from native.core.memory import _exec_read_batch, _is_plausible_user_ptr, _packet_invalidated
-from native.core.status import resolve_status_manager_offsets
+from native.core.memory import _exec_read_batch, _is_plausible_user_ptr, _packet_invalidated, _read_chunked
+from native.core.status import resolve_status_manager_offsets, resolve_status_profile_for_build
 from ._transforms import _is_orthonormal_basis, _parse_xform_payload
 from .constants import (
     COMP_ENTITY_IFACE_OFF,
+    MAX_SLAB_BYTES,
     MAX_SLABS_PER_POOL,
+    POOL_HEAD_SLAB_OFF,
+    POOL_SLAB_COUNT_OFF,
+    POOL_TAIL_SLAB_OFF,
+    SLAB_FIRST_INST_OFF,
+    SLAB_PREV_OFF,
+    SLAB_SIZE_OFF,
     HumanoidBuildRecipe,
     XformDynLayout,
 )
@@ -77,6 +84,18 @@ def _rethrow_if_packet_dead(session: Any, exc: Exception) -> None:
         raise exc
 
 
+def _det_ruf(
+    right: tuple[float, float, float],
+    up: tuple[float, float, float],
+    fwd: tuple[float, float, float],
+) -> float:
+    """Compute scalar triple product ``right · (up × fwd)`` to guard left/right handedness."""
+    cx = up[1] * fwd[2] - up[2] * fwd[1]
+    cy = up[2] * fwd[0] - up[0] * fwd[2]
+    cz = up[0] * fwd[1] - up[1] * fwd[0]
+    return right[0] * cx + right[1] * cy + right[2] * cz
+
+
 def project_eye_basis_to_horizontal(
     eye_right: tuple[float, float, float],
     eye_up: tuple[float, float, float],
@@ -85,6 +104,8 @@ def project_eye_basis_to_horizontal(
 ) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
     """Project live ``HumanoidEyeComponent`` basis onto the gravity-horizontal plane ``body_up``."""
     if not _is_orthonormal_basis(eye_right, eye_up, eye_fwd):
+        return None
+    if _det_ruf(eye_right, eye_up, eye_fwd) <= 0.85:
         return None
     bu_mag = math.sqrt(body_up[0] ** 2 + body_up[1] ** 2 + body_up[2] ** 2)
     if not (0.85 <= bu_mag <= 1.15):
@@ -98,17 +119,24 @@ def project_eye_basis_to_horizontal(
         m = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
         return (v[0] / m, v[1] / m, v[2] / m) if m >= 0.15 else None
 
+    def _valid_proj(
+        h_right: tuple[float, float, float],
+        h_fwd: tuple[float, float, float],
+    ) -> bool:
+        dot_r = h_right[0] * eye_right[0] + h_right[1] * eye_right[1] + h_right[2] * eye_right[2]
+        return dot_r > 0.0 and _det_ruf(h_right, bu, h_fwd) > 0.85
+
     df = eye_fwd[0] * bu[0] + eye_fwd[1] * bu[1] + eye_fwd[2] * bu[2]
     h_fwd = _norm((eye_fwd[0] - df * bu[0], eye_fwd[1] - df * bu[1], eye_fwd[2] - df * bu[2]))
     if h_fwd is not None:
         h_right = _norm(_cross(bu, h_fwd))
-        if h_right is not None:
+        if h_right is not None and _valid_proj(h_right, h_fwd):
             return h_right, h_fwd
     dr = eye_right[0] * bu[0] + eye_right[1] * bu[1] + eye_right[2] * bu[2]
     h_right = _norm((eye_right[0] - dr * bu[0], eye_right[1] - dr * bu[1], eye_right[2] - dr * bu[2]))
     if h_right is not None:
         h_fwd = _norm(_cross(h_right, bu))
-        if h_fwd is not None:
+        if h_fwd is not None and _valid_proj(h_right, h_fwd):
             return h_right, h_fwd
     return None
 
@@ -187,11 +215,11 @@ def resolve_ecs_component_ptr(
         if not _is_plausible_user_ptr(slot_map):
             return None
         sm_off = tid * 16
-        sl_raw = session.read(slot_map + sm_off, 8, schema_ptr + 0x30, slot_map, sm_off + 8)
-        if len(sl_raw) < 8:
+        sl_raw = session.read(slot_map + sm_off, 16, schema_ptr + 0x30, slot_map, sm_off + 16)
+        if len(sl_raw) < 16:
             return None
-        slot_idx = struct.unpack('<Q', sl_raw)[0]
-        if slot_idx >= _MAX_COMPONENT_SLOT:
+        slot_idx, slot_end = struct.unpack('<2Q', sl_raw)
+        if (slot_idx == 0 and slot_end == 0) or slot_idx >= _MAX_COMPONENT_SLOT:
             return None
         slot_addr = comp_arr + slot_idx * 8
         cp_raw = session.read(slot_addr, 8, base_ptr + 0x18, comp_arr, (slot_idx + 1) * 8)
@@ -206,6 +234,70 @@ def resolve_ecs_component_ptr(
         return None
 
 
+def _find_player_eye_in_pool_anchored(
+    session: Any,
+    mb: int,
+    recipe: HumanoidBuildRecipe,
+    player_entity: int,
+) -> tuple[int, int, int, int, bytes, int] | None:
+    """Slow-pass fallback scanning all slabs of ``eye_pool`` and returning owner-anchor metadata.
+
+    Returns ``(comp_addr, slab_slot_addr, slab_base, slab_sz, buf, off)``.
+    """
+    hdr = session.module_read(recipe.eye_pool_rva, 0x70)
+    if len(hdr) < 0x70:
+        return None
+    tail_slab = struct.unpack_from('<Q', hdr, POOL_TAIL_SLAB_OFF)[0]
+    head_slab = struct.unpack_from('<Q', hdr, POOL_HEAD_SLAB_OFF)[0]
+    n_slabs = struct.unpack_from('<Q', hdr, POOL_SLAB_COUNT_OFF)[0]
+
+    cur = head_slab if _is_plausible_user_ptr(head_slab) else tail_slab
+    cur_slot = mb + recipe.eye_pool_rva + (POOL_HEAD_SLAB_OFF if cur == head_slab else POOL_TAIL_SLAB_OFF)
+    if not _is_plausible_user_ptr(cur):
+        return None
+
+    limit_slabs = min(MAX_SLABS_PER_POOL, max(1, int(n_slabs) + 1) if 1 <= n_slabs <= 64 else MAX_SLABS_PER_POOL)
+    target = struct.pack('<Q', mb + recipe.eye_vtable_rva)
+    visited: set[int] = set()
+
+    while _is_plausible_user_ptr(cur) and cur not in visited and len(visited) < limit_slabs:
+        visited.add(cur)
+        try:
+            shdr = session.read(cur, 0x80, cur_slot, cur, 0x200)
+        except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
+            _rethrow_if_packet_dead(session, exc)
+            break
+        if len(shdr) < 0x50:
+            break
+        prev_slab = struct.unpack_from('<Q', shdr, SLAB_PREV_OFF)[0]
+        slab_sz = struct.unpack_from('<Q', shdr, SLAB_SIZE_OFF)[0]
+        if not (0x100 <= slab_sz <= MAX_SLAB_BYTES):
+            slab_sz = 0x10000
+        try:
+            buf = _read_chunked(session, cur, slab_sz, cur_slot, cur, slab_sz)
+        except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
+            _rethrow_if_packet_dead(session, exc)
+            break
+
+        pos = SLAB_FIRST_INST_OFF
+        while True:
+            idx = buf.find(target, pos)
+            if idx == -1:
+                break
+            if (idx & 7) == 0 and idx + COMP_ENTITY_IFACE_OFF + 8 <= len(buf):
+                ent_iface = struct.unpack_from('<Q', buf, idx + COMP_ENTITY_IFACE_OFF)[0]
+                if ent_iface == player_entity:
+                    return cur + idx, cur_slot, cur, slab_sz, buf, idx
+            pos = idx + 8
+
+        if _is_plausible_user_ptr(prev_slab) and prev_slab not in visited:
+            cur_slot = cur + SLAB_PREV_OFF
+            cur = prev_slab
+        else:
+            break
+    return None
+
+
 def find_player_eye_in_pool(
     session: Any,
     mb: int,
@@ -213,15 +305,11 @@ def find_player_eye_in_pool(
     player_entity: int,
 ) -> tuple[int, int, bytes, int] | None:
     """Slow-pass fallback scanning all slabs (``MAX_SLABS_PER_POOL``) of ``eye_pool``."""
-    from .world_reader import walk_cobra_pool_slabs
-
-    eyes, _ = walk_cobra_pool_slabs(
-        session, mb, recipe.eye_pool_rva, recipe.eye_vtable_rva, max_slabs=MAX_SLABS_PER_POOL,
-    )
-    for comp_addr, ent_iface, off, buf in eyes:
-        if ent_iface == player_entity:
-            return comp_addr, comp_addr, buf, off
-    return None
+    found = _find_player_eye_in_pool_anchored(session, mb, recipe, player_entity)
+    if found is None:
+        return None
+    comp_addr, slab_slot_addr, _slab_base, _slab_sz, buf, off = found
+    return comp_addr, slab_slot_addr, buf, off
 
 
 def read_player_eye_frame(
@@ -233,6 +321,7 @@ def read_player_eye_frame(
     body_fwd: tuple[float, float, float],
     *,
     tid_eye: int | None = None,
+    out_anchor: dict[str, int] | None = None,
 ) -> tuple[
     float | None,
     tuple[float, float, float] | None,
@@ -262,17 +351,23 @@ def read_player_eye_frame(
                         raw, 0, mat_off=mat_off, body_up=body_up, body_fwd=body_fwd,
                     )
                     if parsed is not None:
+                        if out_anchor is not None:
+                            out_anchor['owner'] = eye_ptr
+                            out_anchor['span'] = need
                         return (*parsed, eye_ptr, eye_slot)
             except (NativeReadError, PacketAnchorChanged, ValueError, struct.error) as exc:
                 _rethrow_if_packet_dead(session, exc)
 
-    found = find_player_eye_in_pool(session, mb, recipe, player_entity)
+    found = _find_player_eye_in_pool_anchored(session, mb, recipe, player_entity)
     if found is not None:
-        comp_addr, slot_addr, buf, off = found
+        comp_addr, slot_addr, slab_base, slab_sz, buf, off = found
         parsed = parse_eye_component_frame(
             buf, off, mat_off=mat_off, body_up=body_up, body_fwd=body_fwd,
         )
         if parsed is not None:
+            if out_anchor is not None:
+                out_anchor['owner'] = slab_base
+                out_anchor['span'] = slab_sz
             return (*parsed, comp_addr, slot_addr)
     return None, None, None, None, 0, 0
 
@@ -299,12 +394,16 @@ class FastPoseReader:
         self._player_xform_slot: int = 0
         self._player_eye_ptr: int = 0
         self._player_eye_slot: int = 0
+        self._player_eye_owner: int = 0
+        self._player_eye_span: int = 0
         self._tid_xform: int | None = None
         self._tid_eye: int | None = None
         self._tracked_ent: int = 0
         self._tracked_xform_ptr: int = 0
         self._tracked_xform_slot: int = 0
         self._tracked_xform_read_size: int = 0
+        self._last_good_eye_basis: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
+        self._eye_fallback_hold_ticks: int = 0
 
     def invalidate(self) -> None:
         self._identity = None
@@ -313,12 +412,16 @@ class FastPoseReader:
         self._player_xform_slot = 0
         self._player_eye_ptr = 0
         self._player_eye_slot = 0
+        self._player_eye_owner = 0
+        self._player_eye_span = 0
         self._tid_xform = None
         self._tid_eye = None
         self._tracked_ent = 0
         self._tracked_xform_ptr = 0
         self._tracked_xform_slot = 0
         self._tracked_xform_read_size = 0
+        self._last_good_eye_basis = None
+        self._eye_fallback_hold_ticks = 0
 
     def seed_from_world_read(
         self,
@@ -332,6 +435,8 @@ class FastPoseReader:
         player_xform_slot: int = 0,
         player_eye_ptr: int = 0,
         player_eye_slot: int = 0,
+        player_eye_owner: int = 0,
+        player_eye_span: int = 0,
         tracked_ent: int = 0,
         tracked_xform_ptr: int = 0,
         tracked_xform_slot: int = 0,
@@ -351,6 +456,8 @@ class FastPoseReader:
         if _is_plausible_user_ptr(player_eye_ptr):
             self._player_eye_ptr = player_eye_ptr
             self._player_eye_slot = player_eye_slot or player_eye_ptr
+            self._player_eye_owner = player_eye_owner or player_eye_ptr
+            self._player_eye_span = int(player_eye_span) if player_eye_span > 0 else 0
         if tracked_ent:
             self._tracked_ent = tracked_ent
             if _is_plausible_user_ptr(tracked_xform_ptr):
@@ -398,6 +505,8 @@ class FastPoseReader:
             self._player_xform_slot = 0
             self._player_eye_ptr = 0
             self._player_eye_slot = 0
+            self._player_eye_owner = 0
+            self._player_eye_span = 0
         if not _is_plausible_user_ptr(self._player_ent):
             return False
         if not _is_plausible_user_ptr(self._player_xform_ptr) and self._tid_xform is not None:
@@ -410,10 +519,16 @@ class FastPoseReader:
                 eres = resolve_ecs_component_ptr(session, self._player_ent, self._tid_eye, recipe)
                 if eres is not None:
                     self._player_eye_ptr, self._player_eye_slot = eres
+                    self._player_eye_owner = eres[0]
+                    self._player_eye_span = recipe.eye_matrix_offset + 0x40
             if not _is_plausible_user_ptr(self._player_eye_ptr):
-                found = find_player_eye_in_pool(session, mb, recipe, self._player_ent)
+                found = _find_player_eye_in_pool_anchored(session, mb, recipe, self._player_ent)
                 if found is not None:
-                    self._player_eye_ptr, self._player_eye_slot = found[0], found[1]
+                    comp_addr, slab_slot, slab_base, slab_sz, _buf, _off = found
+                    self._player_eye_ptr = comp_addr
+                    self._player_eye_slot = slab_slot
+                    self._player_eye_owner = slab_base
+                    self._player_eye_span = slab_sz
         if tracked_entity_addr != self._tracked_ent:
             self._tracked_ent = tracked_entity_addr
             self._tracked_xform_ptr = 0
@@ -453,6 +568,7 @@ class FastPoseReader:
         player_ent: int,
         tracked_entity_addr: int = 0,
         status_mgr_addr: int = 0,
+        status_mgr_slab_base: int = 0,
         heading_deg: float | None = None,
     ) -> FastPoseResult | None:
         """Read player pose, eye yaw/pitch, tracked target pos, and Flags2 inside an open packet."""
@@ -475,8 +591,10 @@ class FastPoseReader:
         ]
         idx_eye = -1
         if _is_plausible_user_ptr(self._player_eye_ptr):
+            eye_owner = self._player_eye_owner or self._player_eye_ptr
+            eye_span = max(self._player_eye_span, (self._player_eye_ptr - eye_owner) + eye_sz)
             idx_eye = len(reqs)
-            reqs.append((self._player_eye_ptr, eye_sz, self._player_eye_slot, self._player_eye_ptr, eye_sz))
+            reqs.append((self._player_eye_ptr, eye_sz, self._player_eye_slot, eye_owner, eye_span))
         idx_tracked = -1
         if _is_plausible_user_ptr(self._tracked_xform_ptr) and self._tracked_xform_read_size > 0:
             idx_tracked = len(reqs)
@@ -488,16 +606,28 @@ class FastPoseReader:
         flags_base: int | None = None
         if _is_plausible_user_ptr(status_mgr_addr):
             sm_off = resolve_status_manager_offsets(build_id)
-            if sm_off is not None:
-                flags_base = sm_off.flags_base
-                idx_flags2 = len(reqs)
-                reqs.append((
-                    status_mgr_addr + flags_base + 32,
-                    24,
-                    status_mgr_addr,
-                    status_mgr_addr,
-                    flags_base + 56,
-                ))
+            sm_prof = resolve_status_profile_for_build(build_id)
+            if sm_off is not None and sm_prof is not None:
+                sm_owner = 0
+                if (
+                    _is_plausible_user_ptr(status_mgr_slab_base)
+                    and 0 <= status_mgr_addr - status_mgr_slab_base <= 0x20000
+                ):
+                    sm_owner = status_mgr_slab_base
+                elif status_mgr_slab_base == 0 and status_mgr_addr > sm_prof.slab_instance_offset:
+                    sm_owner = status_mgr_addr - sm_prof.slab_instance_offset
+                if sm_owner:
+                    flags_base = sm_off.flags_base
+                    sm_slot = mb + sm_prof.pool_slab_rva
+                    sm_span = (status_mgr_addr - sm_owner) + flags_base + 56
+                    idx_flags2 = len(reqs)
+                    reqs.append((
+                        status_mgr_addr + flags_base + 32,
+                        24,
+                        sm_slot,
+                        sm_owner,
+                        sm_span,
+                    ))
 
         blobs = _exec_read_batch(session, reqs)
         rpm_count = len(reqs)
@@ -541,16 +671,36 @@ class FastPoseReader:
             # Slow-pass fallback when cached eye pointer misses or fails validation
             self._player_eye_ptr = 0
             self._player_eye_slot = 0
+            self._player_eye_owner = 0
+            self._player_eye_span = 0
+            fb_anchor: dict[str, int] = {}
             fb_pitch, fb_epos, fb_r, fb_f, fb_ptr, fb_slot = read_player_eye_frame(
-                session, mb, recipe, self._player_ent, p_up, p_fwd, tid_eye=self._tid_eye,
+                session, mb, recipe, self._player_ent, p_up, p_fwd, tid_eye=self._tid_eye, out_anchor=fb_anchor,
             )
             if _is_plausible_user_ptr(fb_ptr):
                 self._player_eye_ptr = fb_ptr
                 self._player_eye_slot = fb_slot or fb_ptr
+                self._player_eye_owner = fb_anchor.get('owner', fb_ptr)
+                self._player_eye_span = fb_anchor.get('span', eye_sz)
             if fb_r is not None and fb_f is not None:
                 p_right, p_fwd = fb_r, fb_f
                 eye_pitch, eye_pos = fb_pitch, fb_epos
                 pose_yaw_source = 'eye'
+
+        if pose_yaw_source == 'eye':
+            self._last_good_eye_basis = (p_right, p_fwd)
+            self._eye_fallback_hold_ticks = 0
+        elif self._last_good_eye_basis is not None:
+            _lg_r, lg_f = self._last_good_eye_basis
+            dot_f = max(-1.0, min(1.0, p_fwd[0] * lg_f[0] + p_fwd[1] * lg_f[1] + p_fwd[2] * lg_f[2]))
+            jump_deg = math.degrees(math.acos(dot_f))
+            if jump_deg >= 15.0 and self._eye_fallback_hold_ticks < 3:
+                p_right, p_fwd = self._last_good_eye_basis
+                self._eye_fallback_hold_ticks += 1
+                pose_yaw_source = 'eye_held'
+            else:
+                self._last_good_eye_basis = None
+                self._eye_fallback_hold_ticks = 0
 
         # Tracked target transform
         tracked_world_pos: tuple[float, float, float] | None = None
