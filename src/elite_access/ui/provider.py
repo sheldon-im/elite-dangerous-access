@@ -223,6 +223,9 @@ class UIProvider(
         self._onfoot_monitor_enabled = False
         self._onfoot_monitor_callback = None
         self._onfoot_monitor_interval_s = 0.24
+        self._onfoot_turning_fast: bool = False
+        self._onfoot_turning_fast_since: float = 0.0
+        self._onfoot_elevator_active: bool = False
         self._onfoot_read_seq = 0
         self._last_humanoid_snapshot = None
         self._last_humanoid_ns: int | None = None

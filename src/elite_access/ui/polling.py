@@ -38,6 +38,9 @@ class _PollLoopState:
         'last_onfoot_navmesh_zone',
         'last_onfoot_physics_poll',
         'last_onfoot_physics_zone',
+        'last_onfoot_physics_fail_mono',
+        'last_onfoot_physics_fail_pos',
+        'last_onfoot_physics_was_pending',
         'last_native_status_poll',
         'last_ship_state_poll',
         'last_data_flow_poll',
@@ -64,6 +67,9 @@ class _PollLoopState:
         self.last_onfoot_navmesh_zone = None
         self.last_onfoot_physics_poll = 0.0
         self.last_onfoot_physics_zone = None
+        self.last_onfoot_physics_fail_mono = 0.0
+        self.last_onfoot_physics_fail_pos = None
+        self.last_onfoot_physics_was_pending = False
         self.last_native_status_poll = 0.0
         self.last_ship_state_poll = 0.0
         self.last_data_flow_poll = 0.0

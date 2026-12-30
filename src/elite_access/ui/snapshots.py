@@ -385,6 +385,33 @@ class SnapshotsMixin:
         with self._lock:
             self._onfoot_tracked_entity_addr = val
 
+    def set_onfoot_turning_fast(self, active: bool) -> None:
+        """Isolate 1 ms 50 Hz fast pose reads from heavy discovery/markers during active turns (<= 0.45 s)."""
+        want = bool(active)
+        changed = False
+        with self._lock:
+            prev = bool(getattr(self, '_onfoot_turning_fast', False))
+            if want != prev:
+                self._onfoot_turning_fast = want
+                self._onfoot_turning_fast_since = time.monotonic() if want else 0.0
+                changed = True
+            elif not want:
+                self._onfoot_turning_fast_since = 0.0
+        if changed:
+            self._wake.set()
+
+    def set_onfoot_elevator_active(self, active: bool) -> None:
+        """Defer heavy Hangar PhysicsNavGrid rebuilds while elevator entry/exit guidance is active."""
+        want = bool(active)
+        released = False
+        with self._lock:
+            prev = bool(getattr(self, '_onfoot_elevator_active', False))
+            if want != prev:
+                self._onfoot_elevator_active = want
+                released = bool(prev and not want)
+        if released:
+            self._wake.set()
+
     def request_humanoid_snapshot(self, *, timeout: float = 0.45):
         """Request one fresh HumanoidStateSnapshot on the single collector worker."""
         with self._lock:

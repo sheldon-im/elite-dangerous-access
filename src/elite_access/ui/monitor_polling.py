@@ -62,19 +62,35 @@ class MonitorPollingMixin:
                         disc_iv = float(getattr(self, '_onfoot_discovery_interval_s', 0.20) or 0.20)
                         markers_iv = float(getattr(self, '_onfoot_markers_interval_s', 0.06) or 0.06)
                         tracked_ent = int(getattr(self, '_onfoot_tracked_entity_addr', 0) or 0)
+                        turning_fast = bool(getattr(self, '_onfoot_turning_fast', False))
+                        turning_since = float(getattr(self, '_onfoot_turning_fast_since', 0.0) or 0.0)
+                        elevator_active = bool(getattr(self, '_onfoot_elevator_active', False))
                     hhud = getattr(ui_root_cur, 'humanoid_hud', None) if ui_root_cur is not None else None
                     hdlg = getattr(ui_root_cur, 'humanoid_dialogue', None) if ui_root_cur is not None else None
                     sub_txt = getattr(hdlg, 'subtitle', '') if hdlg is not None else ''
                     last_disc = float(getattr(self, '_onfoot_discovery_mono', 0.0) or 0.0)
                     last_markers = float(getattr(self, '_onfoot_markers_mono', 0.0) or 0.0)
-                    do_markers = bool(
-                        cockpit_monitors_allowed and (last_markers == 0.0 or (now_of - last_markers) >= markers_iv)
-                    )
-                    do_fast_pose = bool(
-                        prev_of is not None
+                    defer_heavy = bool(
+                        turning_fast
+                        and turning_since > 0.0
+                        and (now_of - turning_since) < 0.45
+                        and prev_of is not None
                         and getattr(prev_of, 'on_foot', False)
                         and last_disc > 0.0
-                        and (now_of - last_disc) < disc_iv
+                    )
+                    do_markers = bool(
+                        not defer_heavy
+                        and cockpit_monitors_allowed
+                        and (last_markers == 0.0 or (now_of - last_markers) >= markers_iv)
+                    )
+                    do_fast_pose = bool(
+                        defer_heavy
+                        or (
+                            prev_of is not None
+                            and getattr(prev_of, 'on_foot', False)
+                            and last_disc > 0.0
+                            and (now_of - last_disc) < disc_iv
+                        )
                     )
                     try:
                         try:
@@ -141,6 +157,13 @@ class MonitorPollingMixin:
                                         with self._lock:
                                             self._last_humanoid_physics_grid = None
                                             self._last_humanoid_physics_grid_ns = None
+                                    loop_state.last_onfoot_physics_fail_mono = 0.0
+                                    loop_state.last_onfoot_physics_fail_pos = None
+                                    loop_state.last_onfoot_physics_was_pending = False
+                                elif of_snap.zone == 'concourse':
+                                    # Concourse always uses Detour NavMesh; skip wasteful PhysicsNavGrid builds
+                                    # during initial NavMesh hydration or pre-Flags2 teleport lag.
+                                    pass
                                 else:
                                     need_phys = (
                                         loop_state.last_onfoot_physics_zone != of_snap.zone
@@ -148,12 +171,42 @@ class MonitorPollingMixin:
                                         or not cur_phys.contains_world_point(of_snap.pose.world_pos, margin_m=3.0)
                                         or (now_of - loop_state.last_onfoot_physics_poll) >= 12.0
                                     )
-                                    if need_phys and (
-                                        loop_state.last_onfoot_physics_zone != of_snap.zone
-                                        or (now_of - loop_state.last_onfoot_physics_poll) >= 2.5
+                                    phys_pending = bool(
+                                        cur_phys is None
+                                        and callable(getattr(reader, 'has_pending_humanoid_physics_grid', None))
+                                        and reader.has_pending_humanoid_physics_grid()
+                                    )
+                                    defer_new_phys = bool(
+                                        (not phys_pending)
+                                        and (turning_fast or (elevator_active and of_snap.zone == 'hangar'))
+                                    )
+                                    fail_pos = getattr(loop_state, 'last_onfoot_physics_fail_pos', None)
+                                    fail_mono = float(getattr(loop_state, 'last_onfoot_physics_fail_mono', 0.0) or 0.0)
+                                    p_cur = of_snap.pose.world_pos
+                                    if fail_pos is None or loop_state.last_onfoot_physics_zone != of_snap.zone:
+                                        moved_since_fail = True
+                                    else:
+                                        fdx = p_cur[0] - fail_pos[0]
+                                        fdy = p_cur[1] - fail_pos[1]
+                                        fdz = p_cur[2] - fail_pos[2]
+                                        moved_since_fail = (fdx * fdx + fdy * fdy + fdz * fdz) >= 1.0
+                                    fail_backoff = bool(
+                                        cur_phys is None
+                                        and not phys_pending
+                                        and fail_mono > 0.0
+                                        and not moved_since_fail
+                                        and (now_of - fail_mono) < 6.0
+                                    )
+                                    phys_retry_s = 0.25 if phys_pending else 2.5
+                                    if (
+                                        need_phys
+                                        and not defer_new_phys
+                                        and not fail_backoff
+                                        and (
+                                            loop_state.last_onfoot_physics_zone != of_snap.zone
+                                            or (now_of - loop_state.last_onfoot_physics_poll) >= phys_retry_s
+                                        )
                                     ):
-                                        loop_state.last_onfoot_physics_poll = now_of
-                                        loop_state.last_onfoot_physics_zone = of_snap.zone
                                         phys_fn = getattr(reader, 'read_humanoid_physics_grid', None)
                                         if callable(phys_fn):
                                             try:
@@ -169,14 +222,36 @@ class MonitorPollingMixin:
                                                     zone=of_snap.zone,
                                                     anchor_points_world=anchors,
                                                 )
+                                                t_phys1 = time.monotonic()
+                                                loop_state.last_onfoot_physics_poll = t_phys1
+                                                loop_state.last_onfoot_physics_zone = of_snap.zone
+                                                still_pending = bool(
+                                                    callable(getattr(reader, 'has_pending_humanoid_physics_grid', None))
+                                                    and reader.has_pending_humanoid_physics_grid()
+                                                )
                                                 with self._lock:
                                                     if pres is not None:
                                                         self._last_humanoid_physics_grid, self._last_humanoid_physics_grid_ns = pres
                                                     else:
                                                         self._last_humanoid_physics_grid = None
                                                         self._last_humanoid_physics_grid_ns = None
+                                                if pres is not None:
+                                                    loop_state.last_onfoot_physics_fail_mono = 0.0
+                                                    loop_state.last_onfoot_physics_fail_pos = None
+                                                    loop_state.last_onfoot_physics_was_pending = False
+                                                elif not still_pending:
+                                                    loop_state.last_onfoot_physics_fail_mono = t_phys1
+                                                    loop_state.last_onfoot_physics_fail_pos = of_snap.pose.world_pos
+                                                    loop_state.last_onfoot_physics_was_pending = False
+                                                else:
+                                                    loop_state.last_onfoot_physics_was_pending = True
                                             except Exception:
-                                                pass
+                                                t_phys1 = time.monotonic()
+                                                loop_state.last_onfoot_physics_poll = t_phys1
+                                                loop_state.last_onfoot_physics_zone = of_snap.zone
+                                                loop_state.last_onfoot_physics_fail_mono = t_phys1
+                                                loop_state.last_onfoot_physics_fail_pos = of_snap.pose.world_pos
+                                                loop_state.last_onfoot_physics_was_pending = False
                             elif not of_snap.on_foot:
                                 # Boarding/switching ships: drop cached Hangar physics grid so next disembark rebuilds fresh
                                 with self._lock:
@@ -184,6 +259,9 @@ class MonitorPollingMixin:
                                     self._last_humanoid_physics_grid = None
                                     self._last_humanoid_physics_grid_ns = None
                                 loop_state.last_onfoot_physics_zone = None
+                                loop_state.last_onfoot_physics_fail_mono = 0.0
+                                loop_state.last_onfoot_physics_fail_pos = None
+                                loop_state.last_onfoot_physics_was_pending = False
                                 if had_phys:
                                     inv_fn = getattr(reader, 'invalidate_humanoid_physics_grid', None)
                                     if callable(inv_fn):
