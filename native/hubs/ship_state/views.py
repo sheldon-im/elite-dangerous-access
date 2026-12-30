@@ -452,6 +452,52 @@ class ShipMiningView:
 
 
 @dataclass(frozen=True)
+class ShipBodyPhysicsView:
+    """Live 1-hop ``CruiseModeComponent`` + ``SpaceLocationComponent`` near-body physics.
+
+    ``direction_ruf`` is normalized to ship-local ``(right, up, forward)`` (``RUF``)
+    matching ``RadarSphere`` / ``CollisionSpatialSnapshot`` conventions.
+    """
+
+    captured_mono: float = 0.0
+    name: str = ''
+    distance_m: float | None = None
+    radius_m: float | None = None
+    is_planet: bool = False
+    is_star: bool = False
+    same_place: bool = False
+    direction_ruf: tuple[float, float, float] | None = None
+    body_id: int | None = None
+
+
+@dataclass(frozen=True)
+class NearbyBodyView:
+    """Star, planet, or moon from ``SensorSystem + 0xB40`` in ship-local ``RUF`` coordinates."""
+
+    body_id: int
+    name: str
+    kind: str
+    radius_m: float | None
+    distance_m: float
+    direction_ruf: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class NearbyRingView:
+    """Planetary ring from ``SensorSystem + 0xB40`` with ship-local ``RUF`` plane vectors."""
+
+    ring_id: int
+    parent_body_id: int
+    name: str
+    inner_m: float
+    outer_m: float
+    normal_ruf: tuple[float, float, float]
+    axis_ruf: tuple[float, float, float]
+    center_distance_m: float
+    center_dir_ruf: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
 class ShipStateSnapshot:
     """Unified read-only snapshot of all direct-memory ship & flight telemetry."""
 
@@ -473,6 +519,9 @@ class ShipStateSnapshot:
     nav_target: ShipNavTargetView | None = None
     ship_computer: ShipComputerView | None = None
     mining: ShipMiningView | None = None
+    body_physics: ShipBodyPhysicsView | None = None
+    nearby_bodies: tuple[NearbyBodyView, ...] = ()
+    nearby_rings: tuple[NearbyRingView, ...] = ()
     active_components: tuple[str, ...] = ()
 
     @property
@@ -595,6 +644,11 @@ class ShipStateSnapshot:
             'max_collectors': self.mining.max_collectors if self.mining is not None else 0,
             'active_prospectors': self.mining.active_prospectors if self.mining is not None else 0,
             'max_prospectors': self.mining.max_prospectors if self.mining is not None else 0,
+            'has_body_physics': bool(
+                self.body_physics is not None and (self.body_physics.is_planet or self.body_physics.is_star)
+            ),
+            'nearby_body_count': len(self.nearby_bodies),
+            'nearby_ring_count': len(self.nearby_rings),
             'active_components': list(self.active_components),
         }
 

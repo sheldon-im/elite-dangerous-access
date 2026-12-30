@@ -90,6 +90,7 @@ from .constants import (
     _spec_map_for_build,
     decode_cobra_xor_float,
 )
+from .body_physics_reader import read_body_physics
 from .mining_reader import read_ship_mining_view_in_packet
 from .views import (
     ShipAssistView,
@@ -275,6 +276,8 @@ class ShipTelemetryReaderMixin:
             'VesselAltitudeComponent',
             'ShipNightVision',
             'CockpitDataComponent',
+            'CruiseModeComponent',
+            'SpaceLocationComponent',
             'ShipMiningComponent',
             'DroneControlModuleComponent',
         )
@@ -741,6 +744,14 @@ class ShipTelemetryReaderMixin:
             specs=specs,
         )
 
+        body_physics_view = read_body_physics(
+            session,
+            build_id=str(build_id),
+            mb=mb,
+            read_verified=_read_verified,
+            now_mono=now_mono,
+        )
+
         active_components: tuple[str, ...] = ()
         if include_components:
             comp_map = self.pool_registry.resolve_active_components(
@@ -764,5 +775,6 @@ class ShipTelemetryReaderMixin:
             'nav_target': nav_target_view,
             'ship_computer': ship_computer_view,
             'mining': mining_view,
+            'body_physics': body_physics_view,
             'active_components': active_components,
         }

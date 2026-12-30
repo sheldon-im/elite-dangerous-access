@@ -12,6 +12,7 @@ from .bridges.docking import (
     read_docking_pad_state,
 )
 from .bridges.radar import read_radar_snapshot
+from .bridges.system_bodies import SystemBodiesCache, read_system_bodies
 from .bridges.radar_fusion import blip_sort_distance
 from .bridges.radar_models import (
     RadarBlip,
@@ -62,7 +63,10 @@ from .hub import ShipStateHub
 from .telemetry_reader import ShipTelemetryReaderMixin
 from .views import (
     LimpetControllerView,
+    NearbyBodyView,
+    NearbyRingView,
     ShipAssistView,
+    ShipBodyPhysicsView,
     ShipCargoView,
     ShipComputerView,
     ShipDefenceView,
@@ -111,11 +115,14 @@ __all__ = [
     'LT_TYPE_SURFACE_SETTLEMENT',
     'LT_TYPE_USS_SIGNAL',
     'LimpetControllerView',
+    'NearbyBodyView',
+    'NearbyRingView',
     'RadarBlip',
     'RadarBridgeCache',
     'RadarSnapshot',
     'RadarSphere',
     'ShipAssistView',
+    'ShipBodyPhysicsView',
     'ShipCargoView',
     'ShipComputerView',
     'ShipDefenceView',
@@ -130,6 +137,7 @@ __all__ = [
     'ShipStateHub',
     'ShipStateSnapshot',
     'ShipTelemetryReaderMixin',
+    'SystemBodiesCache',
     'blip_sort_distance',
     'classify_escape_direction',
     'compute_star_escape_vector',
@@ -147,5 +155,6 @@ __all__ = [
     'read_collision_spatial',
     'read_docking_pad_state',
     'read_radar_snapshot',
+    'read_system_bodies',
     'split_body_address',
 ]
