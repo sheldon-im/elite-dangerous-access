@@ -147,7 +147,11 @@ def read_dss_native_state(session: Any) -> DssNativeSnapshot | None:
 
         saa_obj = saa_slab + _FIRST
         saa_buf = session.read(saa_obj, _SAA_SIZE, base + pools[0], saa_slab, _FIRST + _SAA_SIZE)
-        if struct.unpack_from('<Q', saa_buf, 0)[0] != base + recipe.saa_activity_vtable_rva:
+        if (
+            not isinstance(saa_buf, (bytes, bytearray))
+            or len(saa_buf) < _SAA_SIZE
+            or struct.unpack_from('<Q', saa_buf, 0)[0] != base + recipe.saa_activity_vtable_rva
+        ):
             return None
 
         target_body_id = struct.unpack_from('<Q', saa_buf, _SAA_TARGET_BODY_ID)[0] or None
@@ -189,6 +193,8 @@ def read_dss_native_state(session: Any) -> DssNativeSnapshot | None:
                     probe_slab,
                     slab_span,
                 )
+                if not isinstance(pm_buf, (bytes, bytearray)) or len(pm_buf) < recipe.probe_mgr_slot_stride:
+                    return None
                 vt_ammo = struct.unpack_from('<Q', pm_buf, _PM_AMMO_VT)[0]
                 vt_saa = struct.unpack_from('<Q', pm_buf, _PM_SAACOMP_VT)[0]
                 if (
@@ -217,6 +223,8 @@ def read_dss_native_state(session: Any) -> DssNativeSnapshot | None:
                             cam_ptr,
                             _PM_CAMERA_READ_LEN,
                         )
+                        if not isinstance(cam_buf, (bytes, bytearray)) or len(cam_buf) <= _PM_CAMERA_SIDE:
+                            return None
                         side_byte = cam_buf[_PM_CAMERA_SIDE]
                         if side_byte in (0, 1):
                             planet_side = side_byte
@@ -237,7 +245,7 @@ def read_dss_native_state(session: Any) -> DssNativeSnapshot | None:
             'active_probes_count': active_probes_count,
         }
         failed = False
-    except (PacketAnchorChanged, NativeReadError, ValueError, struct.error):
+    except (PacketAnchorChanged, NativeReadError, ValueError, struct.error, IndexError):
         return None
     finally:
         packet_end = _finish_packet(session, discard_only=failed)

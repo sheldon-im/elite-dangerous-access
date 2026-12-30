@@ -32,6 +32,7 @@ class _FakeMemorySession:
         validated: bool = True,
         identity_verified_at_end: bool = True,
         end_raises: Exception | None = None,
+        allow_short_reads: bool = False,
     ):
         self.build_id = build_id
         self.module_base = module_base
@@ -41,6 +42,7 @@ class _FakeMemorySession:
         self._validated = validated
         self._identity_verified_at_end = identity_verified_at_end
         self._end_raises = end_raises
+        self._allow_short_reads = allow_short_reads
         self.begin_calls: list[tuple[tuple, dict]] = []
         self.end_retry_calls = 0
         self.end_calls = 0
@@ -85,7 +87,7 @@ class _FakeMemorySession:
 
     def read(self, addr, size, *_args):
         raw = self.mem.get(addr)
-        if raw is None or len(raw) < size:
+        if raw is None or (not self._allow_short_reads and len(raw) < size):
             raise ValueError(f'unmapped {hex(addr)} len={size}')
         return raw[:size]
 
@@ -235,6 +237,59 @@ class DssNativeReaderTests(unittest.TestCase):
         self.assertEqual(sess.begin_calls, [((48, 600), {})])
         self.assertEqual(sess.end_retry_calls, 1)
         self.assertEqual(sess.discard_calls, 0)
+
+    def test_truncated_reads_fail_closed_and_discard_packet(self) -> None:
+        base = 0x7FF670EA0000
+        saa_slab = 0x20000000
+        probe_slab = 0x21000000
+        cam_ptr = 0x22000000
+
+        # 1. Truncated SAAModeActivity buffer
+        sess_saa = _FakeMemorySession(module_base=base, allow_short_reads=True)
+        sess_saa.mod[RECIPE.saa_activity_pool_rva + 0x30] = struct.pack('<Q', saa_slab)
+        sess_saa.mod[RECIPE.probe_mgr_pool_rva + 0x30] = struct.pack('<Q', 0)
+        sess_saa.mem[saa_slab + 0x80] = struct.pack('<Q', base + RECIPE.saa_activity_vtable_rva)
+        self.assertIsNone(read_dss_native_state(sess_saa))
+        self.assertEqual(sess_saa.discard_calls, 1)
+        self.assertEqual(sess_saa.end_retry_calls, 0)
+
+        # 2. Truncated ProbeMgr buffer
+        sess_pm = _FakeMemorySession(module_base=base, allow_short_reads=True)
+        sess_pm.mod[RECIPE.saa_activity_pool_rva + 0x30] = struct.pack('<Q', saa_slab)
+        sess_pm.mod[RECIPE.probe_mgr_pool_rva + 0x30] = struct.pack('<Q', probe_slab)
+        saa_buf = bytearray(0x130)
+        struct.pack_into('<Q', saa_buf, 0x00, base + RECIPE.saa_activity_vtable_rva)
+        sess_pm.mem[saa_slab + 0x80] = bytes(saa_buf)
+        for i in range(RECIPE.probe_mgr_slot_count):
+            addr = probe_slab + 0x80 + i * RECIPE.probe_mgr_slot_stride
+            if i == 0:
+                sess_pm.mem[addr] = struct.pack('<Q', base + RECIPE.probe_mgr_vtable_rva)
+            else:
+                sess_pm.mem[addr] = struct.pack('<Q', addr + RECIPE.probe_mgr_slot_stride)
+        self.assertIsNone(read_dss_native_state(sess_pm))
+        self.assertEqual(sess_pm.discard_calls, 1)
+        self.assertEqual(sess_pm.end_retry_calls, 0)
+
+        # 3. Truncated camera buffer (len <= _PM_CAMERA_SIDE)
+        sess_cam = _FakeMemorySession(module_base=base, allow_short_reads=True)
+        sess_cam.mod[RECIPE.saa_activity_pool_rva + 0x30] = struct.pack('<Q', saa_slab)
+        sess_cam.mod[RECIPE.probe_mgr_pool_rva + 0x30] = struct.pack('<Q', probe_slab)
+        sess_cam.mem[saa_slab + 0x80] = bytes(saa_buf)
+        for i in range(RECIPE.probe_mgr_slot_count):
+            addr = probe_slab + 0x80 + i * RECIPE.probe_mgr_slot_stride
+            if i == 0:
+                pm = bytearray(RECIPE.probe_mgr_slot_stride)
+                struct.pack_into('<Q', pm, 0x00, base + RECIPE.probe_mgr_vtable_rva)
+                struct.pack_into('<Q', pm, 0x70, base + RECIPE.probe_mgr_ammo_vtable_rva)
+                struct.pack_into('<Q', pm, 0xA8, base + RECIPE.probe_mgr_saacomp_vtable_rva)
+                struct.pack_into('<Q', pm, 0x608, cam_ptr)
+                sess_cam.mem[addr] = bytes(pm)
+            else:
+                sess_cam.mem[addr] = struct.pack('<Q', addr + RECIPE.probe_mgr_slot_stride)
+        sess_cam.mem[cam_ptr] = b'\x00' * 0x10
+        self.assertIsNone(read_dss_native_state(sess_cam))
+        self.assertEqual(sess_cam.discard_calls, 1)
+        self.assertEqual(sess_cam.end_retry_calls, 0)
 
 
 if __name__ == '__main__':

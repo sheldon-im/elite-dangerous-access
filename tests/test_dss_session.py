@@ -263,6 +263,60 @@ class DssSessionTests(unittest.TestCase):
                 self.assertEqual(guide.state()['status_kind'], 'too_fast')
                 self.assertEqual(guide.state()['remaining_probes'], 3)
 
+    def test_inactive_snapshots_do_not_activate_guide_in_both_languages(self) -> None:
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang):
+                i18n.set_language(lang)
+                audio = _FakeAudio()
+                guide = DssSessionGuide(audio=audio, clock=_FakeClock(10.0))
+                sil_0 = audio.silenced
+                self.assertEqual(guide.update(None, SaaHudSnapshot(active=False)), [])
+                self.assertFalse(guide.state()['active'])
+                self.assertGreater(audio.silenced, sil_0)
+
+                self.assertEqual(
+                    guide.update(DssNativeSnapshot(active=False), SaaHudSnapshot(active=False)),
+                    [],
+                )
+                self.assertFalse(guide.state()['active'])
+
+                self.assertEqual(guide.update(DssNativeSnapshot(active=False), None), [])
+                self.assertFalse(guide.state()['active'])
+
+    def test_non_finite_target_dot_fails_closed_in_both_languages(self) -> None:
+        center = ProbePatternTarget('앞면 중앙', 'front center', 0.0, 0.0, 'front')
+        for bad_kwargs in (
+            {'target_dot_x_px': float('nan'), 'target_dot_y_px': 0.0},
+            {'target_dot_x_px': 0.0, 'target_dot_y_px': float('inf')},
+            {'target_dot_x_px': 10.0, 'target_dot_y_px': 20.0, 'target_dot_dist_px': float('nan')},
+        ):
+            hud_bad = SaaHudSnapshot(
+                active=True,
+                target_dot_visible=True,
+                tick_distances_px=LIVE_TICKS,
+                **bad_kwargs,
+            )
+            self.assertIsNone(compute_dss_aim_error(hud_bad, center))
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang):
+                i18n.set_language(lang)
+                audio = _FakeAudio()
+                guide = DssSessionGuide(audio=audio, clock=_FakeClock(10.0))
+                hud_nan = SaaHudSnapshot(
+                    active=True,
+                    target_name='Body A',
+                    target_dot_visible=True,
+                    target_dot_x_px=float('nan'),
+                    target_dot_y_px=0.0,
+                    tick_distances_px=LIVE_TICKS,
+                )
+                ev = dict(guide.update(None, hud_nan))
+                self.assertNotIn('dss:locked', ev)
+                self.assertFalse(guide.state()['locked'])
+                self.assertFalse(audio.aims)
+                self.assertGreater(audio.silenced, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

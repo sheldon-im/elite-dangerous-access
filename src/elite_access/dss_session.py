@@ -195,6 +195,10 @@ class DssSessionAim:
     direction_text: str
 
 
+def _is_finite_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+
+
 def compute_dss_aim_error(
     hud_snap: Any,
     target: ProbePatternTarget,
@@ -214,6 +218,8 @@ def compute_dss_aim_error(
     dot_dist = getattr(hud_snap, 'target_dot_dist_px', None)
     ticks = getattr(hud_snap, 'tick_distances_px', ()) or ()
     dot_vis = getattr(hud_snap, 'target_dot_visible', None)
+    raw_screen_ang = getattr(hud_snap, 'screen_angle_deg', None)
+    screen_ang = float(raw_screen_ang) if _is_finite_number(raw_screen_ang) else None
 
     ring_hit = (angle_kind == 'ring')
     is_miss = (angle_kind == 'miss')
@@ -224,7 +230,7 @@ def compute_dss_aim_error(
             err_right_px=0.0,
             err_up_px=0.0,
             cur_incidence_deg=None,
-            cur_screen_angle_deg=getattr(hud_snap, 'screen_angle_deg', None),
+            cur_screen_angle_deg=screen_ang,
             is_ring=True,
             is_miss=False,
             locked=True,
@@ -234,18 +240,27 @@ def compute_dss_aim_error(
             direction_text=pick('고리 조준 정렬', 'Ring aimed'),
         )
 
-    if dot_vis is False or dot_x is None or dot_y is None:
+    if dot_vis is False or not _is_finite_number(dot_x) or not _is_finite_number(dot_y):
+        return None
+    if dot_dist is not None and not _is_finite_number(dot_dist):
         return None
 
+    dot_x = float(dot_x)
+    dot_y = float(dot_y)
     if dot_dist is None:
         dot_dist = math.hypot(dot_x, dot_y)
+        if not math.isfinite(dot_dist):
+            return None
+    else:
+        dot_dist = float(dot_dist)
 
     # Current incidence angle from HUD text when available, else interpolated from tick distances.
-    cur_inc = getattr(hud_snap, 'angle_deg', None) if angle_kind == 'angle' else None
+    raw_inc = getattr(hud_snap, 'angle_deg', None) if angle_kind == 'angle' else None
+    cur_inc = float(raw_inc) if _is_finite_number(raw_inc) else None
     if cur_inc is None:
         cur_inc = interpolate_incidence_deg(dot_dist, ticks)
 
-    cur_ang = getattr(hud_snap, 'screen_angle_deg', None)
+    cur_ang = screen_ang
     if cur_ang is None and dot_dist > 1e-6:
         cur_ang = (math.degrees(math.atan2(dot_x, -dot_y)) % 360.0)
 
@@ -457,10 +472,14 @@ class DssSessionGuide:
         dashboard_open: bool = False,
         foreground: bool = True,
     ) -> list[tuple[str, str]]:
-        if self._closed or (native_snap is None and hud_snap is None):
+        native_active = bool(getattr(native_snap, 'active', False))
+        hud_active = bool(getattr(hud_snap, 'active', False))
+        if self._closed or not (native_active or hud_active):
             self.silence()
             return []
 
+        native_snap = native_snap if native_active else None
+        hud_snap = hud_snap if hud_active else None
         self._last_native = native_snap
         self._last_hud = hud_snap
         said: list[tuple[str, str]] = []
