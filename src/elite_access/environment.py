@@ -356,9 +356,11 @@ def read_bindings(directory: Path | None = None, install_root: Path | None = Non
     preset_file = selector if selector.is_file() else directory / 'StartPreset.start'
     contexts = ('general', 'ship', 'srv', 'on_foot')
     empty = {context: {} for context in contexts}
+    default_mouse_look = {'x_mode': '', 'y_mode': '', 'sensitivity': 3.0}
     if not preset_file.is_file():
         return {'confirmed': False, 'reason': 'StartPreset selector missing', 'presets': [],
-                'actions': {}, 'actions_by_context': empty, 'files': [], 'unresolved_presets': []}
+                'actions': {}, 'actions_by_context': empty, 'files': [], 'unresolved_presets': [],
+                'on_foot_mouse_look': dict(default_mouse_look)}
     selector_bytes = preset_file.read_bytes()
     # Interior empty lines have positional meaning; dropping them shifts the
     # following contexts onto the wrong controls.
@@ -368,9 +370,10 @@ def read_bindings(directory: Path | None = None, install_root: Path | None = Non
     if len(presets) not in (1, 4) or any(not preset for preset in presets):
         return {'confirmed': False, 'reason': 'Expected one or four nonempty preset slots',
                 'presets': presets, 'actions': {}, 'actions_by_context': empty, 'files': [],
-                'unresolved_presets': presets}
+                'unresolved_presets': presets, 'on_foot_mouse_look': dict(default_mouse_look)}
     selected = dict(zip(contexts, presets if len(presets) == 4 else presets * 4))
     actions_by_preset: dict[str, dict[str, list[dict]]] = {}
+    mouse_look_by_preset: dict[str, dict] = {}
     files = []
     missing = []
     errors = {}
@@ -419,11 +422,25 @@ def read_bindings(directory: Path | None = None, install_root: Path | None = Non
             if entries:
                 actions[action.tag] = entries
         actions_by_preset[preset] = actions
+        mx_el = tree.find('MouseHumanoidXMode')
+        my_el = tree.find('MouseHumanoidYMode')
+        ms_el = tree.find('MouseHumanoidSensitivity')
+        try:
+            sens_val = float(ms_el.get('Value', '3.0')) if ms_el is not None else 3.0
+        except (TypeError, ValueError):
+            sens_val = 3.0
+        mouse_look_by_preset[preset] = {
+            'x_mode': (mx_el.get('Value', '') if mx_el is not None else '') or '',
+            'y_mode': (my_el.get('Value', '') if my_el is not None else '') or '',
+            'sensitivity': sens_val if 0.1 <= sens_val <= 20.0 else 3.0,
+        }
     actions_by_context = {context: actions_by_preset.get(preset, {}) for context, preset in selected.items()}
+    on_foot_mouse = mouse_look_by_preset.get(selected['on_foot'], dict(default_mouse_look))
     return {'confirmed': bool(files) and not missing, 'presets': presets, 'files': files,
             'preset_file': str(preset_file.resolve()), 'preset_file_sha256': hashlib.sha256(selector_bytes).hexdigest(),
             'preset_by_context': selected, 'unresolved_presets': missing, 'errors': errors,
-            'actions': actions_by_context['general'], 'actions_by_context': actions_by_context}
+            'actions': actions_by_context['general'], 'actions_by_context': actions_by_context,
+            'on_foot_mouse_look': on_foot_mouse}
 
 
 def bindings_unchanged(bindings: dict) -> bool:
