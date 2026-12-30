@@ -17,6 +17,13 @@ if TYPE_CHECKING:
         sanitize_native_label,
         split_body_address,
     )
+    from .dss_reader import (
+        DssNativeSnapshot,
+        DssRecipe,
+        KNOWN_DSS_RECIPES_BY_BUILD,
+        decode_xor_float,
+        read_dss_native_state,
+    )
     from .fss_reader import (
         FssRecipe,
         FssScreen,
@@ -58,6 +65,11 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     'classify_space_zone': ('.constants', 'classify_space_zone'),
     'sanitize_native_label': ('.constants', 'sanitize_native_label'),
     'split_body_address': ('.constants', 'split_body_address'),
+    'DssNativeSnapshot': ('.dss_reader', 'DssNativeSnapshot'),
+    'DssRecipe': ('.dss_reader', 'DssRecipe'),
+    'KNOWN_DSS_RECIPES_BY_BUILD': ('.dss_reader', 'KNOWN_DSS_RECIPES_BY_BUILD'),
+    'decode_xor_float': ('.dss_reader', 'decode_xor_float'),
+    'read_dss_native_state': ('.dss_reader', 'read_dss_native_state'),
     'FssRecipe': ('.fss_reader', 'FssRecipe'),
     'FssScreen': ('.fss_reader', 'FssScreen'),
     'FssSignal': ('.fss_reader', 'FssSignal'),
@@ -97,6 +109,11 @@ __all__ = [
     'sanitize_native_label',
     'split_body_address',
     'UniverseHub',
+    'DssNativeSnapshot',
+    'DssRecipe',
+    'KNOWN_DSS_RECIPES_BY_BUILD',
+    'decode_xor_float',
+    'read_dss_native_state',
     'FssRecipe',
     'FssScreen',
     'FssSignal',

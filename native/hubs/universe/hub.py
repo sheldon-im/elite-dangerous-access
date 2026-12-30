@@ -26,6 +26,10 @@ from .constants import (
     UniverseBuildRecipe,
     classify_space_zone,
 )
+from .dss_reader import (
+    DssNativeSnapshot,
+    read_dss_native_state,
+)
 from .fss_reader import (
     FssScreen,
     FssSignals,
@@ -97,6 +101,10 @@ class UniverseHub:
         if snapshot is None or not with_text:
             return snapshot, None
         return snapshot, self.fss_screen.read_text(session)
+
+    def read_dss(self, session) -> DssNativeSnapshot | None:
+        """Read Detailed Surface Scanner native state from SAAModeActivity and ProbeMgr pools."""
+        return read_dss_native_state(session)
 
     def _ensure_identity(
         self,
