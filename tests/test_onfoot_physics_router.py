@@ -558,6 +558,55 @@ class OnFootPhysicsRouterTests(unittest.TestCase):
         self.assertAlmostEqual(gc_pt[0], -6.0, delta=0.6)
         self.assertLessEqual(gc_pt[2], 120.0)
 
+    def test_build_hangar_frame_fails_closed_on_nonfinite_inputs_ko_en(self) -> None:
+        from elite_access.onfoot_hangar_router import build_hangar_frame, compute_hangar_guidance
+
+        pose_ok = OnFootPlayerPose(
+            world_pos=(0.0, 0.0, 10.0), right=(1.0, 0.0, 0.0), up=(0.0, 1.0, 0.0), forward=(0.0, 0.0, 1.0),
+        )
+        lift1 = _make_target('lift:1', 'elevator', 'hangar_turbolift', '1', (-4.0, 2.0, 60.0), pose_ok)
+        lift2 = _make_target('lift:2', 'elevator', 'hangar_turbolift', '2', (4.0, 2.0, 60.0), pose_ok)
+        ring_ok = _make_target('ship:own', 'ship', 'ship_boarding', 'Ship', (0.0, 0.0, 0.0), pose_ok)
+
+        for lang in ('ko', 'en'):
+            with use_language(lang):
+                # Valid inputs build a finite HangarFrame
+                snap_ok = HumanoidStateSnapshot(
+                    on_foot=True, zone='hangar', pose=pose_ok,
+                    targets=(lift1, lift2, ring_ok), own_ship_hull_pos=(0.0, 3.0, -5.0),
+                )
+                frame_ok = build_hangar_frame(snap_ok)
+                self.assertIsNotNone(frame_ok)
+
+                # NaN / Inf own_ship_hull_pos -> None
+                for bad in ((float('nan'), 3.0, -5.0), (0.0, float('inf'), -5.0)):
+                    snap_bad_hull = HumanoidStateSnapshot(
+                        on_foot=True, zone='hangar', pose=pose_ok,
+                        targets=(lift1, lift2, ring_ok), own_ship_hull_pos=bad,
+                    )
+                    self.assertIsNone(build_hangar_frame(snap_bad_hull))
+                    self.assertIsNone(compute_hangar_guidance(snap_bad_hull, lift1))
+
+                # NaN / Inf ring_world -> None
+                ring_bad = OnFootTarget(
+                    target_id='ship:own', category='ship', kind='ship_boarding', name='Ship',
+                    world_pos=(float('nan'), 0.0, 0.0), distance_m=10.0, has_exact_3d=True,
+                )
+                snap_bad_ring = HumanoidStateSnapshot(
+                    on_foot=True, zone='hangar', pose=pose_ok, targets=(lift1, lift2, ring_bad),
+                )
+                self.assertIsNone(build_hangar_frame(snap_bad_ring))
+
+                # NaN / Inf lift_pts -> None
+                lift_bad = OnFootTarget(
+                    target_id='lift:bad', category='elevator', kind='hangar_turbolift', name='3',
+                    world_pos=(0.0, float('-inf'), 60.0), distance_m=50.0, has_exact_3d=True,
+                )
+                snap_bad_lift = HumanoidStateSnapshot(
+                    on_foot=True, zone='hangar', pose=pose_ok, targets=(lift1, lift_bad, ring_ok),
+                )
+                self.assertIsNone(build_hangar_frame(snap_bad_lift))
+
 
 if __name__ == '__main__':
     unittest.main()

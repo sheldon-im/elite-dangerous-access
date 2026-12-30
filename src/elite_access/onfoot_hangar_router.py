@@ -53,6 +53,10 @@ def _vec_len(v: tuple[float, float, float]) -> float:
     return math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
 
 
+def _is_finite_vec3(v: tuple[float, float, float] | None) -> bool:
+    return v is not None and len(v) == 3 and all(math.isfinite(c) for c in v)
+
+
 @dataclass(frozen=True)
 class HangarFrame:
     """Rotation-invariant Hangar coordinate frame derived strictly from live 3D entities."""
@@ -92,11 +96,16 @@ def build_hangar_frame(snapshot: HumanoidStateSnapshot | None) -> HangarFrame | 
     if not lifts:
         return None
 
+    if not _is_finite_vec3(snapshot.pose.world_pos) or not _is_finite_vec3(snapshot.pose.up):
+        return None
+
     up = _vec_norm(snapshot.pose.up)
     if up is None:
         return None
 
     lift_pts = [t.world_pos for t in lifts if t.world_pos is not None]
+    if any(not _is_finite_vec3(p) for p in lift_pts):
+        return None
     lc = (
         sum(p[0] for p in lift_pts) / len(lift_pts),
         sum(p[1] for p in lift_pts) / len(lift_pts),
@@ -105,9 +114,15 @@ def build_hangar_frame(snapshot: HumanoidStateSnapshot | None) -> HangarFrame | 
 
     ship_tgts = [t for t in snapshot.targets if t.category == 'ship' and t.world_pos is not None]
     ring_world = next((t.world_pos for t in ship_tgts if t.kind == 'ship_boarding'), None)
+    if ring_world is not None and not _is_finite_vec3(ring_world):
+        return None
     hull_world = snapshot.own_ship_hull_pos
+    if hull_world is not None and not _is_finite_vec3(hull_world):
+        return None
     if hull_world is None and ship_tgts:
         hull_world = ship_tgts[0].world_pos
+        if not _is_finite_vec3(hull_world):
+            return None
 
     # Choose horizontal deck floor reference (boarding ring sits right at floor level Y=0)
     floor_ref = ring_world if ring_world is not None else snapshot.pose.world_pos
@@ -178,6 +193,14 @@ def build_hangar_frame(snapshot: HumanoidStateSnapshot | None) -> HangarFrame | 
     bank_hw = max((abs(_to_h(p)[0]) for p in lift_pts), default=4.0)
     hull_h = _to_h(hull_world) if hull_world is not None else None
     ring_h = _to_h(ring_world) if ring_world is not None else None
+    if (
+        not _is_finite_vec3(origin)
+        or not _is_finite_vec3(right)
+        or not _is_finite_vec3(fwd)
+        or not _is_finite_vec3(lc_h)
+        or not math.isfinite(bank_hw)
+    ):
+        return None
 
     return HangarFrame(
         origin_world=origin,

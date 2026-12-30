@@ -181,7 +181,7 @@ class OnFootMonitor:
         self._locomotion = OnFootLocomotionTracker(clock=self._clock)
         self._last_zone: str | None = None
         self._last_prompt_sig: tuple[str, str, str, bool] | None = None
-        self._last_prompt_mono: float = 0.0
+        self._last_prompt_mono: float = -1000.0
         self._held_prompt: OnFootInteractionPrompt | None = None
         self._held_prompt_mono: float = 0.0
         self._held_prompt_pos: tuple[float, float, float] | None = None
@@ -192,15 +192,15 @@ class OnFootMonitor:
         self._last_subtitle: str = ''
         self._pitch_off_since: float | None = None
         self._pitch_alerted: bool = False
-        self._last_pitch_alert_mono: float = 0.0
+        self._last_pitch_alert_mono: float = -1000.0
         self._move_anchor_pos: tuple[float, float, float] | None = None
         self._move_anchor_mono: float | None = None
         self._stuck_alerted: bool = False
-        self._last_stuck_alert_mono: float = 0.0
+        self._last_stuck_alert_mono: float = -1000.0
         self._close_target_id: str | None = None
         self._close_last_kind: str = ''
         self._close_last_az: float | None = None
-        self._close_last_mono: float = 0.0
+        self._close_last_mono: float = -1000.0
         self._close_prompt_seen: bool = False
 
     def is_moving_forward(self) -> bool:
@@ -216,7 +216,7 @@ class OnFootMonitor:
         self._locomotion.reset()
         self._last_zone = None
         self._last_prompt_sig = None
-        self._last_prompt_mono = 0.0
+        self._last_prompt_mono = -1000.0
         self._held_prompt = None
         self._held_prompt_mono = 0.0
         self._held_prompt_pos = None
@@ -227,15 +227,15 @@ class OnFootMonitor:
         self._last_subtitle = ''
         self._pitch_off_since = None
         self._pitch_alerted = False
-        self._last_pitch_alert_mono = 0.0
+        self._last_pitch_alert_mono = -1000.0
         self._move_anchor_pos = None
         self._move_anchor_mono = None
         self._stuck_alerted = False
-        self._last_stuck_alert_mono = 0.0
+        self._last_stuck_alert_mono = -1000.0
         self._close_target_id = None
         self._close_last_kind = ''
         self._close_last_az = None
-        self._close_last_mono = 0.0
+        self._close_last_mono = -1000.0
         self._close_prompt_seen = False
 
     def resolve_floor_relation(self, target: OnFootTarget | None, *, zone: str = '') -> str:
@@ -381,7 +381,7 @@ class OnFootMonitor:
             self._close_target_id = tracked_target.target_id
             self._close_last_kind = ''
             self._close_last_az = None
-            self._close_last_mono = 0.0
+            self._close_last_mono = -1000.0
             self._close_prompt_seen = False
 
         if prompt_in_range:
@@ -497,7 +497,7 @@ class OnFootMonitor:
             and self._close_last_az is not None
             and abs(((az - self._close_last_az + 180.0) % 360.0) - 180.0) >= CLOSE_GUIDE_ANGLE_CHANGE_DEG
         )
-        if self._close_last_mono > 0.0:
+        if self._close_last_mono > -999.0:
             min_cd = CLOSE_GUIDE_TURN_UPDATE_S if big_turn_progress else CLOSE_GUIDE_COOLDOWN_S
             if elapsed < min_cd:
                 return ''
@@ -543,7 +543,7 @@ class OnFootMonitor:
             self._last_ship_ring_ready = False
             self._close_target_id = None
             self._close_last_kind = ''
-            self._close_last_mono = 0.0
+            self._close_last_mono = -1000.0
             self._close_prompt_seen = False
             zmsg = self._format_zone_transition(cur_zone, lang=lang)
             if zmsg:

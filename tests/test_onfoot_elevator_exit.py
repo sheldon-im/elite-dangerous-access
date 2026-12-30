@@ -774,6 +774,56 @@ class ElevatorExitAndStairTests(unittest.TestCase):
         prov._poll_cockpit_monitors(rdr, ls, cfg, True)
         self.assertEqual(rdr.phys_calls, 2)  # retries immediately after moving >= 1m!
 
+    def test_same_zone_vertical_indoor_elevator_triggers_exit_and_airlock_ignored(self) -> None:
+        from elite_access.i18n import use_language
+
+        for lang in ('ko', 'en'):
+            with use_language(lang):
+                now = [100.0]
+                guide = ElevatorExitGuide(clock=lambda: now[0])
+                lift_bot = OnFootTarget(
+                    target_id='lift:v1', category='elevator', kind='concourse_turbolift', name='1',
+                    world_pos=(0.0, 0.0, 3.0), distance_m=3.0, has_exact_3d=True,
+                )
+                lift_top = OnFootTarget(
+                    target_id='lift:v1', category='elevator', kind='concourse_turbolift', name='1',
+                    world_pos=(0.0, 9.0, 3.0), distance_m=3.0, has_exact_3d=True,
+                )
+                other = OnFootTarget(
+                    target_id='term:1', category='terminal', kind='concourse_terminal', name='Terminal',
+                    world_pos=(0.0, 9.0, -5.0), distance_m=8.0, has_exact_3d=True,
+                )
+                guide.update(
+                    HumanoidStateSnapshot(on_foot=True, zone='station_interior', pose=_pose(pos=(0.0, 0.0, 0.0)), targets=(lift_bot,)),
+                    menu_open=False, foreground=True, scanner_beacon_enabled=False, lang=lang,
+                )
+                # Pure vertical indoor elevator jump: 0.2m horizontal, 9.0m vertical
+                now[0] += 1.0
+                snap_up = HumanoidStateSnapshot(
+                    on_foot=True, zone='station_interior', pose=_pose(pos=(0.2, 9.0, 0.0)), targets=(lift_top, other),
+                )
+                u_wait = guide.update(snap_up, menu_open=False, foreground=True, scanner_beacon_enabled=False, lang=lang)
+                self.assertFalse(u_wait.active)
+
+                now[0] += 1.6
+                u_act = guide.update(snap_up, menu_open=False, foreground=True, scanner_beacon_enabled=False, lang=lang)
+                self.assertTrue(u_act.active)
+                self.assertIn('출구' if lang == 'ko' else 'Exit', u_act.message)
+
+                # Surface airlock transition (planet_exterior -> planet_interior) must NOT trigger elevator exit
+                airlock_guide = ElevatorExitGuide(clock=lambda: now[0])
+                airlock_guide.update(
+                    HumanoidStateSnapshot(on_foot=True, zone='planet_exterior', pose=_pose(pos=(0.0, 0.0, 0.0))),
+                    menu_open=False, foreground=True, scanner_beacon_enabled=False, lang=lang,
+                )
+                now[0] += 1.0
+                u_airlock = airlock_guide.update(
+                    HumanoidStateSnapshot(on_foot=True, zone='planet_interior', pose=_pose(pos=(0.0, 0.0, 3.0)), targets=(other,)),
+                    menu_open=False, foreground=True, scanner_beacon_enabled=False, lang=lang,
+                )
+                self.assertFalse(u_airlock.active)
+                self.assertEqual(u_airlock.message, '')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -29,7 +29,10 @@ _DEFAULT_SAFETY_RADIUS_M = 0.52
 
 
 def _wrap_deg(deg: float) -> float:
-    return ((float(deg) + 180.0) % 360.0) - 180.0
+    val = float(deg)
+    if -180.0 < val <= 180.0:
+        return val
+    return ((val + 180.0) % 360.0) - 180.0
 
 
 def _dist_xz(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
@@ -314,8 +317,10 @@ def compute_visibility_wedge_navmesh(
     comp_id: int | None = None,
     extra_obs_local: tuple[tuple[float, float, float, float], ...] = (),
     safety_radius_m: float = _DEFAULT_SAFETY_RADIUS_M,
-) -> WedgeGuidanceResult:
+) -> WedgeGuidanceResult | None:
     """Compute furthest visible same-floor NavMesh target and Chebyshev Center safe wedge."""
+    if not rem_local:
+        return None
     from .onfoot_guidance import is_segment_walkable_in_graph
 
     first_wp = rem_local[0]
@@ -448,8 +453,10 @@ def compute_visibility_wedge_polyline(
     segment_ok_fn: Callable[[tuple[float, float, float], tuple[float, float, float]], bool] | None = None,
     lateral_clear_m: float = 1.2,
     safety_radius_m: float = _DEFAULT_SAFETY_RADIUS_M,
-) -> WedgeGuidanceResult:
+) -> WedgeGuidanceResult | None:
     """Compute furthest visible waypoint and Chebyshev Center wedge in arbitrary tilted world space."""
+    if not waypoints_world:
+        return None
     up = _vnorm(up_vec or pose.up) or (0.0, 1.0, 0.0)
     first_wp = waypoints_world[0]
 
@@ -581,13 +588,13 @@ class WalkHoldWedgeState:
         abs_az = abs(_wrap_deg(az_deg))
         acq = max(1.0, float(acquire_deg))
         if not self._locked:
-            if abs_az <= acq:
+            if abs_az <= acq + 1e-9:
                 self._locked = True
                 return True, True
             return False, False
 
         hold_limit = max(acq + 2.0, min(14.0, max(5.5, float(wedge_half_width_deg) - 2.0)))
-        if abs_az > hold_limit:
+        if abs_az > hold_limit + 1e-9:
             self._locked = False
             return False, False
 

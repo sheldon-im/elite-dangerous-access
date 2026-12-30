@@ -820,6 +820,63 @@ class OnFootMonitorAndDashboardTests(unittest.TestCase):
         self.assertEqual(payload['acq_deg'], 2.8)
         self.assertEqual(len(payload['pos']), 3)
 
+    def test_initial_alerts_fire_when_clock_starts_near_zero_ko_en(self) -> None:
+        for lang in ('ko', 'en'):
+            with use_language(lang):
+                now = [0.0]
+                held = [False]
+                mon = OnFootMonitor(clock=lambda: now[0], movement_key_held_fn=lambda: held[0])
+
+                # 1. Close-range assist fires immediately at t=0.0 and respects cooldown at t=0.5
+                tgt = OnFootTarget(
+                    target_id='term:1', category='terminal', kind='concourse_terminal', name='Terminal',
+                    distance_m=2.2, azimuth_deg=30.0, floor_delta_m=0.0,
+                )
+                ev_close = mon.update(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose(pitch=0.0)),
+                    tracked_target=tgt,
+                    lang=lang,
+                )
+                self.assertEqual(len(ev_close.messages), 1)
+                self.assertIn('30', ev_close.messages[0])
+
+                now[0] = 0.5
+                ev_cd = mon.update(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose(pitch=0.0)),
+                    tracked_target=tgt,
+                    lang=lang,
+                )
+                self.assertEqual(ev_cd.messages, ())
+
+                # 2. Initial proximity [E] prompt fires immediately near t=0.0
+                prompt = OnFootInteractionPrompt(
+                    object_name='Terminal', action_text='Interact', binding_text='[E]', in_interact_range=True,
+                )
+                ev_prompt = mon.update(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose(pitch=0.0), interaction_prompt=prompt),
+                    tracked_target=tgt,
+                    lang=lang,
+                )
+                self.assertTrue(ev_prompt.play_arrival_cue)
+                self.assertEqual(ev_prompt.messages, ('Terminal, Interact [E]',))
+
+                # 3. Reset at t=0.6 still lets initial pitch & stuck alerts fire immediately after hold windows
+                mon.reset()
+                now[0] = 0.6
+                held[0] = True
+                mon.update(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose(pos=(1.0, 0.0, 1.0), pitch=25.0)),
+                    lang=lang,
+                )
+                now[0] = 1.6
+                ev_alerts = mon.update(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose(pos=(1.01, 0.0, 1.0), pitch=25.0)),
+                    lang=lang,
+                )
+                self.assertEqual(len(ev_alerts.messages), 2)
+                self.assertTrue(any('25' in m for m in ev_alerts.messages))
+                self.assertTrue(any(('막혔' if lang == 'ko' else 'Blocked') in m for m in ev_alerts.messages))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -469,8 +469,13 @@ class ElevatorExitGuide:
                     self._pending_wait_zone_settle = False
                     self._active = False
                     self._entry.cancel()
-            elif self._last_pos is not None and not recently_activated:
-                jump_m = _dist_horiz_world(self._last_pos, pose.world_pos, pose.up)
+            elif (
+                self._last_pos is not None
+                and not recently_activated
+                and all(math.isfinite(c) for c in self._last_pos)
+                and all(math.isfinite(c) for c in pose.world_pos)
+            ):
+                jump_m = math.dist(self._last_pos, pose.world_pos)
                 near_lift = any(
                     tgt.category == 'elevator' and tgt.distance_m <= _NEAR_ELEVATOR_MAX_M
                     for tgt in snapshot.targets

@@ -392,6 +392,32 @@ class OnFootWedgeTests(unittest.TestCase):
         assert fwd_m is not None
         self.assertGreaterEqual(fwd_m, 3.0)
 
+    def test_empty_waypoints_safe_fallback_and_acquire_float_tolerance_ko_en(self) -> None:
+        from elite_access.i18n import use_language
+
+        graph = _make_corridor_graph()
+        wall_idx = get_navmesh_wall_index(graph)
+        pose = _pose(0.0, 0.0, 0.0)
+        for lang in ('ko', 'en'):
+            with use_language(lang):
+                self.assertIsNone(
+                    compute_visibility_wedge_navmesh(graph, wall_idx, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), pose, []),
+                )
+                self.assertIsNone(
+                    compute_visibility_wedge_polyline(pose.world_pos, pose, ()),
+                )
+
+                wh = WalkHoldWedgeState()
+                self.assertEqual(
+                    wh.update(target_id='t1', az_deg=2.8, acquire_deg=2.8, wedge_half_width_deg=6.0),
+                    (True, True),
+                )
+                wh2 = WalkHoldWedgeState()
+                self.assertEqual(
+                    wh2.update(target_id='t2', az_deg=362.8, acquire_deg=2.8, wedge_half_width_deg=6.0),
+                    (True, True),
+                )
+
 
 if __name__ == '__main__':
     unittest.main()

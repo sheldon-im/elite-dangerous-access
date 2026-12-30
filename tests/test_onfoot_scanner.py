@@ -388,6 +388,15 @@ class OnFootScannerTests(unittest.TestCase):
                 prov.set_onfoot_monitoring(True, interval_s=0.030)
                 self.assertAlmostEqual(prov._onfoot_monitor_interval_s, 0.035, places=4)
 
+    def test_format_relative_direction_handles_nonfinite_and_invalid_inputs_ko_en(self) -> None:
+        from elite_access.onfoot_scanner import format_relative_direction
+
+        for lang, expected in (('ko', '정면'), ('en', 'straight ahead')):
+            with use_language(lang):
+                for bad in (float('nan'), float('inf'), float('-inf'), None, 'bad', True):
+                    self.assertEqual(format_relative_direction(bad, lang=lang), expected)  # type: ignore[arg-type]
+                self.assertEqual(format_relative_direction(0.0, lang=lang), expected)
+
 
 if __name__ == '__main__':
     unittest.main()

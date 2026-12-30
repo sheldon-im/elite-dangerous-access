@@ -73,6 +73,8 @@ def format_distance_m(distance_m: float, *, lang: str | None = None) -> str:
 
 def format_relative_direction(az_deg: float, *, lang: str | None = None) -> str:
     """Format player-relative horizontal angle (-180..+180, 0=front, +=right) clearly."""
+    if not isinstance(az_deg, (int, float)) or isinstance(az_deg, bool) or not math.isfinite(az_deg):
+        return pick('정면', 'straight ahead', lang=lang)
     az = ((float(az_deg) + 180.0) % 360.0) - 180.0
     abs_az = abs(az)
     deg = int(round(abs_az))
