@@ -153,8 +153,15 @@ def _build_abortable_read_many(io: Any):
     cap = getattr(read_many, 'max_batch_bytes', None)
     if type(cap) is not int or cap <= 0:
         sess = getattr(io, 'session', None)
-        cap = getattr(sess, 'max_read_batch_bytes', None)
-    if type(cap) is int and 0 < cap <= 32768:
+        if sess is not None:
+            try:
+                from native.collector.batching import resolve_batch_limits
+                cap = resolve_batch_limits(sess)[1]
+            except Exception:
+                cap = getattr(sess, 'effective_max_batch_bytes', None)
+                if type(cap) is not int or cap <= 0:
+                    cap = getattr(sess, 'max_read_batch_bytes', None)
+    if type(cap) is int and 0 < cap <= 262144:
         _abortable_read_many.max_batch_bytes = cap
     return _abortable_read_many
 

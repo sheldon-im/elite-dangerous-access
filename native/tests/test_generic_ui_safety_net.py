@@ -23,6 +23,7 @@ from native.hubs.scaleform.root_select import _select_active_root
 from native.hubs.scaleform.slot_reflection import (
     MAX_NEW_TRAITS_PER_TICK,
     MAX_REFLECTED_SLOTS,
+    _build_abortable_read_many,
     reflect_fallback_control_fields,
     reflect_traits_schema,
 )
@@ -757,6 +758,48 @@ class TestHypothesisCBoundedReflection(unittest.TestCase):
                 self.assertFalse(any('unknown' in t.lower() for t in hit['texts']))
                 self.assertIs(hit['toggled'], True)
                 self.assertIs(hit['enabled'], False)
+
+    def test_abortable_read_many_resolves_batch_limits_and_caps(self) -> None:
+        import sys
+        import types
+
+        def _make_io(*, rm_cap=None, eff_cap=None, legacy_cap=None):
+            def _rm(keys):
+                return ()
+            if rm_cap is not None:
+                _rm.max_batch_bytes = rm_cap
+            sess = SimpleNamespace()
+            if eff_cap is not None:
+                sess.effective_max_batch_bytes = eff_cap
+            if legacy_cap is not None:
+                sess.max_read_batch_bytes = legacy_cap
+            return SimpleNamespace(read_many=_rm, _check_abort=lambda: None, session=sess)
+
+        # 1. Pre-collector fallback (effective_max_batch_bytes=262144 and legacy 32768).
+        with patch.dict(sys.modules, {'native.collector.batching': None}):
+            wrapped_256k = _build_abortable_read_many(_make_io(eff_cap=262144, legacy_cap=32768))
+            self.assertEqual(getattr(wrapped_256k, 'max_batch_bytes', None), 262144)
+
+            wrapped_32k = _build_abortable_read_many(_make_io(legacy_cap=32768))
+            self.assertEqual(getattr(wrapped_32k, 'max_batch_bytes', None), 32768)
+
+            # Out-of-range caps (<=0, >262144, bool) must not be attached.
+            for bad in (0, -1, 262145, 524288, True):
+                wrapped_bad = _build_abortable_read_many(_make_io(eff_cap=bad, legacy_cap=bad))
+                self.assertFalse(hasattr(wrapped_bad, 'max_batch_bytes'))
+
+        # 2. Explicit read_many.max_batch_bytes up to 262144 is respected; >262144 rejected.
+        wrapped_explicit = _build_abortable_read_many(_make_io(rm_cap=131072, legacy_cap=32768))
+        self.assertEqual(getattr(wrapped_explicit, 'max_batch_bytes', None), 131072)
+        wrapped_explicit_bad = _build_abortable_read_many(_make_io(rm_cap=300000, legacy_cap=32768))
+        self.assertFalse(hasattr(wrapped_explicit_bad, 'max_batch_bytes'))
+
+        # 3. With native.collector.batching.resolve_batch_limits present, uses its limit.
+        fake_batching = types.ModuleType('native.collector.batching')
+        fake_batching.resolve_batch_limits = lambda sess: (64, min(getattr(sess, 'effective_max_batch_bytes', 32768), 262144), 3960)
+        with patch.dict(sys.modules, {'native.collector.batching': fake_batching}):
+            wrapped_mod = _build_abortable_read_many(_make_io(eff_cap=262144, legacy_cap=32768))
+            self.assertEqual(getattr(wrapped_mod, 'max_batch_bytes', None), 262144)
 
 
 if __name__ == '__main__':
