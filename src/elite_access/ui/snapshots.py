@@ -357,16 +357,33 @@ class SnapshotsMixin:
         *,
         callback=None,
         interval_s: float = 0.24,
+        fast_pose_interval_s: float | None = None,
+        discovery_interval_s: float = 0.20,
+        markers_interval_s: float = 0.06,
     ) -> None:
-        """Enable periodic Odyssey on-foot 3D world + HumanoidMarkersApp polling."""
+        """Enable 3-tier Odyssey on-foot polling (50 Hz fast pose, 5 Hz world discovery, 10-20 Hz markers)."""
         with self._lock:
             self._onfoot_monitor_enabled = bool(enabled)
-            self._onfoot_monitor_interval_s = max(0.035, float(interval_s))
+            req_iv = float(interval_s)
+            if fast_pose_interval_s is not None:
+                self._onfoot_monitor_interval_s = max(0.020, float(fast_pose_interval_s))
+            elif req_iv <= 0.025:
+                self._onfoot_monitor_interval_s = max(0.020, req_iv)
+            else:
+                self._onfoot_monitor_interval_s = max(0.035, req_iv)
+            self._onfoot_discovery_interval_s = max(0.10, float(discovery_interval_s))
+            self._onfoot_markers_interval_s = max(0.05, min(0.10, float(markers_interval_s)))
             if callback is not None or not enabled:
                 self._onfoot_monitor_callback = callback if enabled else None
             self._wake.set()
         if self._input_gate is not None:
             self._input_gate.wake_waiters()
+
+    def set_onfoot_tracked_target(self, entity_addr: int | None) -> None:
+        """Set the single active tracked target entity address for 50 Hz fast pose tracking."""
+        val = int(entity_addr) if isinstance(entity_addr, int) and entity_addr > 0 else 0
+        with self._lock:
+            self._onfoot_tracked_entity_addr = val
 
     def request_humanoid_snapshot(self, *, timeout: float = 0.45):
         """Request one fresh HumanoidStateSnapshot on the single collector worker."""

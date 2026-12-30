@@ -62,6 +62,8 @@ def _parse_xform_payload(
     static_vt_rva: int,
     static_pos_off: int,
     dyn_vel_off: int,
+    dyn_layout: Any = None,
+    xform_dyn_layout: Any = None,
 ) -> tuple[
     str,
     tuple[float, float, float] | None,
@@ -80,21 +82,29 @@ def _parse_xform_payload(
         return ('static', pos, (0.0, 0.0, 0.0), None, None, None)
 
     if vt_rva == dyn_vt_rva:
-        need = max(0x418, dyn_vel_off + 12)
+        layout = xform_dyn_layout if xform_dyn_layout is not None else dyn_layout
+        if layout is None:
+            return ('dynamic', None, (0.0, 0.0, 0.0), None, None, None)
+        mat_prim = int(layout.mat_off_primary)
+        mat_alt = int(layout.mat_off_alt)
+        flag_off = int(layout.mat_flag_off)
+        if mat_prim < 0 or mat_alt < 0 or flag_off < 0:
+            return ('dynamic', None, (0.0, 0.0, 0.0), None, None, None)
+        need = max(flag_off + 8, mat_prim + 0x40, mat_alt + 0x40, dyn_vel_off + 12)
         if len(raw) < need:
             return ('dynamic', None, (0.0, 0.0, 0.0), None, None, None)
-        if raw[0x410] != 0:
-            mat_off = 0x188
+        if raw[flag_off] != 0:
+            mat_off = mat_prim
         else:
-            r188 = struct.unpack_from('<3f', raw, 0x188)
-            r278 = struct.unpack_from('<3f', raw, 0x278)
-            p278 = struct.unpack_from('<3f', raw, 0x278 + 0x30)
-            n188 = _vec3_len(r188) if _finite_vec3(r188, max_abs=10.0) else 0.0
-            n278 = _vec3_len(r278) if _finite_vec3(r278, max_abs=10.0) else 0.0
-            if abs(n278 - 1.0) < 0.05 and (abs(n188 - 1.0) >= 0.05 or any(abs(v) > 1e-3 for v in p278)):
-                mat_off = 0x278
+            r_prim = struct.unpack_from('<3f', raw, mat_prim)
+            r_alt = struct.unpack_from('<3f', raw, mat_alt)
+            p_alt = struct.unpack_from('<3f', raw, mat_alt + 0x30)
+            n_prim = _vec3_len(r_prim) if _finite_vec3(r_prim, max_abs=10.0) else 0.0
+            n_alt = _vec3_len(r_alt) if _finite_vec3(r_alt, max_abs=10.0) else 0.0
+            if abs(n_alt - 1.0) < 0.05 and (abs(n_prim - 1.0) >= 0.05 or any(abs(v) > 1e-3 for v in p_alt)):
+                mat_off = mat_alt
             else:
-                mat_off = 0x188
+                mat_off = mat_prim
         right = struct.unpack_from('<3f', raw, mat_off + 0x00)
         up = struct.unpack_from('<3f', raw, mat_off + 0x10)
         fwd = struct.unpack_from('<3f', raw, mat_off + 0x20)
@@ -119,6 +129,8 @@ def _read_xform_component(
     static_vt_rva: int,
     static_pos_off: int,
     dyn_vel_off: int,
+    dyn_layout: Any = None,
+    xform_dyn_layout: Any = None,
 ) -> tuple[
     str,
     tuple[float, float, float] | None,
@@ -143,12 +155,21 @@ def _read_xform_component(
         )
 
     if vt_rva == dyn_vt_rva:
-        need = max(0x418, dyn_vel_off + 12)
+        layout = xform_dyn_layout if xform_dyn_layout is not None else dyn_layout
+        if layout is None:
+            return ('dynamic', None, (0.0, 0.0, 0.0), None, None, None)
+        mat_prim = int(layout.mat_off_primary)
+        mat_alt = int(layout.mat_off_alt)
+        flag_off = int(layout.mat_flag_off)
+        if mat_prim < 0 or mat_alt < 0 or flag_off < 0:
+            return ('dynamic', None, (0.0, 0.0, 0.0), None, None, None)
+        need = max(flag_off + 8, mat_prim + 0x40, mat_alt + 0x40, dyn_vel_off + 12)
         xraw = session.read(xf_ptr, need, anchor_slot, xf_ptr, need)
         return _parse_xform_payload(
             vt_rva, xraw,
             dyn_vt_rva=dyn_vt_rva, static_vt_rva=static_vt_rva,
             static_pos_off=static_pos_off, dyn_vel_off=dyn_vel_off,
+            dyn_layout=layout,
         )
 
     return ('unknown', None, (0.0, 0.0, 0.0), None, None, None)

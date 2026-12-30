@@ -494,7 +494,8 @@ class OnFootChimeBeacon:
         self._backend: Any = None
         self._backend_failed = False
         self._enabled = False
-        self._suppressed = False
+        self._hard_suppressed = False
+        self._directional_muted = False
         self._target: OnFootTarget | None = None
         self._target_updated_at: float = 0.0
         self._next_chime_at: float = 0.0
@@ -518,6 +519,10 @@ class OnFootChimeBeacon:
                 target=self._run_loop, name='onfoot-chime-beacon', daemon=True,
             )
             self._thread.start()
+
+    @property
+    def _suppressed(self) -> bool:
+        return self._hard_suppressed or self._directional_muted
 
     @property
     def enabled(self) -> bool:
@@ -552,6 +557,8 @@ class OnFootChimeBeacon:
         target: OnFootTarget | None,
         *,
         suppressed: bool = False,
+        hard_suppressed: bool | None = None,
+        directional_muted: bool | None = None,
         pose_fresh: bool = True,
         allow_release_cue: bool = True,
         forward_blocked: bool | None = False,
@@ -559,10 +566,15 @@ class OnFootChimeBeacon:
     ) -> None:
         now = self._clock()
         release_backend = None
+        stop_dir_backend = None
         with self._lock:
             prev_id = self._target.target_id if self._target is not None else None
+            prev_dir_sup = self._hard_suppressed or self._directional_muted
             self._target = target
-            self._suppressed = bool(suppressed)
+            self._hard_suppressed = bool(suppressed) if hard_suppressed is None else bool(hard_suppressed)
+            self._directional_muted = bool(directional_muted) if directional_muted is not None else False
+            if (self._hard_suppressed or self._directional_muted) and not prev_dir_sup:
+                stop_dir_backend = self._backend
             if forward_blocked is not None:
                 self._forward_blocked = bool(forward_blocked)
             if preferred_turn_sign is not None:
@@ -664,9 +676,17 @@ class OnFootChimeBeacon:
                     if earliest < self._next_chime_at:
                         self._next_chime_at = earliest
 
-        if release_backend is not None and callable(getattr(release_backend, 'play_release', None)):
+        if stop_dir_backend is not None:
+            self._call_backend(stop_dir_backend, 'stop_directional')
+        if release_backend is not None:
+            self._call_backend(release_backend, 'play_release')
+
+    @staticmethod
+    def _call_backend(backend: Any, method: str) -> None:
+        fn = getattr(backend, method, None)
+        if callable(fn):
             try:
-                release_backend.play_release()
+                fn()
             except Exception:
                 pass
 
@@ -678,25 +698,19 @@ class OnFootChimeBeacon:
 
     def play_arrival_cue(self) -> None:
         with self._lock:
-            if self._closed or self._suppressed:
+            if self._closed or self._hard_suppressed:
                 return
             backend = self._ensure_backend()
         if backend is not None:
-            try:
-                backend.play_arrival()
-            except Exception:
-                pass
+            self._call_backend(backend, 'play_arrival')
 
     def play_waypoint_cue(self) -> None:
         with self._lock:
-            if self._closed or self._suppressed:
+            if self._closed or self._hard_suppressed:
                 return
             backend = self._ensure_backend()
-        if backend is not None and callable(getattr(backend, 'play_waypoint', None)):
-            try:
-                backend.play_waypoint()
-            except Exception:
-                pass
+        if backend is not None:
+            self._call_backend(backend, 'play_waypoint')
 
     def step(self) -> bool:
         """Evaluate one scheduler tick; returns True if a chime was emitted."""
@@ -767,11 +781,8 @@ class OnFootChimeBeacon:
             self._enabled = False
             self._target = None
             backend = self._backend
-        if backend is not None and callable(getattr(backend, 'stop_directional', None)):
-            try:
-                backend.stop_directional()
-            except Exception:
-                pass
+        if backend is not None:
+            self._call_backend(backend, 'stop_directional')
 
     def close(self) -> None:
         with self._lock:
@@ -786,7 +797,4 @@ class OnFootChimeBeacon:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=0.5)
         if backend is not None:
-            try:
-                backend.close()
-            except Exception:
-                pass
+            self._call_backend(backend, 'close')

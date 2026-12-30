@@ -1,6 +1,7 @@
 """Read-only Scaleform HumanoidMarkersApp proximity prompt and vendor nameplate reader."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 from typing import Any
 
@@ -35,6 +36,13 @@ from native.hubs.scaleform.scheduler_discovery import read_ui_scheduler_componen
 
 _HUMANOID_MARKERS_APP_CLASSES = frozenset({'HumanoidMarkersApp'})
 _OUT_OF_RANGE_MARKERS = ('too far', 'out of range', 'blocked', 'unavailable')
+
+
+@dataclass(frozen=True)
+class OnFootInteractionMarkerPrompt(OnFootInteractionPrompt):
+    """Multi-candidate ``OnFootInteractionPrompt`` preserving backward-compatible primary fields."""
+
+    candidates: tuple[OnFootInteractionPrompt, ...] = ()
 
 
 def _extract_interaction_marker(
@@ -115,7 +123,7 @@ def extract_humanoid_markers_from_root(
     root: dict,
     cache: UISessionCache | None = None,
 ) -> OnFootInteractionPrompt | None:
-    """Extract active interaction prompt and nearest visible vendor card from ``HumanoidMarkersApp``."""
+    """Extract active interaction prompts and visible vendor cards from ``HumanoidMarkersApp``."""
     if root.get('own_visible') is False:
         return None
 
@@ -126,6 +134,7 @@ def extract_humanoid_markers_from_root(
     vendor_name = ''
     vendor_class = ''
     from_character_marker = False
+    candidates: list[OnFootInteractionPrompt] = []
 
     # 1. _largeIndicators -> InteractionMarker / ToolInteractionMarker / CharacterInfo
     large_ref = _read_reference_fast(graph, root, '_largeIndicators', cache)
@@ -145,24 +154,37 @@ def extract_humanoid_markers_from_root(
             if ccls in ('InteractionMarker', 'ToolInteractionMarker') or not ccls:
                 obj_nm, act_txt, bind_txt, rng = _extract_interaction_marker(graph, ch, cobj, ccls, cache)
                 if obj_nm or act_txt or bind_txt:
-                    # Prefer a marker that is actively in interaction range
+                    if rng:
+                        candidates.append(OnFootInteractionPrompt(
+                            object_name=obj_nm,
+                            action_text=act_txt,
+                            binding_text=bind_txt,
+                            in_interact_range=True,
+                            from_character_marker=False,
+                        ))
                     if rng or not in_range:
-                        object_name, action_text, binding_text, in_range = obj_nm, act_txt, bind_txt, rng
-                    if in_range:
-                        break
-            elif ccls == 'CharacterInfo' and not in_range:
+                        if not (in_range and (obj_nm or '').strip().lower() == 'seat'):
+                            object_name, action_text, binding_text, in_range = obj_nm, act_txt, bind_txt, rng
+                            from_character_marker = False
+            elif ccls == 'CharacterInfo':
                 cname, cact, cbind = _extract_character_marker(graph, ch)
                 act_low = cact.strip().lower()
                 if cbind and not (act_low and any(tok in act_low for tok in _OUT_OF_RANGE_MARKERS)):
-                    object_name, action_text, binding_text, in_range = cname, cact, cbind, True
-                    from_character_marker = True
-                    break
+                    cand = OnFootInteractionPrompt(
+                        object_name=cname,
+                        action_text=cact,
+                        binding_text=cbind,
+                        in_interact_range=True,
+                        from_character_marker=True,
+                    )
+                    candidates.append(cand)
+                    if not in_range:
+                        object_name, action_text, binding_text, in_range = cname, cact, cbind, True
+                        from_character_marker = True
 
     # 2. _mediumIndicators -> CharacterInfoVendor / CharacterInfoSmall
-    # Concourse vendors and mission NPCs show their live [E] prompt inside BindingIcon on
-    # CharacterInfoVendor/CharacterInfoSmall while InteractionMarker stays hidden.
-    # Distant vendor nameplates (no visible BindingIcon text) remain in_interact_range=False
-    # and only attach context when matching an active InteractionMarker object_name.
+    # Collect ALL visible active [E] candidates without early break so a stale earlier
+    # RTT-atlas vendor tile never hides an active facing vendor.
     med_ref = _read_reference_fast(graph, root, '_mediumIndicators', cache)
     med_node = _display_node_for_ref(graph, med_ref) if (med_ref is not None and med_ref.get('own_visible') is not False) else None
     if med_node is not None:
@@ -173,7 +195,7 @@ def extract_humanoid_markers_from_root(
         except Exception:
             mchildren = ()
         obj_low = object_name.strip().lower()
-        for ch in mchildren[:16]:
+        for ch in mchildren[:24]:
             if ch.get('own_visible') is False:
                 continue
             cobj = _safe_from_display(graph, ch)
@@ -181,26 +203,49 @@ def extract_humanoid_markers_from_root(
             if ccls in ('CharacterInfoVendor', 'CharacterInfoSmall'):
                 vnm, vcls, bind_txt = _extract_character_marker(graph, ch)
                 act_low = vcls.strip().lower()
-                if (
-                    bind_txt
-                    and not in_range
-                    and not (act_low and any(tok in act_low for tok in _OUT_OF_RANGE_MARKERS))
-                ):
-                    object_name, action_text, binding_text, in_range = vnm, vcls, bind_txt, True
-                    from_character_marker = True
-                    if ccls == 'CharacterInfoVendor':
-                        vendor_name = vnm
-                        vendor_class = ''
-                    break
+                if bind_txt and not (act_low and any(tok in act_low for tok in _OUT_OF_RANGE_MARKERS)):
+                    cand_vname = vnm if ccls == 'CharacterInfoVendor' else ''
+                    candidates.append(OnFootInteractionPrompt(
+                        object_name=vnm,
+                        action_text=vcls,
+                        binding_text=bind_txt,
+                        in_interact_range=True,
+                        vendor_name=cand_vname,
+                        vendor_class='',
+                        from_character_marker=True,
+                    ))
+                    if not in_range:
+                        object_name, action_text, binding_text, in_range = vnm, vcls, bind_txt, True
+                        from_character_marker = True
+                        if ccls == 'CharacterInfoVendor':
+                            vendor_name = vnm
+                            vendor_class = ''
+                    continue
                 if ccls != 'CharacterInfoVendor' or not (vnm or vcls):
                     continue
                 if obj_low:
                     vnm_low = vnm.strip().lower()
                     if vnm_low and (vnm_low == obj_low or vnm_low in obj_low or obj_low in vnm_low):
                         vendor_name, vendor_class = vnm, vcls
-                        break
                 elif not vendor_name and not vendor_class:
                     vendor_name, vendor_class = vnm, vcls
+
+    if candidates:
+        # Prefer non-'seat' active candidate for primary fields while preserving all candidates
+        non_seat = [c for c in candidates if (c.object_name or '').strip().lower() != 'seat']
+        primary = non_seat[0] if non_seat else candidates[0]
+        p_vname = primary.vendor_name or (vendor_name if not primary.from_character_marker else '')
+        p_vcls = primary.vendor_class or (vendor_class if not primary.from_character_marker else '')
+        return OnFootInteractionMarkerPrompt(
+            object_name=primary.object_name,
+            action_text=primary.action_text,
+            binding_text=primary.binding_text,
+            in_interact_range=primary.in_interact_range,
+            vendor_name=p_vname,
+            vendor_class=p_vcls,
+            from_character_marker=primary.from_character_marker,
+            candidates=tuple(candidates),
+        )
 
     prompt = OnFootInteractionPrompt(
         object_name=object_name,

@@ -21,6 +21,7 @@ class OnFootPlayerPose:
     heading_deg: float | None = None
     gaze_pitch_deg: float | None = None
     eye_pos: tuple[float, float, float] | None = None
+    pose_yaw_source: str = 'eye'  # 'eye' | 'body_fallback'
 
 
 @dataclass(frozen=True)

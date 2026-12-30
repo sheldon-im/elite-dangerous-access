@@ -6,7 +6,9 @@ import unittest
 from elite_access.accessibility import AccessibilityEngine
 from elite_access.dashboard import ShipDashboard
 from elite_access.i18n import use_language
-from elite_access.onfoot_monitor import OnFootMonitor
+from elite_access.onfoot_beacon import OnFootChimeBeacon
+from elite_access.onfoot_monitor import OnFootFloorStateTracker, OnFootMonitor
+from elite_access.onfoot_nav_solution import build_onfoot_nav_solution, is_target_interact_ready
 from elite_access.onfoot_pathfinder import PathGuidance
 from elite_access.runtime.monitors_onfoot import OnFootMonitorsMixin
 from native.hubs.humanoid_state.views import (
@@ -16,6 +18,7 @@ from native.hubs.humanoid_state.views import (
     OnFootTarget,
     OnFootVitals,
 )
+from native.hubs.scaleform.hud.humanoid_markers import OnFootInteractionMarkerPrompt
 
 
 def _pose(pos=(0.0, 0.0, 0.0), pitch=0.0) -> OnFootPlayerPose:
@@ -558,6 +561,188 @@ class OnFootMonitorAndDashboardTests(unittest.TestCase):
                 )
                 self.assertEqual(len(ev_r6.messages), 1)
                 self.assertIn('탑승 패널' if lang == 'ko' else 'step inside to board', ev_r6.messages[0])
+
+    def test_dual_channel_sound_gate_arrival_cue_survives_directional_mute_ko_en(self) -> None:
+        class _GateBackend:
+            def __init__(self) -> None:
+                self.chimes = 0
+                self.arrivals = 0
+                self.waypoints = 0
+                self.stop_dir_calls = 0
+
+            def play_lead_guide(self, **_kw) -> None:
+                self.chimes += 1
+
+            def play_arrival(self) -> None:
+                self.arrivals += 1
+
+            def play_waypoint(self) -> None:
+                self.waypoints += 1
+
+            def stop_directional(self) -> None:
+                self.stop_dir_calls += 1
+
+            def close(self) -> None:
+                pass
+
+        for lang in ('ko', 'en'):
+            with use_language(lang):
+                now = [100.0]
+                backend = _GateBackend()
+                beacon = OnFootChimeBeacon(backend_factory=lambda: backend, clock=lambda: now[0], start_thread=False)
+                beacon.set_enabled(True)
+                tgt = OnFootTarget(
+                    target_id='vendor:ia', category='vendor', kind='inter_astra',
+                    name='Ambrose Jimenez', role='Inter Astra', distance_m=2.0, azimuth_deg=0.0,
+                )
+                sol_active = build_onfoot_nav_solution(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose()),
+                    tracked_target=tgt, beacon_enabled=True, hard_suppressed=False, interact_ready=False,
+                )
+                self.assertFalse(sol_active.hard_suppressed)
+                self.assertFalse(sol_active.directional_muted)
+                beacon.update_target(
+                    sol_active.steer_target,
+                    hard_suppressed=sol_active.hard_suppressed,
+                    directional_muted=sol_active.directional_muted,
+                )
+                self.assertTrue(beacon.step())
+                self.assertEqual(backend.chimes, 1)
+
+                # Transition to interact_ready -> directional_muted=True immediately calls stop_directional(),
+                # silences directional chimes, yet arrival/waypoint cues MUST STILL play!
+                now[0] += 0.5
+                sol_ready = build_onfoot_nav_solution(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose()),
+                    tracked_target=tgt, beacon_enabled=True, hard_suppressed=False,
+                    interact_ready=True, arrival_triggered=True,
+                )
+                self.assertEqual(sol_ready.arrival_state, 'interact_ready')
+                self.assertFalse(sol_ready.hard_suppressed)
+                self.assertTrue(sol_ready.directional_muted)
+                beacon.update_target(
+                    sol_ready.steer_target,
+                    hard_suppressed=sol_ready.hard_suppressed,
+                    directional_muted=sol_ready.directional_muted,
+                )
+                self.assertEqual(backend.stop_dir_calls, 1)
+                self.assertFalse(beacon.step())
+                beacon.play_arrival_cue()
+                beacon.play_waypoint_cue()
+                self.assertEqual(backend.arrivals, 1)
+                self.assertEqual(backend.waypoints, 1)
+
+                # hard_suppressed=True (menu/dashboard/unfocused) silences arrival & waypoint cues too
+                sol_hard = build_onfoot_nav_solution(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose()),
+                    tracked_target=tgt, beacon_enabled=True, hard_suppressed=True,
+                    interact_ready=True, arrival_triggered=True,
+                )
+                self.assertTrue(sol_hard.hard_suppressed)
+                self.assertFalse(sol_hard.arrival_triggered)
+                beacon.update_target(
+                    sol_hard.steer_target,
+                    hard_suppressed=sol_hard.hard_suppressed,
+                    directional_muted=sol_hard.directional_muted,
+                )
+                beacon.play_arrival_cue()
+                beacon.play_waypoint_cue()
+                self.assertEqual(backend.arrivals, 1)
+                self.assertEqual(backend.waypoints, 1)
+                beacon.close()
+
+    def test_floor_schmitt_trigger_packet_drop_hold_and_category_radii_ko_en(self) -> None:
+        for lang in ('ko', 'en'):
+            with use_language(lang):
+                # 1. Pure-position Schmitt-Trigger: enter >= 2.40m, exit <= 1.65m, 0.20s dwell
+                now = [300.0]
+                tracker = OnFootFloorStateTracker(clock=lambda: now[0])
+                def _tgt_dy(dy: float) -> OnFootTarget:
+                    return OnFootTarget(
+                        target_id='t:1', category='terminal', kind='concourse_terminal',
+                        name='Terminal', distance_m=10.0, floor_delta_m=dy,
+                    )
+
+                self.assertEqual(tracker.resolve(_tgt_dy(0.0), now=now[0]), 'same')
+                now[0] += 0.30
+                self.assertEqual(tracker.resolve(_tgt_dy(2.30), now=now[0]), 'same')  # < 2.40m
+                now[0] += 0.10
+                self.assertEqual(tracker.resolve(_tgt_dy(2.45), now=now[0]), 'same')  # dwell < 0.20s
+                now[0] += 0.22
+                self.assertEqual(tracker.resolve(_tgt_dy(2.45), now=now[0]), 'upper')  # latched!
+                now[0] += 0.30
+                self.assertEqual(tracker.resolve(_tgt_dy(1.80), now=now[0]), 'upper')  # > 1.65m stays upper
+                now[0] += 0.10
+                self.assertEqual(tracker.resolve(_tgt_dy(1.60), now=now[0]), 'upper')  # dwell < 0.20s
+                now[0] += 0.22
+                self.assertEqual(tracker.resolve(_tgt_dy(1.60), now=now[0]), 'same')  # returned!
+                self.assertEqual(OnFootFloorStateTracker.stateless_relation(2.25), 'upper')
+                self.assertEqual(OnFootFloorStateTracker.stateless_relation(-2.25), 'lower')
+
+                # 2. Category radii: 4.5m/+-48/+-35 vendor, 6.5m elevator, 1.2m ship_boarding or HumanoidBoardingPanelApp
+                v_prompt = OnFootInteractionPrompt(
+                    object_name='Ambrose Jimenez', action_text='Talk', binding_text='[E]',
+                    in_interact_range=True, from_character_marker=True,
+                )
+                v_ok = OnFootTarget(target_id='v:1', category='vendor', kind='inter_astra', name='Ambrose Jimenez', distance_m=4.4, azimuth_deg=47.0)
+                v_far = OnFootTarget(target_id='v:1', category='vendor', kind='inter_astra', name='Ambrose Jimenez', distance_m=4.6, azimuth_deg=10.0)
+                v_wide = OnFootTarget(target_id='v:1', category='vendor', kind='inter_astra', name='Ambrose Jimenez', distance_m=2.0, azimuth_deg=50.0)
+                self.assertTrue(is_target_interact_ready(HumanoidStateSnapshot(on_foot=True, pose=_pose(pitch=34.0), interaction_prompt=v_prompt), v_ok))
+                self.assertFalse(is_target_interact_ready(HumanoidStateSnapshot(on_foot=True, pose=_pose(pitch=36.0), interaction_prompt=v_prompt), v_ok))
+                self.assertFalse(is_target_interact_ready(HumanoidStateSnapshot(on_foot=True, pose=_pose(pitch=0.0), interaction_prompt=v_prompt), v_far))
+                self.assertFalse(is_target_interact_ready(HumanoidStateSnapshot(on_foot=True, pose=_pose(pitch=0.0), interaction_prompt=v_prompt), v_wide))
+
+                lift_prompt = OnFootInteractionPrompt(object_name='Turbolift', action_text='Interact', binding_text='[E]', in_interact_range=True)
+                lift_6m = OnFootTarget(target_id='e:1', category='elevator', kind='concourse_turbolift', name='1', distance_m=6.4, azimuth_deg=0.0)
+                self.assertTrue(is_target_interact_ready(HumanoidStateSnapshot(on_foot=True, pose=_pose(), interaction_prompt=lift_prompt), lift_6m))
+
+                ship_2m = OnFootTarget(target_id='s:1', category='ship', kind='ship_boarding', name='Ship Boarding', distance_m=2.0)
+                ship_1m = OnFootTarget(target_id='s:1', category='ship', kind='ship_boarding', name='Ship Boarding', distance_m=1.1)
+                self.assertFalse(is_target_interact_ready(HumanoidStateSnapshot(on_foot=True, pose=_pose()), ship_2m))
+                self.assertTrue(is_target_interact_ready(HumanoidStateSnapshot(on_foot=True, pose=_pose()), ship_1m))
+                self.assertTrue(is_target_interact_ready(HumanoidStateSnapshot(on_foot=True, pose=_pose()), ship_2m, active_root='HumanoidBoardingPanelApp'))
+
+                # 3. Multi-[E] candidate selection + 0.45s packet-drop hold + 2-tick explicit clear
+                mon = OnFootMonitor(clock=lambda: now[0], movement_key_held_fn=lambda: False)
+                multi_prompt = OnFootInteractionMarkerPrompt(
+                    object_name='Seat',
+                    action_text='Sit',
+                    binding_text='[E]',
+                    in_interact_range=True,
+                    candidates=(
+                        OnFootInteractionPrompt(object_name='Seat', action_text='Sit', binding_text='[E]', in_interact_range=True),
+                        v_prompt,
+                    ),
+                )
+                ev_m = mon.update(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose(), interaction_prompt=multi_prompt),
+                    tracked_target=v_ok,
+                )
+                self.assertTrue(ev_m.interact_ready)
+                self.assertTrue(ev_m.play_arrival_cue)
+                self.assertIn('Ambrose Jimenez', ev_m.messages[0])
+
+                # Packet drop (prompt=None) within 0.45s and <0.25m move holds interact_ready!
+                now[0] += 0.25
+                ev_drop = mon.update(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose(pos=(0.10, 0.0, 0.0)), interaction_prompt=None),
+                    tracked_target=v_ok,
+                )
+                self.assertTrue(ev_drop.interact_ready)
+
+                # Explicit in_interact_range=False tick 1 keeps hold, tick 2 clears!
+                now[0] += 0.05
+                ev_clr1 = mon.update(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose(pos=(0.10, 0.0, 0.0)), interaction_prompt=OnFootInteractionPrompt(in_interact_range=False)),
+                    tracked_target=v_ok,
+                )
+                self.assertTrue(ev_clr1.interact_ready)
+                now[0] += 0.05
+                ev_clr2 = mon.update(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=_pose(pos=(0.10, 0.0, 0.0)), interaction_prompt=OnFootInteractionPrompt(in_interact_range=False)),
+                    tracked_target=v_ok,
+                )
+                self.assertFalse(ev_clr2.interact_ready)
 
 
 if __name__ == '__main__':

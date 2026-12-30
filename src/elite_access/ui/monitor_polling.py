@@ -58,18 +58,48 @@ class MonitorPollingMixin:
                     with self._lock:
                         st_hint = self._last_native_status
                         ui_root_cur = self._last_ui_root_snapshot
+                        prev_of = self._last_humanoid_snapshot
+                        disc_iv = float(getattr(self, '_onfoot_discovery_interval_s', 0.20) or 0.20)
+                        markers_iv = float(getattr(self, '_onfoot_markers_interval_s', 0.06) or 0.06)
+                        tracked_ent = int(getattr(self, '_onfoot_tracked_entity_addr', 0) or 0)
                     hhud = getattr(ui_root_cur, 'humanoid_hud', None) if ui_root_cur is not None else None
                     hdlg = getattr(ui_root_cur, 'humanoid_dialogue', None) if ui_root_cur is not None else None
                     sub_txt = getattr(hdlg, 'subtitle', '') if hdlg is not None else ''
+                    last_disc = float(getattr(self, '_onfoot_discovery_mono', 0.0) or 0.0)
+                    last_markers = float(getattr(self, '_onfoot_markers_mono', 0.0) or 0.0)
+                    do_markers = bool(
+                        cockpit_monitors_allowed and (last_markers == 0.0 or (now_of - last_markers) >= markers_iv)
+                    )
+                    do_fast_pose = bool(
+                        prev_of is not None
+                        and getattr(prev_of, 'on_foot', False)
+                        and last_disc > 0.0
+                        and (now_of - last_disc) < disc_iv
+                    )
                     try:
-                        of_res = of_fn(
-                            self._context,
-                            status_hint=st_hint,
-                            humanoid_hud=hhud,
-                            dialogue_subtitle=sub_txt,
-                            read_markers=cockpit_monitors_allowed,
-                        )
+                        try:
+                            of_res = of_fn(
+                                self._context,
+                                status_hint=st_hint,
+                                humanoid_hud=hhud,
+                                dialogue_subtitle=sub_txt,
+                                read_markers=do_markers,
+                                fast_pose_only=do_fast_pose,
+                                tracked_entity_addr=tracked_ent,
+                            )
+                        except TypeError:
+                            of_res = of_fn(
+                                self._context,
+                                status_hint=st_hint,
+                                humanoid_hud=hhud,
+                                dialogue_subtitle=sub_txt,
+                                read_markers=do_markers,
+                            )
+                        if do_markers:
+                            self._onfoot_markers_mono = now_of
                         if of_res is not None:
+                            if not do_fast_pose:
+                                self._onfoot_discovery_mono = now_of
                             of_snap, of_ns = of_res
                             with self._lock:
                                 self._last_humanoid_snapshot = of_snap

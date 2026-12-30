@@ -9,11 +9,18 @@ Hotkeys (active only when on foot with no UI menu, dashboard, or text input open
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
-from typing import Any, Sequence
+import time
+from typing import Any, Callable
 
 from elite_access.i18n import pick, position_text, t
 from native.hubs.humanoid_state.views import HumanoidStateSnapshot, OnFootTarget
+from native.hubs.humanoid_state.world_reader import project_target_to_player_frame
+from .onfoot_nav_solution import is_target_interact_ready
+
+GENERAL_HOLD_OVER_TTL_S = 1.5
+TRACKED_HOLD_OVER_TTL_S = 3.0
 
 CATEGORY_ORDER: tuple[str, ...] = (
     'vendor',
@@ -114,8 +121,13 @@ def format_gaze_pitch(pitch_deg: float | None, *, lang: str | None = None) -> st
     return t('시선 아래 {}도', 'looking down {} degrees', deg, lang=lang)
 
 
-def format_floor_tag(target: OnFootTarget, *, lang: str | None = None) -> str:
-    rel = target.floor_relation
+def format_floor_tag(
+    target: OnFootTarget,
+    *,
+    floor_relation: str | None = None,
+    lang: str | None = None,
+) -> str:
+    rel = floor_relation if floor_relation is not None else target.floor_relation
     if rel == 'upper':
         return pick('위층', 'upper floor', lang=lang)
     if rel == 'lower':
@@ -150,11 +162,221 @@ def format_target_label(target: OnFootTarget, *, lang: str | None = None) -> str
     return target.name or pick('상호작용 대상', 'Interactable', lang=lang)
 
 
+@dataclass
+class _RegistryEntry:
+    target: OnFootTarget
+    zone: str
+    last_seen_mono: float
+    world_pos: tuple[float, float, float] | None
+    zone_local_pos: tuple[float, float, float] | None
+    frame_id: Any = None
+    booth_index: int | None = None
+
+
+def _frame_world_to_local(frame: Any, world_pos: tuple[float, float, float]) -> tuple[float, float, float] | None:
+    if frame is None:
+        return None
+    fn = getattr(frame, 'world_to_local', None) or getattr(frame, 'world_to_hangar', None)
+    if callable(fn):
+        try:
+            return fn(world_pos)
+        except Exception:
+            return None
+    return None
+
+
+def _frame_local_to_world(frame: Any, local_pos: tuple[float, float, float]) -> tuple[float, float, float] | None:
+    if frame is None:
+        return None
+    fn = getattr(frame, 'local_to_world', None) or getattr(frame, 'hangar_to_world', None)
+    if callable(fn):
+        try:
+            return fn(local_pos)
+        except Exception:
+            return None
+    return None
+
+
+def _frame_identity(frame: Any) -> Any:
+    if frame is None:
+        return None
+    ck = getattr(frame, 'cache_key', None)
+    return ck if ck is not None else id(frame)
+
+
+class EntityRegistry:
+    """Zone-local drift-free target registry with dual Hold-Over TTLs (1.5s general / 3.0s tracked)."""
+
+    def __init__(self, *, clock: Callable[[], float] | None = None) -> None:
+        self._clock = clock or time.monotonic
+        self._entries: dict[str, _RegistryEntry] = {}
+        self._booth_by_addr: dict[int, int] = {}
+        self._zone: str = ''
+
+    def clear(self) -> None:
+        self._entries.clear()
+        self._booth_by_addr.clear()
+        self._zone = ''
+
+    def has_live_concourse_turbolift(self, now: float) -> bool:
+        if self._zone != 'concourse':
+            return False
+        return any(
+            e.target.kind == 'concourse_turbolift' and (now - e.last_seen_mono) <= TRACKED_HOLD_OVER_TTL_S
+            for e in self._entries.values()
+        )
+
+    def update(
+        self,
+        snapshot: HumanoidStateSnapshot,
+        *,
+        tracked_target_id: str | None = None,
+        zone_frame: Any = None,
+        tracked_world_pos: tuple[float, float, float] | None = None,
+    ) -> tuple[tuple[OnFootTarget, ...], bool]:
+        """Merge fresh snapshot targets, keep Hold-Over entries, and reproject at 50 Hz.
+
+        Returns ``(reprojected_targets, tracked_target_expired)``.
+        """
+        now = self._clock()
+        if not snapshot.on_foot:
+            self.clear()
+            return (), False
+        if self._zone and snapshot.zone != self._zone:
+            self.clear()
+        self._zone = snapshot.zone
+
+        frame_id = _frame_identity(zone_frame)
+        has_concourse_lift = (
+            self._zone == 'concourse'
+            and (
+                any(t.kind == 'concourse_turbolift' for t in snapshot.targets)
+                or self.has_live_concourse_turbolift(now)
+            )
+        )
+
+        fresh_ids: set[str] = set()
+        for tgt in snapshot.targets:
+            if has_concourse_lift and tgt.kind == 'hangar_turbolift':
+                continue
+            wpos = tgt.world_pos
+            if tgt.target_id == tracked_target_id and tracked_world_pos is not None:
+                wpos = tracked_world_pos
+            booth_idx: int | None = None
+            if tgt.kind == 'hangar_turbolift' and tgt.entity_addr:
+                booth_idx = self._booth_by_addr.get(tgt.entity_addr)
+                if booth_idx is None:
+                    try:
+                        parsed = int(tgt.name) if tgt.name.isdigit() else None
+                    except Exception:
+                        parsed = None
+                    if parsed is not None and parsed not in self._booth_by_addr.values():
+                        booth_idx = parsed
+                    else:
+                        booth_idx = max(self._booth_by_addr.values(), default=0) + 1
+                    self._booth_by_addr[tgt.entity_addr] = booth_idx
+                if tgt.name != str(booth_idx):
+                    tgt = OnFootTarget(
+                        target_id=tgt.target_id,
+                        category=tgt.category,
+                        kind=tgt.kind,
+                        name=str(booth_idx),
+                        role=tgt.role,
+                        world_pos=tgt.world_pos,
+                        local_xyz=tgt.local_xyz,
+                        distance_m=tgt.distance_m,
+                        azimuth_deg=tgt.azimuth_deg,
+                        elevation_deg=tgt.elevation_deg,
+                        floor_delta_m=tgt.floor_delta_m,
+                        vendor_type=tgt.vendor_type,
+                        entity_addr=tgt.entity_addr,
+                        has_exact_3d=tgt.has_exact_3d,
+                    )
+            zloc = _frame_world_to_local(zone_frame, wpos) if (wpos is not None and zone_frame is not None) else None
+            self._entries[tgt.target_id] = _RegistryEntry(
+                target=tgt,
+                zone=self._zone,
+                last_seen_mono=now,
+                world_pos=wpos,
+                zone_local_pos=zloc,
+                frame_id=frame_id if zloc is not None else None,
+                booth_index=booth_idx,
+            )
+            fresh_ids.add(tgt.target_id)
+
+        tracked_expired = False
+        expired_ids: list[str] = []
+        for tid, entry in self._entries.items():
+            if tid in fresh_ids:
+                continue
+            ttl = TRACKED_HOLD_OVER_TTL_S if tid == tracked_target_id else GENERAL_HOLD_OVER_TTL_S
+            if (now - entry.last_seen_mono) > ttl:
+                expired_ids.append(tid)
+                if tid == tracked_target_id:
+                    tracked_expired = True
+        for tid in expired_ids:
+            self._entries.pop(tid, None)
+
+        pose = snapshot.pose
+        out: list[OnFootTarget] = []
+        for tid, entry in self._entries.items():
+            tgt = entry.target
+            if tid not in fresh_ids and pose is not None and tgt.has_exact_3d:
+                wpos = entry.world_pos
+                if tid == tracked_target_id and tracked_world_pos is not None:
+                    wpos = tracked_world_pos
+                elif entry.zone_local_pos is not None and zone_frame is not None and entry.frame_id == frame_id:
+                    reproj_w = _frame_local_to_world(zone_frame, entry.zone_local_pos)
+                    if reproj_w is not None:
+                        wpos = reproj_w
+                elif entry.zone_local_pos is None and zone_frame is not None and wpos is not None:
+                    zloc = _frame_world_to_local(zone_frame, wpos)
+                    if zloc is not None:
+                        entry.zone_local_pos = zloc
+                        entry.frame_id = frame_id
+                if wpos is not None:
+                    lxyz, dist, az, el = project_target_to_player_frame(
+                        wpos, pose.world_pos, pose.right, pose.up, pose.forward,
+                    )
+                    if tgt.category == 'ship' and (self._zone == 'hangar' or abs(lxyz[1]) <= 25.0):
+                        dist = math.hypot(lxyz[0], lxyz[2])
+                        lxyz = (lxyz[0], 0.0, lxyz[2])
+                        fdelta = 0.0
+                        el = 0.0
+                    else:
+                        fdelta = lxyz[1]
+                    tgt = OnFootTarget(
+                        target_id=tgt.target_id,
+                        category=tgt.category,
+                        kind=tgt.kind,
+                        name=tgt.name,
+                        role=tgt.role,
+                        world_pos=wpos,
+                        local_xyz=lxyz,
+                        distance_m=dist,
+                        azimuth_deg=az,
+                        elevation_deg=el,
+                        floor_delta_m=fdelta,
+                        vendor_type=tgt.vendor_type,
+                        entity_addr=tgt.entity_addr,
+                        has_exact_3d=tgt.has_exact_3d,
+                    )
+                    entry.target = tgt
+                    entry.world_pos = wpos
+            out.append(tgt)
+
+        out.sort(key=lambda t: (t.distance_m, t.name, t.target_id))
+        return tuple(out), tracked_expired
+
+
 class OnFootScanner:
     """Zero-modal categorized target selector for Odyssey on-foot exploration."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, clock: Callable[[], float] | None = None) -> None:
+        self._clock = clock or time.monotonic
+        self._registry = EntityRegistry(clock=self._clock)
         self._snapshot: HumanoidStateSnapshot | None = None
+        self._effective_targets: tuple[OnFootTarget, ...] = ()
         self._by_category: dict[str, tuple[OnFootTarget, ...]] = {}
         self._active_categories: tuple[str, ...] = ()
         self._current_category: str | None = None
@@ -162,6 +384,7 @@ class OnFootScanner:
         self._tracked_target_id: str | None = None
         self._beacon_enabled: bool = False
         self._last_zone: str | None = None
+        self._lost_target_pending: bool = False
 
     @property
     def beacon_enabled(self) -> bool:
@@ -176,7 +399,9 @@ class OnFootScanner:
         return self._active_categories
 
     def reset(self) -> None:
+        self._registry.clear()
         self._snapshot = None
+        self._effective_targets = ()
         self._by_category = {}
         self._active_categories = ()
         self._current_category = None
@@ -184,6 +409,7 @@ class OnFootScanner:
         self._tracked_target_id = None
         self._beacon_enabled = False
         self._last_zone = None
+        self._lost_target_pending = False
 
     def clear_beacon(self) -> bool:
         """Disable active beacon tracking (e.g., on target arrival/interaction) while keeping selection."""
@@ -192,15 +418,35 @@ class OnFootScanner:
         self._tracked_target_id = None
         return was_enabled
 
-    def update_snapshot(self, snapshot: HumanoidStateSnapshot | None) -> None:
+    def consume_lost_target_message(self, *, lang: str | None = None) -> str | None:
+        """Consume any pending safe-stop announcement when the active tracked target expired."""
+        if not self._lost_target_pending:
+            return None
+        self._lost_target_pending = False
+        return pick('추적 대상이 사라져 비콘을 껐습니다.', 'Tracked target lost; beacon turned off.', lang=lang)
+
+    def tracked_entity_addr(self) -> int:
+        tgt = self.tracked_target()
+        return int(tgt.entity_addr) if (tgt is not None and tgt.entity_addr) else 0
+
+    def update_snapshot(
+        self,
+        snapshot: HumanoidStateSnapshot | None,
+        *,
+        zone_frame: Any = None,
+        tracked_world_pos: tuple[float, float, float] | None = None,
+    ) -> None:
         """Ingest a fresh ``HumanoidStateSnapshot``, keeping category & target selection stable."""
         self._snapshot = snapshot
         if snapshot is None or not snapshot.on_foot:
+            self._registry.clear()
+            self._effective_targets = ()
             self._by_category = {}
             self._active_categories = ()
             self._beacon_enabled = False
             self._tracked_target_id = None
             self._last_zone = None
+            self._lost_target_pending = False
             return
 
         # Auto-clear stale beacon & selection on zone transition (e.g. Concourse -> Hangar lift)
@@ -212,14 +458,30 @@ class OnFootScanner:
             and self._last_zone != 'not_on_foot'
         )
         if zone_changed:
+            self._registry.clear()
             self._beacon_enabled = False
             self._tracked_target_id = None
             self._current_category = None
             self._selected_id_by_cat.clear()
+            self._lost_target_pending = False
         self._last_zone = snapshot.zone
 
+        active_tid = self._tracked_target_id if self._beacon_enabled else None
+        effective_targets, tracked_expired = self._registry.update(
+            snapshot,
+            tracked_target_id=active_tid,
+            zone_frame=zone_frame,
+            tracked_world_pos=tracked_world_pos,
+        )
+        self._effective_targets = effective_targets
+
+        if tracked_expired and self._beacon_enabled:
+            self._beacon_enabled = False
+            self._tracked_target_id = None
+            self._lost_target_pending = True
+
         grouped: dict[str, list[OnFootTarget]] = {}
-        for tgt in snapshot.targets:
+        for tgt in effective_targets:
             grouped.setdefault(tgt.category, []).append(tgt)
         for cat, items in grouped.items():
             items.sort(key=lambda item: (item.distance_m, item.name, item.target_id))
@@ -239,16 +501,10 @@ class OnFootScanner:
             if not prev_id or not any(it.target_id == prev_id for it in items):
                 self._selected_id_by_cat[cat] = items[0].target_id
 
-        # If tracked target disappeared, follow currently selected target (or keep beacon off if none)
-        if self._beacon_enabled:
-            if self._tracked_target_id and self.find_target_by_id(self._tracked_target_id) is None:
-                cur = self.current_target()
-                self._tracked_target_id = cur.target_id if cur is not None else None
-
     def find_target_by_id(self, target_id: str | None) -> OnFootTarget | None:
-        if not target_id or self._snapshot is None:
+        if not target_id:
             return None
-        for tgt in self._snapshot.targets:
+        for tgt in self._effective_targets:
             if tgt.target_id == target_id:
                 return tgt
         return None
@@ -293,13 +549,14 @@ class OnFootScanner:
         include_position: bool = True,
         include_beacon: bool = False,
         include_direct_vec: bool = True,
+        floor_relation: str | None = None,
         lang: str | None = None,
     ) -> str:
         parts = [format_target_label(target, lang=lang)]
         if include_direct_vec:
             parts.append(format_distance_m(target.distance_m, lang=lang))
             parts.append(format_relative_direction(target.azimuth_deg, lang=lang))
-        floor_tag = format_floor_tag(target, lang=lang)
+        floor_tag = format_floor_tag(target, floor_relation=floor_relation, lang=lang)
         if floor_tag:
             parts.append(floor_tag)
         if include_beacon:
@@ -330,6 +587,9 @@ class OnFootScanner:
         cat_label = category_display_name(self._current_category, lang=lang)
         count_txt = t('{}개', '{} items', len(items), lang=lang) if len(items) != 1 else pick('1개', '1 item', lang=lang)
         item_txt = self._format_item_announcement(items[0], idx=0, total=len(items), include_position=False, lang=lang)
+        if self._beacon_enabled and is_target_interact_ready(self._snapshot, items[0]):
+            ready_txt = pick('지금 E 키로 상호작용 가능', 'ready to interact with E', lang=lang)
+            return f'{cat_label}, {count_txt}. {item_txt}, {ready_txt}'
         return f'{cat_label}, {count_txt}. {item_txt}'
 
     def next_category(self, *, lang: str | None = None) -> str:
@@ -349,7 +609,11 @@ class OnFootScanner:
         self._selected_id_by_cat[self._current_category] = chosen.target_id
         if self._beacon_enabled:
             self._tracked_target_id = chosen.target_id
-        return self._format_item_announcement(chosen, idx=new_i, total=len(items), include_position=True, lang=lang)
+        ann = self._format_item_announcement(chosen, idx=new_i, total=len(items), include_position=True, lang=lang)
+        if self._beacon_enabled and is_target_interact_ready(self._snapshot, chosen):
+            ready_txt = pick('지금 E 키로 상호작용 가능', 'ready to interact with E', lang=lang)
+            return f'{ann}, {ready_txt}'
+        return ann
 
     def next_target(self, *, lang: str | None = None) -> str:
         return self.cycle_target(+1, lang=lang)
@@ -357,7 +621,14 @@ class OnFootScanner:
     def prev_target(self, *, lang: str | None = None) -> str:
         return self.cycle_target(-1, lang=lang)
 
-    def announce_current(self, *, guidance=None, lang: str | None = None) -> str:
+    def announce_current(
+        self,
+        *,
+        guidance=None,
+        interact_ready: bool | None = None,
+        resolved_floor_relation: str | None = None,
+        lang: str | None = None,
+    ) -> str:
         """Speak current target's full direction, distance, floor, path cue, and beacon state (``Home``)."""
         items = self.current_items()
         idx = self.current_index()
@@ -380,19 +651,18 @@ class OnFootScanner:
             include_position=True,
             include_beacon=True,
             include_direct_vec=not bool(path_txt),
+            floor_relation=resolved_floor_relation,
             lang=lang,
         )]
         if path_txt:
             parts.insert(1, path_txt)
         snap = self._snapshot
-        prompt = snap.interaction_prompt if snap is not None else None
-        if (
-            prompt is not None
-            and prompt.in_interact_range
-            and not prompt.is_empty
-            and tgt.floor_relation == 'same'
-            and tgt.distance_m <= 6.0
-        ):
+        ready = (
+            bool(interact_ready)
+            if interact_ready is not None
+            else is_target_interact_ready(snap, tgt, resolved_floor_relation=resolved_floor_relation)
+        )
+        if ready:
             parts.append(pick('지금 E 키로 상호작용 가능', 'ready to interact with E', lang=lang))
         elif tgt.distance_m <= 5.0 and snap is not None and snap.pose is not None:
             pitch = snap.pose.gaze_pitch_deg
@@ -402,7 +672,14 @@ class OnFootScanner:
                     parts.append(gaze_txt)
         return ', '.join(parts)
 
-    def toggle_beacon(self, *, guidance=None, lang: str | None = None) -> tuple[bool, OnFootTarget | None, str]:
+    def toggle_beacon(
+        self,
+        *,
+        guidance=None,
+        interact_ready: bool | None = None,
+        resolved_floor_relation: str | None = None,
+        lang: str | None = None,
+    ) -> tuple[bool, OnFootTarget | None, str]:
         """Toggle 3D A-note chime beacon on/off for the currently selected target (``End``)."""
         tgt = self.current_target()
         if tgt is None:
@@ -418,6 +695,19 @@ class OnFootScanner:
         self._beacon_enabled = True
         self._tracked_target_id = tgt.target_id
         label = format_target_label(tgt, lang=lang)
+        ready = (
+            bool(interact_ready)
+            if interact_ready is not None
+            else is_target_interact_ready(self._snapshot, tgt, resolved_floor_relation=resolved_floor_relation)
+        )
+        if ready:
+            msg = t(
+                '이미 {} 앞에 도착했습니다. 지금 E 키로 상호작용 가능.',
+                'Already at {}. Ready to interact with E.',
+                label,
+                lang=lang,
+            )
+            return True, tgt, msg
         if (
             guidance is not None
             and getattr(guidance, 'using_structured_route', getattr(guidance, 'using_navmesh', False))
@@ -435,7 +725,7 @@ class OnFootScanner:
                 return True, tgt, msg
         dist = format_distance_m(tgt.distance_m, lang=lang)
         dir_txt = format_relative_direction(tgt.azimuth_deg, lang=lang)
-        floor_tag = format_floor_tag(tgt, lang=lang)
+        floor_tag = format_floor_tag(tgt, floor_relation=resolved_floor_relation, lang=lang)
         suffix = f', {floor_tag}' if floor_tag else ''
         msg = t(
             '비콘 추적 시작: {}, {}, {}{}.',

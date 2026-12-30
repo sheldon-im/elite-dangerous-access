@@ -266,6 +266,128 @@ class OnFootScannerTests(unittest.TestCase):
             'onfoot:fine_pitch_down',
         ])
 
+    def test_zone_local_drift_free_registry_hold_over_ttls_and_arrival_ux_ko_en(self) -> None:
+        import math
+        from elite_access.ui import UIProvider
+
+        class _RotatingZoneFrame:
+            def __init__(self, angle_deg: float = 0.0) -> None:
+                r = math.radians(angle_deg)
+                self.c = math.cos(r)
+                self.s = math.sin(r)
+                self.cache_key = 'coriolis:1'
+
+            def world_to_local(self, w: tuple[float, float, float]) -> tuple[float, float, float]:
+                x, y, z = w
+                return (x * self.c + z * self.s, y, -x * self.s + z * self.c)
+
+            def local_to_world(self, loc: tuple[float, float, float]) -> tuple[float, float, float]:
+                x, y, z = loc
+                return (x * self.c - z * self.s, y, x * self.s + z * self.c)
+
+        for lang in ('ko', 'en'):
+            with use_language(lang):
+                now = [100.0]
+                sc = OnFootScanner(clock=lambda: now[0])
+                frame0 = _RotatingZoneFrame(0.0)
+                pose0 = OnFootPlayerPose(world_pos=(0.0, 0.0, 0.0), right=(1.0, 0.0, 0.0), up=(0.0, 1.0, 0.0), forward=(0.0, 0.0, 1.0))
+                vendor = OnFootTarget(
+                    target_id='vendor:0x10', category='vendor', kind='inter_astra',
+                    name='Ambrose Jimenez', role='Inter Astra',
+                    world_pos=(0.0, 0.0, 10.0), distance_m=10.0, azimuth_deg=0.0, entity_addr=0x10,
+                )
+                term = OnFootTarget(
+                    target_id='terminal:0x20', category='terminal', kind='concourse_terminal',
+                    name='Terminal', world_pos=(5.0, 0.0, 0.0), distance_m=5.0, azimuth_deg=90.0, entity_addr=0x20,
+                )
+                sc.update_snapshot(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=pose0, targets=(vendor, term)),
+                    zone_frame=frame0,
+                )
+                on, _tgt, _msg = sc.toggle_beacon(lang=lang)
+                self.assertTrue(on)
+                self.assertEqual(sc.tracked_target().target_id, 'vendor:0x10')
+
+                # Rotate station by 30 deg at t=+1.0s while targets drop out of slow world discovery:
+                # 1. Both general (1.5s) and tracked (3.0s) stay alive via Hold-Over!
+                # 2. Zone-local reprojection eliminates Coriolis drift (azimuth stays 0 deg)!
+                now[0] += 1.0
+                frame1 = _RotatingZoneFrame(30.0)
+                r30 = math.radians(30.0)
+                pose1 = OnFootPlayerPose(
+                    world_pos=(0.0, 0.0, 0.0),
+                    right=(math.cos(r30), 0.0, math.sin(r30)),
+                    up=(0.0, 1.0, 0.0),
+                    forward=(-math.sin(r30), 0.0, math.cos(r30)),
+                )
+                sc.update_snapshot(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=pose1, targets=()),
+                    zone_frame=frame1,
+                )
+                self.assertIsNotNone(sc.find_target_by_id('terminal:0x20'))
+                tracked = sc.tracked_target()
+                self.assertIsNotNone(tracked)
+                assert tracked is not None
+                self.assertAlmostEqual(tracked.azimuth_deg, 0.0, delta=0.2)
+                self.assertAlmostEqual(tracked.distance_m, 10.0, delta=0.2)
+
+                # At t=+1.6s (> 1.5s general TTL, < 3.0s tracked TTL):
+                # general target expires, active tracked target stays alive without silent switching!
+                now[0] += 0.6
+                sc.update_snapshot(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=pose1, targets=()),
+                    zone_frame=frame1,
+                )
+                self.assertIsNone(sc.find_target_by_id('terminal:0x20'))
+                self.assertTrue(sc.beacon_enabled)
+                self.assertEqual(sc.tracked_target().target_id, 'vendor:0x10')
+                self.assertIsNone(sc.consume_lost_target_message(lang=lang))
+
+                # At t=+3.1s (> 3.0s tracked TTL): safe-stop beacon and announce bilingual lost-target message
+                now[0] += 1.5
+                sc.update_snapshot(
+                    HumanoidStateSnapshot(on_foot=True, zone='concourse', pose=pose1, targets=()),
+                    zone_frame=frame1,
+                )
+                self.assertFalse(sc.beacon_enabled)
+                self.assertIsNone(sc.tracked_target())
+                lost_msg = sc.consume_lost_target_message(lang=lang)
+                self.assertIsNotNone(lost_msg)
+                assert lost_msg is not None
+                if lang == 'ko':
+                    self.assertIn('추적 대상이 사라져', lost_msg)
+                else:
+                    self.assertIn('Tracked target lost', lost_msg)
+
+                # Arrival UX: End on already interact-ready target announces arrival instead of path tracking
+                from native.hubs.humanoid_state.views import OnFootInteractionPrompt
+
+                arrived_snap = HumanoidStateSnapshot(
+                    on_foot=True,
+                    zone='concourse',
+                    pose=pose0,
+                    targets=(OnFootTarget(
+                        target_id='vendor:0x10', category='vendor', kind='inter_astra',
+                        name='Ambrose Jimenez', role='Inter Astra', distance_m=1.8, azimuth_deg=5.0,
+                    ),),
+                    interaction_prompt=OnFootInteractionPrompt(
+                        object_name='Ambrose Jimenez', action_text='Talk', binding_text='[E]',
+                        in_interact_range=True, from_character_marker=True,
+                    ),
+                )
+                sc.update_snapshot(arrived_snap)
+                on_arr, _tgt_arr, msg_arr = sc.toggle_beacon(lang=lang)
+                self.assertTrue(on_arr)
+                self.assertIn('이미' if lang == 'ko' else 'Already at', msg_arr)
+                self.assertIn('E 키' if lang == 'ko' else 'interact with E', msg_arr)
+
+                # UIProvider fast-pose 0.020s clamp separated from slower default 0.035s clamp
+                prov = UIProvider('.', host_check=lambda *_: None)
+                prov.set_onfoot_monitoring(True, interval_s=0.020)
+                self.assertAlmostEqual(prov._onfoot_monitor_interval_s, 0.020, places=4)
+                prov.set_onfoot_monitoring(True, interval_s=0.030)
+                self.assertAlmostEqual(prov._onfoot_monitor_interval_s, 0.035, places=4)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -2,15 +2,15 @@
 from __future__ import annotations
 
 from collections import Counter
+import inspect
 import math
 import struct
 from typing import Any
 
 from elite_access.native_client import NativeReadError
-from ._transforms import _is_orthonormal_basis
+from ._transforms import _is_orthonormal_basis, _read_xform_component
 from native.core.memory import _is_plausible_user_ptr, _packet_invalidated, _read_chunked
 from native.collector.packet_session import PacketAnchorChanged
-from ._transforms import _read_xform_component
 from .constants import (
     COMP_ENTITY_IFACE_OFF,
     MAX_SCAN_DISTANCE_M,
@@ -32,11 +32,16 @@ from .constants import (
     classify_turbolift_name,
     clean_npc_name,
 )
+from .fast_pose_reader import (
+    compute_gaze_pitch_deg,
+    project_eye_basis_to_horizontal,
+    read_player_eye_frame,
+    resolve_ecs_component_ptr,
+)
 from .views import OnFootPlayerPose, OnFootTarget
 
-_MAX_COMPONENT_SLOT = 256
-_MAX_WORLD_COORD_ABS = 1e7
 _POOLED_CLUSTER_MIN_COUNT = 3
+_READ_XFORM_HAS_DYN_LAYOUT = 'dyn_layout' in inspect.signature(_read_xform_component).parameters
 
 
 def _rethrow_if_packet_dead(session: Any, exc: Exception) -> None:
@@ -90,67 +95,6 @@ def project_target_to_player_frame(
     az_deg = math.degrees(math.atan2(lx, lz)) if horiz > 1e-4 else 0.0
     el_deg = math.degrees(math.atan2(ly, horiz)) if dist > 1e-4 else 0.0
     return (lx, ly, lz), dist, az_deg, el_deg
-
-
-def project_eye_basis_to_horizontal(
-    eye_right: tuple[float, float, float],
-    eye_up: tuple[float, float, float],
-    eye_fwd: tuple[float, float, float],
-    body_up: tuple[float, float, float],
-) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
-    """Project live ``HumanoidEyeComponent`` basis onto the gravity-horizontal plane ``body_up``.
-
-    In Odyssey, ``DynamicTransform`` (body/feet) stays frozen during in-place arrow turns
-    until the player walks or pauses ~1s, whereas ``HumanoidEyeComponent`` updates with 0ms
-    latency every frame. Projecting onto ``body_up`` yields pitch-free horizontal ``(right, fwd)``.
-    """
-    if not _is_orthonormal_basis(eye_right, eye_up, eye_fwd):
-        return None
-    bu_mag = math.sqrt(body_up[0] ** 2 + body_up[1] ** 2 + body_up[2] ** 2)
-    if not (0.85 <= bu_mag <= 1.15):
-        return None
-    bu = (body_up[0] / bu_mag, body_up[1] / bu_mag, body_up[2] / bu_mag)
-
-    def _cross(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
-        return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
-
-    def _norm(v: tuple[float, float, float]) -> tuple[float, float, float] | None:
-        m = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
-        return (v[0] / m, v[1] / m, v[2] / m) if m >= 0.15 else None
-
-    df = eye_fwd[0] * bu[0] + eye_fwd[1] * bu[1] + eye_fwd[2] * bu[2]
-    h_fwd = _norm((eye_fwd[0] - df * bu[0], eye_fwd[1] - df * bu[1], eye_fwd[2] - df * bu[2]))
-    if h_fwd is not None:
-        h_right = _norm(_cross(bu, h_fwd))
-        if h_right is not None:
-            return h_right, h_fwd
-    dr = eye_right[0] * bu[0] + eye_right[1] * bu[1] + eye_right[2] * bu[2]
-    h_right = _norm((eye_right[0] - dr * bu[0], eye_right[1] - dr * bu[1], eye_right[2] - dr * bu[2]))
-    if h_right is not None:
-        h_fwd = _norm(_cross(h_right, bu))
-        if h_fwd is not None:
-            return h_right, h_fwd
-    return None
-
-
-def compute_gaze_pitch_deg(
-    eye_fwd: tuple[float, float, float],
-    body_up: tuple[float, float, float],
-    body_fwd: tuple[float, float, float],
-) -> float | None:
-    """Compute signed gaze pitch in degrees (``+`` looking up, ``-`` looking down, ``0`` level)."""
-    if not (all(math.isfinite(v) for v in eye_fwd) and all(math.isfinite(v) for v in body_up)):
-        return None
-    mag = math.sqrt(eye_fwd[0] ** 2 + eye_fwd[1] ** 2 + eye_fwd[2] ** 2)
-    if not (0.85 <= mag <= 1.15):
-        return None
-    ef = (eye_fwd[0] / mag, eye_fwd[1] / mag, eye_fwd[2] / mag)
-    # Camera basis column 2 in Cobra points along -view_forward when eye faces opposite body_fwd.
-    dot_fwd = ef[0] * body_fwd[0] + ef[1] * body_fwd[1] + ef[2] * body_fwd[2]
-    if dot_fwd < -0.25:
-        ef = (-ef[0], -ef[1], -ef[2])
-    sin_pitch = max(-1.0, min(1.0, ef[0] * body_up[0] + ef[1] * body_up[1] + ef[2] * body_up[2]))
-    return round(math.degrees(math.asin(sin_pitch)), 1)
 
 
 def walk_cobra_pool_slabs(
@@ -234,43 +178,24 @@ def resolve_entity_xform(
     recipe: HumanoidBuildRecipe,
 ) -> tuple[str, tuple[float, float, float] | None, tuple[float, float, float], tuple[float, float, float] | None, tuple[float, float, float] | None, tuple[float, float, float] | None] | None:
     """Resolve ``EntityInterface -> EntityBase -> ECS TransformComponent`` cleanly inside an active packet."""
-    base_ptr = ent_iface - recipe.entity_interface_to_base_offset
-    if not _is_plausible_user_ptr(base_ptr):
+    resolved = resolve_ecs_component_ptr(session, ent_iface, tid_xform, recipe)
+    if resolved is None:
         return None
+    xf_ptr, xf_slot = resolved
     try:
-        efields = session.object_fields(base_ptr, recipe.entity_vtable_rva, ((0x10, 16),))
-        schema_ptr, comp_arr = struct.unpack('<2Q', efields[(0x10, 16)])
-        if not (_is_plausible_user_ptr(schema_ptr) and _is_plausible_user_ptr(comp_arr)):
+        xf_kwargs: dict[str, Any] = {
+            'module_base': mb,
+            'dyn_vt_rva': recipe.xform_dynamic_vtable_rva,
+            'static_vt_rva': recipe.xform_static_vtable_rva,
+            'static_pos_off': recipe.xform_static_pos_offset,
+            'dyn_vel_off': recipe.xform_dyn_vel_offset,
+        }
+        if _READ_XFORM_HAS_DYN_LAYOUT:
+            xf_kwargs['dyn_layout'] = recipe.xform_dyn_layout
+        res = _read_xform_component(session, xf_ptr, xf_slot, **xf_kwargs)
+        if res[0] == 'dynamic' and recipe.xform_dyn_layout is None:
             return None
-        scraw = session.read(schema_ptr, 0x38, base_ptr + 0x10, schema_ptr, 0x38)
-        if len(scraw) < 0x38:
-            return None
-        slot_map = struct.unpack_from('<Q', scraw, 0x30)[0]
-        if not _is_plausible_user_ptr(slot_map):
-            return None
-        sm_off = tid_xform * 16
-        sl_raw = session.read(slot_map + sm_off, 8, schema_ptr + 0x30, slot_map, sm_off + 8)
-        if len(sl_raw) < 8:
-            return None
-        slot_idx = struct.unpack('<Q', sl_raw)[0]
-        if slot_idx >= _MAX_COMPONENT_SLOT:
-            return None
-        xf_raw = session.read(comp_arr + slot_idx * 8, 8, base_ptr + 0x18, comp_arr, (slot_idx + 1) * 8)
-        if len(xf_raw) < 8:
-            return None
-        xf_ptr = struct.unpack('<Q', xf_raw)[0]
-        if not _is_plausible_user_ptr(xf_ptr):
-            return None
-        return _read_xform_component(
-            session,
-            xf_ptr,
-            comp_arr + slot_idx * 8,
-            module_base=mb,
-            dyn_vt_rva=recipe.xform_dynamic_vtable_rva,
-            static_vt_rva=recipe.xform_static_vtable_rva,
-            static_pos_off=recipe.xform_static_pos_offset,
-            dyn_vel_off=recipe.xform_dyn_vel_offset,
-        )
+        return res
     except (NativeReadError, PacketAnchorChanged, ValueError, KeyError, struct.error) as exc:
         _rethrow_if_packet_dead(session, exc)
         return None
@@ -316,42 +241,6 @@ def _resolve_boarding_ring_pos(
     return None
 
 
-def _read_player_eye_frame(
-    session: Any,
-    mb: int,
-    recipe: HumanoidBuildRecipe,
-    player_entity: int,
-    body_up: tuple[float, float, float],
-    body_fwd: tuple[float, float, float],
-) -> tuple[
-    float | None,
-    tuple[float, float, float] | None,
-    tuple[float, float, float] | None,
-    tuple[float, float, float] | None,
-]:
-    """Read live player eye basis from ``HumanoidEyeComponent`` (0ms yaw + gaze pitch)."""
-    eyes, _ = walk_cobra_pool_slabs(
-        session, mb, recipe.eye_pool_rva, recipe.eye_vtable_rva, max_slabs=2,
-    )
-    mat_off = recipe.eye_matrix_offset
-    for _comp_addr, ent_iface, off, buf in eyes:
-        if ent_iface != player_entity:
-            continue
-        if off + mat_off + 0x40 > len(buf):
-            continue
-        right = struct.unpack_from('<3f', buf, off + mat_off + 0x00)
-        up = struct.unpack_from('<3f', buf, off + mat_off + 0x10)
-        fwd = struct.unpack_from('<3f', buf, off + mat_off + 0x20)
-        eye_pos = struct.unpack_from('<3f', buf, off + mat_off + 0x30)
-        if not (_is_orthonormal_basis(right, up, fwd) and all(math.isfinite(v) and abs(v) <= _MAX_WORLD_COORD_ABS for v in eye_pos)):
-            continue
-        proj = project_eye_basis_to_horizontal(right, up, fwd, body_up)
-        h_right, h_fwd = proj if proj is not None else (None, None)
-        pitch = compute_gaze_pitch_deg(fwd, body_up, h_fwd if h_fwd is not None else body_fwd)
-        return pitch, eye_pos, h_right, h_fwd
-    return None, None, None, None
-
-
 def _resolve_local_player_entity(
     session: Any,
     mb: int,
@@ -395,10 +284,14 @@ def read_on_foot_world_in_packet(
     recipe: HumanoidBuildRecipe,
     *,
     tid_xform: int,
+    tid_eye: int | None = None,
     zone: str = 'on_foot',
     heading_deg: float | None = None,
     ship_world_pos: tuple[float, float, float] | None = None,
     compass_ship_target: tuple[float, float] | None = None,
+    tracked_entity_addr: int = 0,
+    suppress_turbolift_button_fallback: bool = False,
+    booth_index_by_addr: dict[int, int] | None = None,
     out_meta: dict[str, Any] | None = None,
 ) -> tuple[int, OnFootPlayerPose | None, tuple[OnFootTarget, ...]]:
     """Read player pose and categorized 3D targets inside an ALREADY-OPEN fast packet."""
@@ -417,11 +310,21 @@ def read_on_foot_world_in_packet(
         return player_ent, None, ()
 
     p_speed = math.sqrt(p_vel[0] ** 2 + p_vel[1] ** 2 + p_vel[2] ** 2)
-    gaze_pitch, eye_pos, eye_h_right, eye_h_fwd = _read_player_eye_frame(
-        session, mb, recipe, player_ent, p_up, p_fwd,
+    gaze_pitch, eye_pos, eye_h_right, eye_h_fwd, eye_ptr, eye_slot = read_player_eye_frame(
+        session, mb, recipe, player_ent, p_up, p_fwd, tid_eye=tid_eye,
     )
+    pose_yaw_source = 'body_fallback'
     if eye_h_right is not None and eye_h_fwd is not None:
         p_right, p_fwd = eye_h_right, eye_h_fwd
+        pose_yaw_source = 'eye'
+    if out_meta is not None:
+        pxf_ptr_res = resolve_ecs_component_ptr(session, player_ent, tid_xform, recipe)
+        if pxf_ptr_res is not None:
+            out_meta['player_xform_ptr'] = pxf_ptr_res[0]
+            out_meta['player_xform_slot'] = pxf_ptr_res[1]
+        if eye_ptr:
+            out_meta['player_eye_ptr'] = eye_ptr
+            out_meta['player_eye_slot'] = eye_slot
     pose = OnFootPlayerPose(
         world_pos=p_pos,
         right=p_right,
@@ -432,6 +335,7 @@ def read_on_foot_world_in_packet(
         heading_deg=heading_deg,
         gaze_pitch_deg=gaze_pitch,
         eye_pos=eye_pos,
+        pose_yaw_source=pose_yaw_source,
     )
 
     # Read identity names, conversation vendor types, event interactables, and turbolifts
@@ -484,7 +388,7 @@ def read_on_foot_world_in_packet(
         if bucket in pooled_buckets:
             continue
         local_xyz, dist, az_deg, el_deg = project_target_to_player_frame(pos, p_pos, p_right, p_up, p_fwd)
-        if dist > MAX_SCAN_DISTANCE_M or dist < 0.15:
+        if dist > MAX_SCAN_DISTANCE_M or (dist < 0.15 and ent_iface != tracked_entity_addr):
             continue
         npc_name = name_by_ent.get(ent_iface, '')
         is_vendor = vtype in VENDOR_NATIVE_NAMES
@@ -597,7 +501,7 @@ def read_on_foot_world_in_packet(
     if (
         recipe.turbolift_button_pool_rva
         and recipe.turbolift_button_vtable_rva
-        and not (zone == 'concourse' and elevator_positions)
+        and not (zone == 'concourse' and (elevator_positions or suppress_turbolift_button_fallback))
     ):
         lift_btns, _ = walk_cobra_pool_slabs(
             session, mb, recipe.turbolift_button_pool_rva, recipe.turbolift_button_vtable_rva, max_slabs=4,
@@ -626,6 +530,13 @@ def read_on_foot_world_in_packet(
         # Assign stable deterministic booth numbers by entity address
         btn_candidates.sort(key=lambda item: item[0])
         for idx, (ent_iface, pos, local_xyz, dist, az_deg, el_deg) in enumerate(btn_candidates, start=1):
+            if booth_index_by_addr is not None:
+                booth_num = booth_index_by_addr.get(ent_iface)
+                if booth_num is None:
+                    booth_num = max(booth_index_by_addr.values(), default=0) + 1
+                    booth_index_by_addr[ent_iface] = booth_num
+            else:
+                booth_num = idx
             tid = f'elevator:{ent_iface:#x}'
             if tid in seen_ids:
                 continue
@@ -635,7 +546,7 @@ def read_on_foot_world_in_packet(
                 target_id=tid,
                 category='elevator',
                 kind='hangar_turbolift',
-                name=str(idx),
+                name=str(booth_num),
                 world_pos=pos,
                 local_xyz=local_xyz,
                 distance_m=dist,
@@ -731,7 +642,11 @@ def read_on_foot_world_in_packet(
     if resolved_ship_pos is not None and all(math.isfinite(v) for v in resolved_ship_pos):
         local_xyz, dist, az_deg, el_deg = project_target_to_player_frame(resolved_ship_pos, p_pos, p_right, p_up, p_fwd)
         hangar_vert_ok = (zone != 'hangar') or (abs(local_xyz[1]) <= 30.0)
-        min_ship_dist = 0.0 if resolved_ship_kind == 'ship_boarding' else 0.5
+        min_ship_dist = (
+            0.0
+            if (resolved_ship_kind == 'ship_boarding' or (tracked_entity_addr and resolved_ship_ent == tracked_entity_addr))
+            else 0.5
+        )
         if min_ship_dist <= dist <= max_ship_dist and hangar_vert_ok:
             # A landed ship's hull center sits 5..25m above the hangar deck / ground;
             # project floor delta to 0 and report horizontal deck distance so walking underneath
@@ -760,7 +675,7 @@ def read_on_foot_world_in_packet(
         c_dist, c_rel_az = compass_ship_target
         if math.isfinite(c_dist) and 0.5 <= c_dist <= max_ship_dist and math.isfinite(c_rel_az):
             targets.append(OnFootTarget(
-                target_id='ship:compass',
+                target_id='ship:own',
                 category='ship',
                 kind='own_ship',
                 name='Ship',

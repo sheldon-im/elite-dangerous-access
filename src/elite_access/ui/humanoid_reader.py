@@ -32,6 +32,8 @@ class HumanoidReaderMixin:
         dialogue_subtitle: str = '',
         ship_world_pos=None,
         read_markers: bool = True,
+        fast_pose_only: bool = False,
+        tracked_entity_addr: int = 0,
     ):
         """Read Odyssey on-foot 3D world pose, targets, vitals, and optional HumanoidMarkersApp."""
         session, cache = self._ensure_session(context)
@@ -50,15 +52,28 @@ class HumanoidReaderMixin:
                 prompt = read_humanoid_markers_hud(session, game=game, cache=cache)
             except Exception:
                 prompt = None
-        snap = hub.read_snapshot(
-            session,
-            game,
-            status_hint=status_hint,
-            humanoid_hud=humanoid_hud,
-            dialogue_subtitle=dialogue_subtitle,
-            interaction_prompt=prompt,
-            ship_world_pos=ship_world_pos,
-        )
+        snap = None
+        if fast_pose_only:
+            snap = hub.read_fast_pose(
+                session,
+                game,
+                status_hint=status_hint,
+                humanoid_hud=humanoid_hud,
+                dialogue_subtitle=dialogue_subtitle,
+                interaction_prompt=prompt,
+                tracked_entity_addr=tracked_entity_addr,
+            )
+        if snap is None:
+            snap = hub.read_snapshot(
+                session,
+                game,
+                status_hint=status_hint,
+                humanoid_hud=humanoid_hud,
+                dialogue_subtitle=dialogue_subtitle,
+                interaction_prompt=prompt,
+                ship_world_pos=ship_world_pos,
+                tracked_entity_addr=tracked_entity_addr,
+            )
         if snap is None:
             return None
         return snap, time.monotonic_ns()

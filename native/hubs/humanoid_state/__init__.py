@@ -30,6 +30,14 @@ from .constants import (
     detect_on_foot_zone,
     resolve_humanoid_recipe,
 )
+from .fast_pose_reader import (
+    FastPoseReader,
+    FastPoseResult,
+    compute_gaze_pitch_deg,
+    project_eye_basis_to_horizontal,
+    read_player_eye_frame,
+    resolve_ecs_component_ptr,
+)
 from .hub import HumanoidStateHub
 from .navmesh_reader import (
     DetourNavMeshReader,
@@ -52,9 +60,11 @@ from .views import (
     OnFootTarget,
     OnFootVitals,
 )
-from .world_reader import compute_gaze_pitch_deg, project_target_to_player_frame
+from .world_reader import project_target_to_player_frame
 
 __all__ = [
+    'FastPoseReader',
+    'FastPoseResult',
     'FLAGS2_BREATHABLE_ATMOSPHERE',
     'FLAGS2_COLD',
     'FLAGS2_HOT',
@@ -97,7 +107,10 @@ __all__ = [
     'detect_on_foot_zone',
     'keep_humanoid_collision_mask',
     'parse_detour_tile_blob',
+    'project_eye_basis_to_horizontal',
     'project_target_to_player_frame',
     'rasterize_triangles_to_physics_grid',
+    'read_player_eye_frame',
+    'resolve_ecs_component_ptr',
     'resolve_humanoid_recipe',
 ]

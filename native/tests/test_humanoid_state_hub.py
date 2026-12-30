@@ -314,8 +314,11 @@ class HumanoidStateHubTests(unittest.TestCase):
         self.assertAlmostEqual(lifts[0].azimuth_deg, 90.0, delta=0.5)
 
         # Compass-derived My Ship (heading 135 - player heading 45 = +90 deg right)
+        # Uses unified canonical 'ship:own' ID with has_exact_3d=False
         ships = snap.targets_by_category('ship')
         self.assertEqual(len(ships), 1)
+        self.assertEqual(ships[0].target_id, 'ship:own')
+        self.assertFalse(ships[0].has_exact_3d)
         self.assertAlmostEqual(ships[0].distance_m, 82.5, delta=0.1)
         self.assertAlmostEqual(ships[0].azimuth_deg, 90.0, delta=0.5)
 
@@ -658,6 +661,121 @@ class HumanoidStateHubTests(unittest.TestCase):
         assert flag_snap is not None
         self.assertEqual(flag_snap.player_entity_addr, player_ent)
         self.assertEqual(len(flag_snap.targets_by_category('ship')), 1)
+
+    def test_stage1_booth_stability_tracked_zero_dist_and_concourse_button_block(self) -> None:
+        from native.hubs.humanoid_state.world_reader import read_on_foot_world_in_packet
+
+        rec = KNOWN_HUMANOID_RECIPES_BY_BUILD[BUILD_ID]
+        mb = 0x7FF700000000
+        sess = _FakeMemSession(build_id=BUILD_ID, module_base=mb)
+        tid_xform = 163
+        sess.write(mb + rec.xform_type_id_rva, struct.pack('<I', tid_xform))
+
+        heap_cursor = 0x25000000000
+
+        def alloc_block(size: int) -> tuple[int, bytearray]:
+            nonlocal heap_cursor
+            addr = heap_cursor
+            heap_cursor += ((size + 0xFFF) & ~0xFFF) + 0x1000
+            return addr, sess.alloc(addr, size)
+
+        schema_addr, schema_buf = alloc_block(0x60)
+        slot_map_addr, slot_map_buf = alloc_block(tid_xform * 16 + 0x40)
+        struct.pack_into('<Q', schema_buf, 0x30, slot_map_addr)
+        struct.pack_into('<Q', slot_map_buf, tid_xform * 16, 5)
+
+        def make_entity(pos: tuple[float, float, float], *, dynamic: bool = False) -> int:
+            base_addr, ebuf = alloc_block(0x80)
+            comp_arr_addr, cbuf = alloc_block(0x80)
+            struct.pack_into('<Q', ebuf, 0x00, mb + rec.entity_vtable_rva)
+            struct.pack_into('<Q', ebuf, 0x10, schema_addr)
+            struct.pack_into('<Q', ebuf, 0x18, comp_arr_addr)
+            if dynamic:
+                xf_addr, xbuf = alloc_block(0x440)
+                struct.pack_into('<Q', xbuf, 0x00, mb + rec.xform_dynamic_vtable_rva)
+                xbuf[0x410] = 1
+                struct.pack_into('<3f', xbuf, 0x188 + 0x00, 1.0, 0.0, 0.0)
+                struct.pack_into('<3f', xbuf, 0x188 + 0x10, 0.0, 1.0, 0.0)
+                struct.pack_into('<3f', xbuf, 0x188 + 0x20, 0.0, 0.0, 1.0)
+                struct.pack_into('<3f', xbuf, 0x188 + 0x30, *pos)
+            else:
+                xf_addr, xbuf = alloc_block(0x200)
+                struct.pack_into('<Q', xbuf, 0x00, mb + rec.xform_static_vtable_rva)
+                struct.pack_into('<3f', xbuf, rec.xform_static_pos_offset, *pos)
+            struct.pack_into('<Q', cbuf, 5 * 8, xf_addr)
+            return base_addr + rec.entity_interface_to_base_offset
+
+        def write_pool(pool_rva: int, vt_rva: int, stride: int, items: list[tuple[int, dict[int, bytes]]]) -> None:
+            if not items:
+                sess.write(mb + pool_rva, bytes(0x70))
+                return
+            sz = 0x80 + len(items) * stride + 0x100
+            slab_addr, sbuf = alloc_block(sz)
+            struct.pack_into('<Q', sbuf, 0x20, 0)
+            struct.pack_into('<Q', sbuf, 0x48, sz)
+            for i, (ent, extra) in enumerate(items):
+                o = 0x80 + i * stride
+                struct.pack_into('<Q', sbuf, o, mb + vt_rva)
+                struct.pack_into('<Q', sbuf, o + 0x38, ent)
+                for rel, payload in extra.items():
+                    sbuf[o + rel:o + rel + len(payload)] = payload
+            phdr = bytearray(0x70)
+            struct.pack_into('<Q', phdr, 0x30, slab_addr)
+            struct.pack_into('<Q', phdr, 0x68, stride)
+            sess.write(mb + pool_rva, bytes(phdr))
+
+        player_ent = make_entity((0.0, 0.0, 0.0), dynamic=True)
+        close_npc = make_entity((0.0, 0.0, 0.05), dynamic=True)  # < 0.15m of player!
+        btn1 = make_entity((0.0, 0.0, 10.0))
+        btn2 = make_entity((4.0, 0.0, 10.0))
+        write_pool(rec.humanoid_pool_rva, rec.humanoid_vtable_rva, 0x600, [(player_ent, {}), (close_npc, {})])
+        write_pool(rec.visor_pool_rva, rec.visor_vtable_rva, 0x1E8, [(player_ent, {})])
+        write_pool(rec.eye_pool_rva, rec.eye_vtable_rva, 0x9A0, [])
+        write_pool(rec.identity_pool_rva, rec.identity_vtable_rva, 0x350, [])
+        write_pool(rec.conversation_pool_rva, rec.conversation_vtable_rva, 0x210, [
+            (close_npc, {rec.conversation_vendor_type_offset: struct.pack('<I', 4)}),
+        ])
+        write_pool(rec.event_interactable_pool_rva, rec.event_interactable_vtable_rva, 0x240, [])
+        write_pool(rec.turbolift_pool_rva, rec.turbolift_vtable_rva, 0x258, [])
+        write_pool(rec.turbolift_button_pool_rva, rec.turbolift_button_vtable_rva, 0x150, [(btn1, {}), (btn2, {})])
+        write_pool(rec.boardable_vessel_pool_rva, rec.boardable_vessel_vtable_rva, 0x368, [])
+
+        # 1. Tracked target is exempt from dist < 0.15m filter; deterministic booth indices stay pinned
+        booth_map: dict[int, int] = {}
+        sess.begin()
+        _pe, pose, tgts1 = read_on_foot_world_in_packet(
+            sess, mb, rec, tid_xform=tid_xform, zone='hangar',
+            tracked_entity_addr=close_npc, booth_index_by_addr=booth_map,
+        )
+        sess.end_retry()
+        self.assertIsNotNone(pose)
+        assert pose is not None
+        self.assertEqual(pose.pose_yaw_source, 'body_fallback')
+        self.assertTrue(any(t.entity_addr == close_npc for t in tgts1))
+        lifts1 = {t.entity_addr: t.name for t in tgts1 if t.category == 'elevator'}
+        self.assertEqual(lifts1[btn1], '1')
+        self.assertEqual(lifts1[btn2], '2')
+
+        # Drop btn1 -> btn2 MUST retain booth '2' instead of renumbering to '1'!
+        write_pool(rec.turbolift_button_pool_rva, rec.turbolift_button_vtable_rva, 0x150, [(btn2, {})])
+        sess.begin()
+        _pe2, _pose2, tgts2 = read_on_foot_world_in_packet(
+            sess, mb, rec, tid_xform=tid_xform, zone='hangar',
+            tracked_entity_addr=0, booth_index_by_addr=booth_map,
+        )
+        sess.end_retry()
+        self.assertFalse(any(t.entity_addr == close_npc for t in tgts2))
+        lifts2 = {t.entity_addr: t.name for t in tgts2 if t.category == 'elevator'}
+        self.assertEqual(lifts2[btn2], '2')
+
+        # 2. In concourse with suppress_turbolift_button_fallback=True, TurboLiftDoorButton fallback is blocked
+        sess.begin()
+        _pe3, _pose3, tgts3 = read_on_foot_world_in_packet(
+            sess, mb, rec, tid_xform=tid_xform, zone='concourse',
+            suppress_turbolift_button_fallback=True,
+        )
+        sess.end_retry()
+        self.assertEqual([t for t in tgts3 if t.category == 'elevator'], [])
 
 
 if __name__ == '__main__':

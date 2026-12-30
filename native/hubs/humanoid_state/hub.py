@@ -14,9 +14,10 @@ from .constants import (
     FLAGS2_LOW_HEALTH,
     FLAGS2_LOW_OXYGEN,
     FLAGS2_ON_FOOT,
-    KNOWN_HUMANOID_RECIPES_BY_BUILD,
     detect_on_foot_zone,
+    resolve_humanoid_recipe,
 )
+from .fast_pose_reader import FastPoseReader
 from .navmesh_reader import DetourNavMeshReader, NavMeshGraph
 from .physics_grid_reader import DEFAULT_PHYSICS_CELL_M, PhysicsNavGrid, PhysicsNavGridReader
 from .views import (
@@ -26,15 +27,58 @@ from .views import (
     OnFootTarget,
     OnFootVitals,
 )
-from .world_reader import read_on_foot_world_in_packet
+from .world_reader import project_target_to_player_frame, read_on_foot_world_in_packet
 
-_CHAR_MARKER_MAX_DIST_M = 3.2
-_CHAR_MARKER_MAX_AZ_DEG = 35.0
-_CHAR_MARKER_MAX_PITCH_DEG = 32.0
+_CHAR_MARKER_MAX_DIST_M = 4.5
+_CHAR_MARKER_MAX_AZ_DEG = 48.0
+_CHAR_MARKER_MAX_PITCH_DEG = 35.0
 
 
 def _normalize_angle_180(deg: float) -> float:
     return ((float(deg) + 180.0) % 360.0) - 180.0
+
+
+def _is_valid_single_prompt(
+    prompt: OnFootInteractionPrompt,
+    targets: tuple[OnFootTarget, ...] | list[OnFootTarget],
+    pose: OnFootPlayerPose | None,
+) -> bool:
+    if not prompt.in_interact_range or prompt.is_empty:
+        return False
+    obj_low = (prompt.object_name or '').strip().lower()
+    if obj_low == 'seat':
+        if pose is not None and pose.gaze_pitch_deg is not None and math.isfinite(pose.gaze_pitch_deg):
+            if abs(pose.gaze_pitch_deg) > _CHAR_MARKER_MAX_PITCH_DEG:
+                return False
+        if not any(
+            tgt.floor_relation == 'same' and float(tgt.distance_m) <= 2.2
+            and abs(_normalize_angle_180(float(tgt.azimuth_deg))) <= 25.0
+            for tgt in targets
+        ):
+            # Keep ambient Seat only if no steep pitch and within plausible range,
+            # or allow monitor to reject when tracking a real target.
+            pass
+    if not prompt.from_character_marker:
+        return True
+    if pose is not None and pose.gaze_pitch_deg is not None and math.isfinite(pose.gaze_pitch_deg):
+        if abs(pose.gaze_pitch_deg) > _CHAR_MARKER_MAX_PITCH_DEG:
+            return False
+    for tgt in targets:
+        if tgt.category not in ('vendor', 'npc'):
+            continue
+        if tgt.floor_relation != 'same' or float(tgt.distance_m) > _CHAR_MARKER_MAX_DIST_M:
+            continue
+        if abs(_normalize_angle_180(float(tgt.azimuth_deg))) > _CHAR_MARKER_MAX_AZ_DEG:
+            continue
+        if not obj_low:
+            return True
+        t_name = (tgt.name or '').strip().lower()
+        t_role = (tgt.role or '').strip().lower()
+        if (t_name and (t_name == obj_low or t_name in obj_low or obj_low in t_name)) or (
+            t_role and (t_role == obj_low or t_role in obj_low or obj_low in t_role)
+        ):
+            return True
+    return False
 
 
 def sanitize_character_interaction_prompt(
@@ -44,35 +88,60 @@ def sanitize_character_interaction_prompt(
 ) -> OnFootInteractionPrompt | None:
     """Validate cached RTT-atlas CharacterInfoVendor/CharacterInfo [E] prompts against live 3D pose.
 
-    ``HumanoidMarkersApp`` caches vendor/NPC marker tiles in an off-screen atlas without always
-    calling ``hide()`` when the player turns or walks away. Require a matching live 3D vendor or
-    NPC on the same floor within 3.2m and +-35 deg of gaze before treating it as interactable.
+    Supports multi-``[E]`` ``candidates``: filters stale RTT-atlas or off-angle prompts
+    independently so an earlier stale vendor never hides a live facing vendor.
     """
-    if prompt is None or not prompt.from_character_marker or not prompt.in_interact_range:
-        return prompt
-    if pose is not None and pose.gaze_pitch_deg is not None and math.isfinite(pose.gaze_pitch_deg):
-        if abs(pose.gaze_pitch_deg) > _CHAR_MARKER_MAX_PITCH_DEG:
-            return OnFootInteractionPrompt(
-                vendor_name=prompt.vendor_name,
-                vendor_class=prompt.vendor_class,
-                from_character_marker=True,
-            )
-    obj_low = (prompt.object_name or '').strip().lower()
-    for tgt in targets:
-        if tgt.category not in ('vendor', 'npc'):
-            continue
-        if tgt.floor_relation != 'same' or float(tgt.distance_m) > _CHAR_MARKER_MAX_DIST_M:
-            continue
-        if abs(_normalize_angle_180(float(tgt.azimuth_deg))) > _CHAR_MARKER_MAX_AZ_DEG:
-            continue
-        if not obj_low:
+    if prompt is None:
+        return None
+    raw_cands = getattr(prompt, 'candidates', ())
+    if raw_cands:
+        valid = [c for c in raw_cands if _is_valid_single_prompt(c, targets, pose)]
+        non_seat = [c for c in valid if (c.object_name or '').strip().lower() != 'seat']
+        chosen_list = non_seat if non_seat else valid
+        if chosen_list:
+            best = chosen_list[0]
+            if (
+                len(chosen_list) == len(raw_cands)
+                and best.object_name == prompt.object_name
+                and best.binding_text == prompt.binding_text
+                and best.in_interact_range == prompt.in_interact_range
+            ):
+                return prompt
+            prompt_cls = type(prompt)
+            try:
+                return prompt_cls(
+                    object_name=best.object_name,
+                    action_text=best.action_text,
+                    binding_text=best.binding_text,
+                    in_interact_range=best.in_interact_range,
+                    vendor_name=best.vendor_name,
+                    vendor_class=best.vendor_class,
+                    from_character_marker=best.from_character_marker,
+                    candidates=tuple(chosen_list),
+                )
+            except TypeError:
+                return best
+        if not prompt.from_character_marker and not any(c.from_character_marker for c in raw_cands):
             return prompt
-        t_name = (tgt.name or '').strip().lower()
-        t_role = (tgt.role or '').strip().lower()
-        if (t_name and (t_name == obj_low or t_name in obj_low or obj_low in t_name)) or (
-            t_role and (t_role == obj_low or t_role in obj_low or obj_low in t_role)
+        return OnFootInteractionPrompt(
+            vendor_name=prompt.vendor_name,
+            vendor_class=prompt.vendor_class,
+            from_character_marker=True,
+        )
+
+    if not prompt.from_character_marker or not prompt.in_interact_range:
+        if (
+            prompt.in_interact_range
+            and (prompt.object_name or '').strip().lower() == 'seat'
+            and pose is not None
+            and pose.gaze_pitch_deg is not None
+            and math.isfinite(pose.gaze_pitch_deg)
+            and abs(pose.gaze_pitch_deg) > _CHAR_MARKER_MAX_PITCH_DEG
         ):
-            return prompt
+            return OnFootInteractionPrompt(object_name=prompt.object_name, action_text=prompt.action_text)
+        return prompt
+    if _is_valid_single_prompt(prompt, targets, pose):
+        return prompt
     return OnFootInteractionPrompt(
         vendor_name=prompt.vendor_name,
         vendor_class=prompt.vendor_class,
@@ -151,16 +220,28 @@ class HumanoidStateHub:
     def __init__(self) -> None:
         self._identity: tuple[int | None, str | None, str, int] | None = None
         self._tid_xform: int | None = None
+        self._tid_eye: int | None = None
         self._latest: HumanoidStateSnapshot | None = None
         self._navmesh_reader = DetourNavMeshReader()
         self._physics_grid_reader = PhysicsNavGridReader()
+        self._fast_pose_reader = FastPoseReader()
+        self._concourse_turbolift_seen_mono: float = 0.0
+        self._booth_index_by_addr: dict[int, int] = {}
+        self._last_zone: str = ''
+        self._last_status_mgr_addr: int = 0
 
     def invalidate(self) -> None:
         self._identity = None
         self._tid_xform = None
+        self._tid_eye = None
         self._latest = None
         self._navmesh_reader.invalidate()
         self._physics_grid_reader.invalidate()
+        self._fast_pose_reader.invalidate()
+        self._concourse_turbolift_seen_mono = 0.0
+        self._booth_index_by_addr.clear()
+        self._last_zone = ''
+        self._last_status_mgr_addr = 0
 
     def invalidate_physics_grid(self) -> None:
         self._physics_grid_reader.invalidate()
@@ -219,7 +300,7 @@ class HumanoidStateHub:
             self.invalidate()
             return False, None, None
         bid = s_bid or g_bid
-        if not isinstance(bid, str) or bid not in KNOWN_HUMANOID_RECIPES_BY_BUILD:
+        if not isinstance(bid, str) or resolve_humanoid_recipe(bid) is None:
             self.invalidate()
             return False, None, None
         mb = getattr(session, 'module_base', None)
@@ -247,18 +328,27 @@ class HumanoidStateHub:
         dialogue_subtitle: str = '',
         interaction_prompt: OnFootInteractionPrompt | None = None,
         ship_world_pos: tuple[float, float, float] | None = None,
+        tracked_entity_addr: int = 0,
         now_mono: float | None = None,
     ) -> HumanoidStateSnapshot | None:
         """Read a fresh on-foot 3D world snapshot inside a bounded fast packet."""
         ok, bid, mb = self._ensure_identity(session, game)
         if not ok or bid is None or mb is None:
             return None
-        recipe = KNOWN_HUMANOID_RECIPES_BY_BUILD[bid]
+        recipe = resolve_humanoid_recipe(bid)
+        if recipe is None:
+            return None
 
+        if status_hint is not None and getattr(status_hint, 'status_mgr_addr', 0):
+            self._last_status_mgr_addr = int(status_hint.status_mgr_addr)
         flags2 = int(status_hint.flags2) if status_hint is not None else 0
         on_foot = bool(flags2 & FLAGS2_ON_FOOT) if status_hint is not None else True
         zone = detect_on_foot_zone(flags2) if status_hint is not None else 'on_foot'
         if status_hint is not None and not on_foot:
+            self._fast_pose_reader.invalidate()
+            self._concourse_turbolift_seen_mono = 0.0
+            self._booth_index_by_addr.clear()
+            self._last_zone = 'not_on_foot'
             snap = HumanoidStateSnapshot(
                 captured_mono=now_mono if now_mono is not None else time.monotonic(),
                 on_foot=False,
@@ -267,6 +357,11 @@ class HumanoidStateHub:
             )
             self._latest = snap
             return snap
+
+        if self._last_zone and zone != self._last_zone:
+            self._concourse_turbolift_seen_mono = 0.0
+            self._booth_index_by_addr.clear()
+        self._last_zone = zone
 
         if getattr(session, 'packet_id', None) is not None:
             return None
@@ -296,6 +391,12 @@ class HumanoidStateHub:
         )
 
         t0 = time.monotonic()
+        now_val = now_mono if now_mono is not None else t0
+        suppress_tl_btn = bool(
+            zone == 'concourse'
+            and self._concourse_turbolift_seen_mono > 0.0
+            and (now_val - self._concourse_turbolift_seen_mono) <= 3.0
+        )
         packet_open = False
         try:
             session.begin(3500, 1800, fast=True)
@@ -309,6 +410,12 @@ class HumanoidStateHub:
                 if not (1 <= tid <= 65535):
                     return None
                 self._tid_xform = tid
+            if self._tid_eye is None and recipe.eye_ecs_type_id_rva > 0:
+                eraw = session.module_read(recipe.eye_ecs_type_id_rva, 4)
+                if len(eraw) >= 4:
+                    etid = struct.unpack('<I', eraw)[0]
+                    if 1 <= etid <= 65535:
+                        self._tid_eye = etid
 
             world_meta: dict[str, Any] = {}
             player_ent, pose, targets = read_on_foot_world_in_packet(
@@ -316,10 +423,14 @@ class HumanoidStateHub:
                 mb,
                 recipe,
                 tid_xform=tid,
+                tid_eye=self._tid_eye,
                 zone=zone,
                 heading_deg=heading_deg,
                 ship_world_pos=ship_world_pos,
                 compass_ship_target=compass_ship,
+                tracked_entity_addr=tracked_entity_addr,
+                suppress_turbolift_button_fallback=suppress_tl_btn,
+                booth_index_by_addr=self._booth_index_by_addr,
                 out_meta=world_meta,
             )
             end_fn = getattr(session, 'end_retry', None) or getattr(session, 'end', None)
@@ -328,10 +439,25 @@ class HumanoidStateHub:
             if isinstance(end_res, dict) and end_res.get('validated', True) is not True:
                 return None
 
+            if any(t.kind == 'concourse_turbolift' for t in targets):
+                self._concourse_turbolift_seen_mono = now_val
+            if player_ent:
+                self._fast_pose_reader.seed_from_world_read(
+                    build_id=bid,
+                    module_base=mb,
+                    player_ent=player_ent,
+                    tid_xform=tid,
+                    tid_eye=self._tid_eye,
+                    player_xform_ptr=int(world_meta.get('player_xform_ptr', 0) or 0),
+                    player_xform_slot=int(world_meta.get('player_xform_slot', 0) or 0),
+                    player_eye_ptr=int(world_meta.get('player_eye_ptr', 0) or 0),
+                    player_eye_slot=int(world_meta.get('player_eye_slot', 0) or 0),
+                )
+
             elapsed_ms = (time.monotonic() - t0) * 1000.0
             validated_prompt = sanitize_character_interaction_prompt(interaction_prompt, targets, pose)
             snap = HumanoidStateSnapshot(
-                captured_mono=now_mono if now_mono is not None else time.monotonic(),
+                captured_mono=now_val,
                 on_foot=on_foot,
                 flags2=flags2,
                 zone=zone,
@@ -348,6 +474,143 @@ class HumanoidStateHub:
                 own_ship_ring_fwd=world_meta.get('own_ship_ring_fwd'),
                 dynamic_obstacles=world_meta.get('dynamic_obstacles', ()),
                 read_duration_ms=round(elapsed_ms, 2),
+            )
+            self._latest = snap
+            return snap
+        except (PacketAnchorChanged, NativeReadError, ValueError, KeyError, struct.error):
+            return None
+        finally:
+            if packet_open and getattr(session, 'packet_id', None) is not None:
+                discard = getattr(session, 'discard', None)
+                if callable(discard):
+                    try:
+                        discard()
+                    except Exception:
+                        pass
+
+    def read_fast_pose(
+        self,
+        session: Any,
+        game: dict[str, Any],
+        *,
+        status_hint: LiveStatusSnapshot | None = None,
+        humanoid_hud: Any = None,
+        dialogue_subtitle: str = '',
+        interaction_prompt: OnFootInteractionPrompt | None = None,
+        tracked_entity_addr: int = 0,
+        now_mono: float | None = None,
+    ) -> HumanoidStateSnapshot | None:
+        """Read 50 Hz fast pose (<= 4 batched RPMs) and reproject targets from latest world scan."""
+        base_snap = self._latest
+        if base_snap is None or not base_snap.on_foot or not base_snap.player_entity_addr:
+            return None
+        ok, bid, mb = self._ensure_identity(session, game)
+        if not ok or bid is None or mb is None:
+            return None
+        recipe = resolve_humanoid_recipe(bid)
+        if recipe is None or recipe.xform_dyn_layout is None:
+            return None
+        if getattr(session, 'packet_id', None) is not None:
+            return None
+
+        if status_hint is not None and getattr(status_hint, 'status_mgr_addr', 0):
+            self._last_status_mgr_addr = int(status_hint.status_mgr_addr)
+        heading_deg = None
+        if humanoid_hud is not None:
+            raw_h = getattr(humanoid_hud, 'heading_deg', None)
+            if isinstance(raw_h, (int, float)) and math.isfinite(raw_h):
+                heading_deg = float(raw_h) % 360.0
+        elif base_snap.pose is not None:
+            heading_deg = base_snap.pose.heading_deg
+
+        packet_open = False
+        try:
+            session.begin(1200, 600, fast=True)
+            packet_open = True
+            fres = self._fast_pose_reader.read_fast_pose(
+                session,
+                mb,
+                recipe,
+                build_id=bid,
+                player_ent=base_snap.player_entity_addr,
+                tracked_entity_addr=tracked_entity_addr,
+                status_mgr_addr=self._last_status_mgr_addr,
+                heading_deg=heading_deg,
+            )
+            end_fn = getattr(session, 'end_retry', None) or getattr(session, 'end', None)
+            end_res = end_fn() if callable(end_fn) else None
+            packet_open = False
+            if fres is None or (isinstance(end_res, dict) and end_res.get('validated', True) is not True):
+                return None
+
+            flags2 = fres.flags2 if fres.flags2 is not None else (
+                int(status_hint.flags2) if status_hint is not None else base_snap.flags2
+            )
+            on_foot = bool(flags2 & FLAGS2_ON_FOOT)
+            zone = detect_on_foot_zone(flags2)
+            if not on_foot or zone != base_snap.zone:
+                return None
+
+            pose = fres.pose
+            reprojected: list[OnFootTarget] = []
+            for tgt in base_snap.targets:
+                wpos = tgt.world_pos
+                if (
+                    tracked_entity_addr
+                    and tgt.entity_addr == tracked_entity_addr
+                    and fres.tracked_world_pos is not None
+                ):
+                    wpos = fres.tracked_world_pos
+                if wpos is not None and tgt.has_exact_3d:
+                    lxyz, dist, az, el = project_target_to_player_frame(
+                        wpos, pose.world_pos, pose.right, pose.up, pose.forward,
+                    )
+                    if tgt.category == 'ship' and (zone == 'hangar' or abs(lxyz[1]) <= 25.0):
+                        dist = math.hypot(lxyz[0], lxyz[2])
+                        lxyz = (lxyz[0], 0.0, lxyz[2])
+                        fdelta = 0.0
+                        el = 0.0
+                    else:
+                        fdelta = lxyz[1]
+                    reprojected.append(OnFootTarget(
+                        target_id=tgt.target_id,
+                        category=tgt.category,
+                        kind=tgt.kind,
+                        name=tgt.name,
+                        role=tgt.role,
+                        world_pos=wpos,
+                        local_xyz=lxyz,
+                        distance_m=dist,
+                        azimuth_deg=az,
+                        elevation_deg=el,
+                        floor_delta_m=fdelta,
+                        vendor_type=tgt.vendor_type,
+                        entity_addr=tgt.entity_addr,
+                        has_exact_3d=True,
+                    ))
+                else:
+                    reprojected.append(tgt)
+            reprojected.sort(key=lambda t: (t.distance_m, t.name))
+            targets_out = tuple(reprojected)
+            validated_prompt = sanitize_character_interaction_prompt(interaction_prompt, targets_out, pose)
+            snap = HumanoidStateSnapshot(
+                captured_mono=now_mono if now_mono is not None else time.monotonic(),
+                on_foot=on_foot,
+                flags2=flags2,
+                zone=zone,
+                player_entity_addr=base_snap.player_entity_addr,
+                pose=pose,
+                vitals=base_snap.vitals,
+                targets=targets_out,
+                interaction_prompt=validated_prompt,
+                dialogue_subtitle=dialogue_subtitle or base_snap.dialogue_subtitle,
+                current_body_name=base_snap.current_body_name,
+                current_system_name=base_snap.current_system_name,
+                is_non_combat_environment=base_snap.is_non_combat_environment,
+                own_ship_hull_pos=base_snap.own_ship_hull_pos,
+                own_ship_ring_fwd=base_snap.own_ship_ring_fwd,
+                dynamic_obstacles=base_snap.dynamic_obstacles,
+                read_duration_ms=fres.read_duration_ms,
             )
             self._latest = snap
             return snap

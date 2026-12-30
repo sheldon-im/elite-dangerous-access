@@ -276,6 +276,51 @@ class HumanoidScaleformTests(unittest.TestCase):
         p_term = sanitize_character_interaction_prompt(prompt, (rowen_far,), pose_lvl)
         self.assertIs(p_term, prompt)
 
+        # Multi-[E] collection: stale RTT-atlas Rowen Barnes [E] at index 0 MUST NOT
+        # prevent collecting & promoting live facing Ambrose Jimenez [E] at index 1!
+        v_amb_node = {'address': 52, 'kind': 'container', 'own_visible': True, 'owner_slot': 1}
+        v_amb_obj = {'address': 52, 'class_name': 'components::CharacterInfoVendor', '_node': v_amb_node}
+        v_amb_bind = {'address': 53, 'kind': 'container', 'own_visible': True, 'owner_slot': 1}
+        v_amb_btxt = {'address': 54, 'kind': 'text', 'name': 'text', 'own_visible': True}
+        v_amb_nm = {'address': 55, 'kind': 'text', 'name': 'nameField', 'own_visible': True}
+        v_amb_cls = {'address': 56, 'kind': 'text', 'name': 'classField', 'own_visible': True}
+        graph_multi = _FakeGraph(
+            objects={1: root_obj, 10: large_ref, 20: med_ref, 32: v_live_obj, 52: v_amb_obj},
+            children_map={
+                10: [im_hidden],
+                20: [v_live_node, v_amb_node],
+                32: [v_bind_box, v_live_nm, v_live_cls],
+                33: [v_bind_txt],
+                52: [v_amb_bind, v_amb_nm, v_amb_cls],
+                53: [v_amb_btxt],
+            },
+            text_map={
+                34: '[E]', 35: 'Rowen Barnes', 36: 'Talk',
+                54: '[E]', 55: 'Ambrose Jimenez', 56: 'Talk',
+            },
+            refs={(1, '_largeIndicators'): large_ref, (1, '_mediumIndicators'): med_ref},
+        )
+        with mock.patch('native.hubs.scaleform.hud.humanoid_markers._read_reference_fast', side_effect=lambda _g, o, f, _c=None: graph_multi._refs.get((o['address'], f))), \
+             mock.patch('native.hubs.scaleform.hud.humanoid_markers._read_field_fast', side_effect=lambda _g, o, f, _k, _c=None: None), \
+             mock.patch('native.hubs.scaleform.hud.humanoid_markers._display_node_for_ref', side_effect=lambda _g, r: r.get('_node')), \
+             mock.patch('native.hubs.scaleform.hud.humanoid_markers._safe_short_class_name', side_effect=lambda _g, o, _c=None: o['class_name'].rsplit('::', 1)[-1]):
+            prompt_multi = extract_humanoid_markers_from_root(graph_multi, root_obj)
+
+        self.assertIsNotNone(prompt_multi)
+        cands = getattr(prompt_multi, 'candidates', ())
+        self.assertEqual([c.object_name for c in cands], ['Rowen Barnes', 'Ambrose Jimenez'])
+
+        ambrose_facing = OnFootTarget(
+            target_id='vendor:ia', category='vendor', kind='inter_astra',
+            name='Ambrose Jimenez', role='Inter Astra', distance_m=3.8, azimuth_deg=42.0, floor_delta_m=0.0,
+        )
+        sanitized = sanitize_character_interaction_prompt(prompt_multi, (rowen_far, ambrose_facing), pose_lvl)
+        self.assertIsNotNone(sanitized)
+        assert sanitized is not None
+        self.assertTrue(sanitized.in_interact_range)
+        self.assertEqual(sanitized.object_name, 'Ambrose Jimenez')
+        self.assertEqual([c.object_name for c in getattr(sanitized, 'candidates', ())], ['Ambrose Jimenez'])
+
     def test_read_humanoid_markers_hud_identity_and_cache_clear(self) -> None:
         import unittest.mock as mock
         from native.hubs.scaleform.constants import BUILD_ID

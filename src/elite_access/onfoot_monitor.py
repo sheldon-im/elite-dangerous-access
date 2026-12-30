@@ -10,6 +10,7 @@ from typing import Callable
 
 from elite_access.i18n import pick, t
 from native.hubs.humanoid_state.views import HumanoidStateSnapshot, OnFootInteractionPrompt, OnFootTarget
+from .onfoot_nav_solution import is_target_interact_ready, match_interaction_prompt
 
 GAZE_PITCH_ALERT_DEG = 20.0
 GAZE_PITCH_RESET_DEG = 12.0
@@ -31,6 +32,16 @@ STUCK_MOVE_RESET_M = 0.35
 STUCK_COOLDOWN_S = 3.5
 
 PROMPT_COOLDOWN_S = 1.4
+PROMPT_DROP_HOLD_S = 0.45
+PROMPT_HOLD_MAX_MOVE_M = 0.25
+PROMPT_HOLD_MAX_YAW_DEG = 10.0
+PROMPT_HOLD_MAX_PITCH_DEG = 8.0
+PROMPT_EXPLICIT_CLEAR_TICKS = 2
+
+FLOOR_ENTER_DELTA_M = 2.40
+FLOOR_EXIT_DELTA_M = 1.65
+FLOOR_DWELL_S = 0.20
+FLOOR_STATELESS_THRESHOLD_M = 2.2
 
 _VK_W = 0x57
 _VK_A = 0x41
@@ -61,12 +72,95 @@ def default_movement_key_held() -> bool:
     return r != 0.0 or f != 0.0
 
 
+@dataclass
+class _FloorEntryState:
+    latched: str = 'same'
+    pending_state: str | None = None
+    pending_since: float | None = None
+
+
+class OnFootFloorStateTracker:
+    """Pure-position Schmitt-Trigger floor tracker (enter >= 2.40m, exit <= 1.65m, 0.20s dwell)."""
+
+    def __init__(self, *, clock: Callable[[], float] | None = None) -> None:
+        self._clock = clock or time.monotonic
+        self._states: dict[str, _FloorEntryState] = {}
+        self._zone: str = ''
+
+    def reset(self) -> None:
+        self._states.clear()
+        self._zone = ''
+
+    @staticmethod
+    def stateless_relation(floor_delta_m: float) -> str:
+        """Stateless +-2.2m fallback for callers without temporal tracking."""
+        dy = float(floor_delta_m)
+        if dy >= FLOOR_STATELESS_THRESHOLD_M:
+            return 'upper'
+        if dy <= -FLOOR_STATELESS_THRESHOLD_M:
+            return 'lower'
+        return 'same'
+
+    def resolve(
+        self,
+        target: OnFootTarget | None,
+        *,
+        now: float | None = None,
+        zone: str = '',
+    ) -> str:
+        if target is None:
+            return 'same'
+        if zone and self._zone and zone != self._zone:
+            self._states.clear()
+        if zone:
+            self._zone = zone
+        dy = float(getattr(target, 'floor_delta_m', 0.0))
+        if not getattr(target, 'has_exact_3d', True):
+            return self.stateless_relation(dy)
+        t_now = self._clock() if now is None else float(now)
+        tid = target.target_id
+        st = self._states.get(tid)
+        if st is None:
+            init_rel = 'upper' if dy >= FLOOR_ENTER_DELTA_M else ('lower' if dy <= -FLOOR_ENTER_DELTA_M else 'same')
+            self._states[tid] = _FloorEntryState(latched=init_rel)
+            if len(self._states) > 64:
+                oldest = next(iter(self._states))
+                if oldest != tid:
+                    self._states.pop(oldest, None)
+            return init_rel
+
+        cur = st.latched
+        if cur == 'same':
+            desired = 'upper' if dy >= FLOOR_ENTER_DELTA_M else ('lower' if dy <= -FLOOR_ENTER_DELTA_M else 'same')
+        elif cur == 'upper':
+            desired = 'lower' if dy <= -FLOOR_ENTER_DELTA_M else ('same' if dy <= FLOOR_EXIT_DELTA_M else 'upper')
+        else:
+            desired = 'upper' if dy >= FLOOR_ENTER_DELTA_M else ('same' if dy >= -FLOOR_EXIT_DELTA_M else 'lower')
+
+        if desired == cur:
+            st.pending_state = None
+            st.pending_since = None
+            return cur
+        if st.pending_state != desired:
+            st.pending_state = desired
+            st.pending_since = t_now
+            return cur
+        if st.pending_since is not None and (t_now - st.pending_since) >= FLOOR_DWELL_S:
+            st.latched = desired
+            st.pending_state = None
+            st.pending_since = None
+        return st.latched
+
+
 @dataclass(frozen=True)
 class OnFootMonitorEvents:
     """Structured announcements and cue requests emitted from one monitor tick."""
 
     messages: tuple[str, ...] = ()
     play_arrival_cue: bool = False
+    interact_ready: bool = False
+    matched_prompt: OnFootInteractionPrompt | None = None
+    resolved_floor_relation: str = 'same'
 
 
 class OnFootMonitor:
@@ -82,9 +176,17 @@ class OnFootMonitor:
         self._clock = clock or time.monotonic
         self._movement_key_held_fn = movement_key_held_fn
         self._movement_vector_fn = movement_vector_fn or default_movement_vector
+        self._floor_tracker = OnFootFloorStateTracker(clock=self._clock)
         self._last_zone: str | None = None
         self._last_prompt_sig: tuple[str, str, str, bool] | None = None
         self._last_prompt_mono: float = 0.0
+        self._held_prompt: OnFootInteractionPrompt | None = None
+        self._held_prompt_mono: float = 0.0
+        self._held_prompt_pos: tuple[float, float, float] | None = None
+        self._held_prompt_fwd: tuple[float, float, float] | None = None
+        self._held_prompt_pitch: float | None = None
+        self._explicit_clear_streak: int = 0
+        self._last_ship_ring_ready: bool = False
         self._last_subtitle: str = ''
         self._pitch_off_since: float | None = None
         self._pitch_alerted: bool = False
@@ -100,9 +202,17 @@ class OnFootMonitor:
         self._close_prompt_seen: bool = False
 
     def reset(self) -> None:
+        self._floor_tracker.reset()
         self._last_zone = None
         self._last_prompt_sig = None
         self._last_prompt_mono = 0.0
+        self._held_prompt = None
+        self._held_prompt_mono = 0.0
+        self._held_prompt_pos = None
+        self._held_prompt_fwd = None
+        self._held_prompt_pitch = None
+        self._explicit_clear_streak = 0
+        self._last_ship_ring_ready = False
         self._last_subtitle = ''
         self._pitch_off_since = None
         self._pitch_alerted = False
@@ -116,6 +226,42 @@ class OnFootMonitor:
         self._close_last_az = None
         self._close_last_mono = 0.0
         self._close_prompt_seen = False
+
+    def resolve_floor_relation(self, target: OnFootTarget | None, *, zone: str = '') -> str:
+        return self._floor_tracker.resolve(target, now=self._clock(), zone=zone)
+
+    def _clear_prompt_hold(self) -> None:
+        self._held_prompt = None
+        self._held_prompt_mono = 0.0
+        self._held_prompt_pos = None
+        self._held_prompt_fwd = None
+        self._held_prompt_pitch = None
+        self._explicit_clear_streak = 0
+
+    def _within_prompt_hold_bounds(self, snapshot: HumanoidStateSnapshot, now: float) -> bool:
+        if self._held_prompt is None or (now - self._held_prompt_mono) > PROMPT_DROP_HOLD_S:
+            return False
+        pose = getattr(snapshot, 'pose', None)
+        if pose is None:
+            return True
+        if self._held_prompt_pos is not None:
+            dx = pose.world_pos[0] - self._held_prompt_pos[0]
+            dy = pose.world_pos[1] - self._held_prompt_pos[1]
+            dz = pose.world_pos[2] - self._held_prompt_pos[2]
+            if math.sqrt(dx * dx + dy * dy + dz * dz) >= PROMPT_HOLD_MAX_MOVE_M:
+                return False
+        if self._held_prompt_fwd is not None:
+            dot = max(-1.0, min(1.0, (
+                pose.forward[0] * self._held_prompt_fwd[0]
+                + pose.forward[1] * self._held_prompt_fwd[1]
+                + pose.forward[2] * self._held_prompt_fwd[2]
+            )))
+            if math.degrees(math.acos(dot)) >= PROMPT_HOLD_MAX_YAW_DEG:
+                return False
+        if self._held_prompt_pitch is not None and pose.gaze_pitch_deg is not None and math.isfinite(pose.gaze_pitch_deg):
+            if abs(pose.gaze_pitch_deg - self._held_prompt_pitch) >= PROMPT_HOLD_MAX_PITCH_DEG:
+                return False
+        return True
 
     @staticmethod
     def _format_zone_transition(zone: str, *, lang: str | None = None) -> str:
@@ -199,6 +345,7 @@ class OnFootMonitor:
         *,
         now: float,
         prompt_in_range: bool,
+        resolved_floor_relation: str = 'same',
         lang: str | None = None,
     ) -> str:
         """Guide final 4.5m horizontal/vertical alignment so blind players lock onto [E] quickly."""
@@ -221,7 +368,7 @@ class OnFootMonitor:
             return ''
 
         dist = float(tracked_target.distance_m)
-        if tracked_target.floor_relation != 'same' or dist > CLOSE_RANGE_EXIT_M:
+        if resolved_floor_relation != 'same' or dist > CLOSE_RANGE_EXIT_M:
             self._close_last_kind = ''
             self._close_prompt_seen = False
             return ''
@@ -336,6 +483,7 @@ class OnFootMonitor:
         guidance=None,
         navmesh=None,
         detour_tracker=None,
+        active_root: str | None = None,
         lang: str | None = None,
     ) -> OnFootMonitorEvents:
         """Process a fresh ``HumanoidStateSnapshot`` and return any new speech/cue events."""
@@ -353,6 +501,9 @@ class OnFootMonitor:
             self._last_zone = cur_zone
         elif cur_zone != self._last_zone and cur_zone != 'not_on_foot':
             self._last_zone = cur_zone
+            self._floor_tracker.reset()
+            self._clear_prompt_hold()
+            self._last_ship_ring_ready = False
             self._close_target_id = None
             self._close_last_kind = ''
             self._close_last_mono = 0.0
@@ -360,6 +511,8 @@ class OnFootMonitor:
             zmsg = self._format_zone_transition(cur_zone, lang=lang)
             if zmsg:
                 messages.append(zmsg)
+
+        resolved_floor = self._floor_tracker.resolve(tracked_target, now=now, zone=cur_zone)
 
         # 2. NPC dialogue subtitle (even while HumanoidDialogueApp is open)
         sub = (snapshot.dialogue_subtitle or '').strip()
@@ -374,31 +527,77 @@ class OnFootMonitor:
             self._move_anchor_pos = None
             self._move_anchor_mono = None
             self._pitch_off_since = None
-            return OnFootMonitorEvents(messages=tuple(messages), play_arrival_cue=False)
+            return OnFootMonitorEvents(
+                messages=tuple(messages),
+                play_arrival_cue=False,
+                interact_ready=False,
+                matched_prompt=None,
+                resolved_floor_relation=resolved_floor,
+            )
 
-        # 3. Proximity [E] interaction prompt from HumanoidMarkersApp
-        # Preserve _last_prompt_sig when prompt is None (markers skipped on alternate poll ticks)
-        # so standing near an interactable does not repeat the same prompt every cooldown.
+        # 3. Proximity [E] interaction prompt from HumanoidMarkersApp (multi-candidate + 0.45s drop hold + 2-tick clear)
         prompt = snapshot.interaction_prompt
+        matched_prompt = match_interaction_prompt(
+            snapshot,
+            tracked_target,
+            active_root=active_root,
+            resolved_floor_relation=resolved_floor,
+        )
+        ship_ring_ready = bool(
+            tracked_target is not None
+            and tracked_target.category == 'ship'
+            and is_target_interact_ready(
+                snapshot,
+                tracked_target,
+                active_root=active_root,
+                resolved_floor_relation=resolved_floor,
+            )
+        )
         prompt_active_ready = False
-        if prompt is not None:
+        effective_prompt: OnFootInteractionPrompt | None = None
+        if matched_prompt is not None:
+            prompt_active_ready = True
+            effective_prompt = matched_prompt
+            self._held_prompt = matched_prompt
+            self._held_prompt_mono = now
+            self._held_prompt_pos = snapshot.pose.world_pos if snapshot.pose is not None else None
+            self._held_prompt_fwd = snapshot.pose.forward if snapshot.pose is not None else None
+            self._held_prompt_pitch = snapshot.pose.gaze_pitch_deg if snapshot.pose is not None else None
+            self._explicit_clear_streak = 0
+            sig = matched_prompt.signature
+            if sig != self._last_prompt_sig and (now - self._last_prompt_mono) >= PROMPT_COOLDOWN_S:
+                self._last_prompt_sig = sig
+                self._last_prompt_mono = now
+                text = self._format_interaction_prompt(matched_prompt)
+                if text:
+                    messages.append(text)
+                    play_arrival = True
+        elif prompt is None:
+            # Packet drop / skipped markers poll: preserve dedupe signature and hold interact_ready for 0.45s
+            if self._within_prompt_hold_bounds(snapshot, now):
+                prompt_active_ready = True
+                effective_prompt = self._held_prompt
+            else:
+                self._clear_prompt_hold()
+        else:
             suppress_ambient_seat = bool(
                 tracked_target is not None
                 and tracked_target.category in ('vendor', 'terminal', 'elevator', 'npc', 'ship')
                 and (prompt.object_name or '').strip().lower() == 'seat'
             )
-            if prompt.in_interact_range and not prompt.is_empty and not suppress_ambient_seat:
-                prompt_active_ready = True
-                sig = prompt.signature
-                if sig != self._last_prompt_sig and (now - self._last_prompt_mono) >= PROMPT_COOLDOWN_S:
-                    self._last_prompt_sig = sig
-                    self._last_prompt_mono = now
-                    text = self._format_interaction_prompt(prompt)
-                    if text:
-                        messages.append(text)
-                        play_arrival = True
-            elif not suppress_ambient_seat:
+            if not suppress_ambient_seat:
                 self._last_prompt_sig = None
+            self._explicit_clear_streak += 1
+            if self._explicit_clear_streak < PROMPT_EXPLICIT_CLEAR_TICKS and self._within_prompt_hold_bounds(snapshot, now):
+                prompt_active_ready = True
+                effective_prompt = self._held_prompt
+            else:
+                self._clear_prompt_hold()
+
+        if ship_ring_ready and not self._last_ship_ring_ready:
+            play_arrival = True
+        self._last_ship_ring_ready = ship_ring_ready
+        eff_interact_ready = bool(prompt_active_ready or ship_ring_ready)
 
         # 3b. Close-range [E] interaction-spot alignment assist (<= 4.5m of tracked target)
         close_msg = self._evaluate_close_range_assist(
@@ -406,7 +605,8 @@ class OnFootMonitor:
             tracked_target,
             guidance,
             now=now,
-            prompt_in_range=prompt_active_ready,
+            prompt_in_range=eff_interact_ready,
+            resolved_floor_relation=resolved_floor,
             lang=lang,
         )
         if close_msg and not messages:
@@ -518,4 +718,10 @@ class OnFootMonitor:
                 self._move_anchor_mono = None
                 self._stuck_alerted = False
 
-        return OnFootMonitorEvents(messages=tuple(messages), play_arrival_cue=play_arrival)
+        return OnFootMonitorEvents(
+            messages=tuple(messages),
+            play_arrival_cue=play_arrival,
+            interact_ready=eff_interact_ready,
+            matched_prompt=effective_prompt,
+            resolved_floor_relation=resolved_floor,
+        )
