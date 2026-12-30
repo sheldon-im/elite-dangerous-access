@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import heapq
 import math
-from typing import Any
+from typing import Any, Callable
 
-DEFAULT_PHYSICS_CELL_M = 0.75
+DEFAULT_PHYSICS_CELL_M = 0.50
+BOARDING_SANCTUARY_RADIUS_M = 1.50
 MAX_STEP_Y_M = 0.65
 _BODY_MIN_CLEAR_Y_M = 0.38
 _BODY_MAX_CLEAR_Y_M = 1.80
@@ -180,14 +182,21 @@ def rasterize_triangles_to_physics_grid(
     cell_m: float = DEFAULT_PHYSICS_CELL_M,
     cache_key: tuple[Any, ...] = (),
     read_duration_ms: float = 0.0,
+    sanctuary_points_local: tuple[tuple[float, float, float], ...] = (),
+    sanctuary_radius_m: float = BOARDING_SANCTUARY_RADIUS_M,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> PhysicsNavGrid | None:
     """Build a reachable multi-layer 2.5D walkable heightfield + clearance map from local triangles.
 
     Each triangle entry is ``(p0, p1, p2, allow_walkable)`` in grid-local ``(R, U, F)`` meters.
     Set ``allow_walkable=False`` for ship hulls/vehicles so roofs never become walkable floors
     while low bellies and landing-gear struts still block player headroom cleanly.
+    ``sanctuary_points_local`` protects a ``sanctuary_radius_m`` (default 1.5m) disk around
+    boarding rings from ship belly/landing-gear overhang occlusion.
     """
     if not triangles or cell_m <= 0.1:
+        return None
+    if cancel_check is not None and cancel_check():
         return None
 
     inv_c = 1.0 / cell_m
@@ -201,7 +210,9 @@ def rasterize_triangles_to_physics_grid(
     solid_spans: dict[tuple[int, int], list[tuple[float, float]]] = {}
     all_ys: dict[tuple[int, int], list[float]] = {}
 
-    for p0, p1, p2, allow_walk in triangles:
+    for tri_idx, (p0, p1, p2, allow_walk) in enumerate(triangles):
+        if cancel_check is not None and (tri_idx & 0x3FF) == 0 and cancel_check():
+            return None
         x0, y0, z0 = p0
         x1, y1, z1 = p1
         x2, y2, z2 = p2
@@ -283,6 +294,21 @@ def rasterize_triangles_to_physics_grid(
                     if ix_min <= kx <= ix_max and iz_min <= kz <= iz_max:
                         solid_spans.setdefault((kx, kz), []).append((sy_min, sy_max))
 
+    if cancel_check is not None and cancel_check():
+        return None
+
+    sanc_r2 = max(0.0, float(sanctuary_radius_m)) ** 2
+    sanc_pts = tuple(
+        sp for sp in sanctuary_points_local
+        if len(sp) == 3 and all(math.isfinite(v) for v in sp)
+    )
+
+    def _in_sanctuary(cx: float, cy: float, cz: float) -> bool:
+        for sx0, sy0, sz0 in sanc_pts:
+            if abs(cy - sy0) <= 1.5 and ((cx - sx0) ** 2 + (cz - sz0) ** 2) <= sanc_r2:
+                return True
+        return False
+
     # Build valid passable layers per (ix, iz) column
     cand_cells: dict[tuple[int, int, int], float] = {}
     cand_cols: dict[tuple[int, int], tuple[int, ...]] = {}
@@ -296,20 +322,23 @@ def rasterize_triangles_to_physics_grid(
                 clusters[-1] = y
         spans = solid_spans.get(kcell, ())
         other_ys = all_ys.get(kcell, ())
+        cx_cell = (kcell[0] + 0.5) * cell_m
+        cz_cell = (kcell[1] + 0.5) * cell_m
         valid: list[float] = []
         for cy in clusters:
             if cy < min_y_band or cy > max_y_band:
                 continue
             blocked = False
-            for smin, smax in spans:
-                if smax >= cy + _BODY_MIN_CLEAR_Y_M and smin <= cy + _BODY_MAX_CLEAR_Y_M:
-                    blocked = True
-                    break
-            if not blocked:
-                for oy in other_ys:
-                    if cy + _OVERHANG_MIN_Y_M <= oy <= cy + _OVERHANG_MAX_Y_M:
+            if not (sanc_pts and _in_sanctuary(cx_cell, cy, cz_cell)):
+                for smin, smax in spans:
+                    if smax >= cy + _BODY_MIN_CLEAR_Y_M and smin <= cy + _BODY_MAX_CLEAR_Y_M:
                         blocked = True
                         break
+                if not blocked:
+                    for oy in other_ys:
+                        if cy + _OVERHANG_MIN_Y_M <= oy <= cy + _OVERHANG_MAX_Y_M:
+                            blocked = True
+                            break
             if not blocked:
                 valid.append(cy)
         if valid:
@@ -319,6 +348,36 @@ def rasterize_triangles_to_physics_grid(
                 cand_cells[(ix, iz, lidx)] = vy
                 lids.append(lidx)
             cand_cols[kcell] = tuple(lids)
+
+    # Boarding Sanctuary: ensure cells inside 1.5m of BoardableVesselComponent boarding ring
+    # remain walkable if a real floor deck exists adjacent to the ring.
+    if sanc_pts and cand_cells:
+        r_cells = max(1, int(math.ceil(sanctuary_radius_m * inv_c)))
+        for sx0, sy0, sz0 in sanc_pts:
+            if not (min_y_band <= sy0 <= max_y_band):
+                continue
+            sbx0 = int(math.floor(sx0 * inv_c))
+            sbz0 = int(math.floor(sz0 * inv_c))
+            has_adj_floor = any(
+                (sbx0 + dx, sbz0 + dz) in cand_cols
+                for dx in range(-r_cells - 2, r_cells + 3)
+                for dz in range(-r_cells - 2, r_cells + 3)
+            )
+            if not has_adj_floor:
+                continue
+            for dx in range(-r_cells, r_cells + 1):
+                for dz in range(-r_cells, r_cells + 1):
+                    ix, iz = sbx0 + dx, sbz0 + dz
+                    cx_c = (ix + 0.5) * cell_m
+                    cz_c = (iz + 0.5) * cell_m
+                    if (cx_c - sx0) ** 2 + (cz_c - sz0) ** 2 > sanc_r2:
+                        continue
+                    col = cand_cols.get((ix, iz))
+                    if col and any(abs(cand_cells[(ix, iz, lidx)] - sy0) <= MAX_STEP_Y_M for lidx in col):
+                        continue
+                    next_lidx = (max(col) + 1) if col else 0
+                    cand_cells[(ix, iz, next_lidx)] = sy0
+                    cand_cols[(ix, iz)] = tuple(sorted((*col, next_lidx))) if col else (0,)
 
     if len(cand_cells) < _MIN_REACHABLE_CELLS:
         return None
@@ -388,38 +447,61 @@ def rasterize_triangles_to_physics_grid(
         k: tuple(sorted(v)) for k, v in col_layers_mut.items()
     }
 
-    # Multi-source BFS obstacle/railing/drop-off clearance distance field
+    # 8-neighbor boundary seeding + 8-connected Chamfer distance field
+    sqrt2 = math.sqrt(2.0)
+    diag_seed = 0.5 * (sqrt2 - 1.0) * cell_m
+    dirs_diag = ((1, 1), (1, -1), (-1, 1), (-1, -1))
+    dirs8 = (
+        (1, 0, 1.0),
+        (-1, 0, 1.0),
+        (0, 1, 1.0),
+        (0, -1, 1.0),
+        (1, 1, sqrt2),
+        (1, -1, sqrt2),
+        (-1, 1, sqrt2),
+        (-1, -1, sqrt2),
+    )
+
+    def _has_step_neighbor(nx: int, nz: int, cy: float) -> bool:
+        col = col_layers.get((nx, nz))
+        return bool(col and any(abs(cells[(nx, nz, nl)] - cy) <= MAX_STEP_Y_M for nl in col))
+
     clearance: dict[tuple[int, int, int], float] = {}
-    cq: deque[tuple[int, int, int]] = deque()
+    heap: list[tuple[float, tuple[int, int, int]]] = []
     for key, cy in cells.items():
         ix, iz, _l = key
-        is_edge = False
-        for dx, dz in dirs4:
-            nx, nz = ix + dx, iz + dz
-            col = col_layers.get((nx, nz))
-            if not col or not any(abs(cells[(nx, nz, nl)] - cy) <= MAX_STEP_Y_M for nl in col):
-                is_edge = True
-                break
-        if is_edge:
+        if any(not _has_step_neighbor(ix + dx, iz + dz, cy) for dx, dz in dirs4):
             clearance[key] = 0.0
-            cq.append(key)
+            heap.append((0.0, key))
+        elif any(not _has_step_neighbor(ix + dx, iz + dz, cy) for dx, dz in dirs_diag):
+            clearance[key] = diag_seed
+            heap.append((diag_seed, key))
 
-    while cq:
-        cur = cq.popleft()
-        cd = clearance[cur]
+    heapq.heapify(heap)
+    pop_count = 0
+    while heap:
+        if cancel_check is not None and (pop_count & 0x3FF) == 0 and cancel_check():
+            return None
+        pop_count += 1
+        cd, cur = heapq.heappop(heap)
+        if cd > clearance.get(cur, float('inf')) + 1e-9:
+            continue
         cy = cells[cur]
         ix, iz, _l = cur
-        nd = cd + cell_m
-        for dx, dz in dirs4:
+        for dx, dz, step_mult in dirs8:
             nx, nz = ix + dx, iz + dz
             col = col_layers.get((nx, nz))
             if not col:
                 continue
+            if dx != 0 and dz != 0:
+                if not (_has_step_neighbor(ix + dx, iz, cy) and _has_step_neighbor(ix, iz + dz, cy)):
+                    continue
+            nd = cd + step_mult * cell_m
             for nl in col:
                 nk = (nx, nz, nl)
                 if abs(cells[nk] - cy) <= MAX_STEP_Y_M and nd < clearance.get(nk, float('inf')):
                     clearance[nk] = nd
-                    cq.append(nk)
+                    heapq.heappush(heap, (nd, nk))
 
     min_lx = min((k[0] + 0.5) * cell_m for k in cells)
     max_lx = max((k[0] + 0.5) * cell_m for k in cells)

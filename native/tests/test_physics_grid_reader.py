@@ -199,6 +199,234 @@ class PhysicsGridReaderTests(unittest.TestCase):
         )
         self.assertIsNone(res)
 
+    def test_fails_closed_when_physics_layout_is_none(self) -> None:
+        from dataclasses import replace
+        from unittest import mock
+
+        bid = next(iter(KNOWN_HUMANOID_RECIPES_BY_BUILD))
+        partial_recipe = replace(KNOWN_HUMANOID_RECIPES_BY_BUILD[bid], physics_layout=None)
+
+        class _FakeSession:
+            build_id = bid
+            module_base = 0x7FF600000000
+            closed = False
+            connection_failed = False
+            packet_id = None
+            game = {'pid': 123, 'creation': '1'}
+
+            def module_read(self, _rva: int, _size: int) -> bytes:
+                raise AssertionError('Missing physics_layout must fail closed before reading memory')
+
+        with mock.patch('native.hubs.humanoid_state.physics_grid_reader.resolve_humanoid_recipe', return_value=partial_recipe):
+            reader = PhysicsNavGridReader()
+            self.assertIsNone(reader.read_physics_grid(
+                _FakeSession(),
+                {'pid': 123, 'creation': '1', 'build_id': bid},
+                origin_world=(0.0, 0.0, 0.0),
+                right_world=(1.0, 0.0, 0.0),
+                up_world=(0.0, 1.0, 0.0),
+                forward_world=(0.0, 0.0, 1.0),
+                zone='hangar',
+            ))
+            self.assertEqual(read_prop_npc_obstacles_in_packet(
+                _FakeSession(),
+                0x7FF600000000,
+                partial_recipe,
+                tid_xform=1,
+                player_ent=0x1000,
+                player_pos=(0.0, 0.0, 0.0),
+                player_up=(0.0, 1.0, 0.0),
+            ), ())
+
+    def test_8conn_chamfer_inner_corner_and_boarding_sanctuary(self) -> None:
+        # L-shaped walkable deck around an inner wall corner at x>=2.0, z>=2.0 (cell_m=1.0).
+        # Walkable cells: x in [0..5), z in [0..2) plus x in [0..2), z in [2..5).
+        # Cell (1, 1) has all 4 cardinal neighbors walkable, ONLY diagonal (2, 2) blocked!
+        tris: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float], bool]] = []
+        tris += _quad_tris((0.0, 0.0, 0.0), (5.0, 0.0, 0.0), (5.0, 0.0, 2.0), (0.0, 0.0, 2.0), True)
+        tris += _quad_tris((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 0.0, 5.0), (0.0, 0.0, 5.0), True)
+        grid = rasterize_triangles_to_physics_grid(
+            tris,
+            origin_world=(0.0, 0.0, 0.0),
+            right_world=(1.0, 0.0, 0.0),
+            up_world=(0.0, 1.0, 0.0),
+            forward_world=(0.0, 0.0, 1.0),
+            x_lim=(-1.0, 6.0),
+            z_lim=(-1.0, 6.0),
+            y_lim=(-1.0, 2.0),
+            seed_local=(1.5, 0.0, 1.5),
+            cell_m=1.0,
+        )
+        self.assertIsNotNone(grid)
+        assert grid is not None
+        # Old 4-connected BFS gave clearance=1.0m at (1, 1); 8-neighbor seeding gives 0.5*(sqrt(2)-1)*1.0 = ~0.207m!
+        c11 = grid.find_layer_in_column(1, 1, 0.0)
+        self.assertIsNotNone(c11)
+        assert c11 is not None
+        self.assertAlmostEqual(grid.clearance[c11], 0.5 * (math.sqrt(2.0) - 1.0), delta=0.02)
+
+        # Low-belly ship (1.1m headroom) with 1.5m Boarding Sanctuary at (0.0, 0.0, 11.5):
+        # sanctuary cells remain walkable and connected to open floor even under low ship belly!
+        hangar_tris: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float], bool]] = []
+        hangar_tris += _quad_tris((-8.0, 0.0, 0.0), (8.0, 0.0, 0.0), (8.0, 0.0, 20.0), (-8.0, 0.0, 20.0), True)
+        hangar_tris += _box_tris(-4.5, 4.5, 1.1, 3.5, 11.0, 19.0, False)
+        g_sanc = rasterize_triangles_to_physics_grid(
+            hangar_tris,
+            origin_world=(0.0, 0.0, 0.0),
+            right_world=(1.0, 0.0, 0.0),
+            up_world=(0.0, 1.0, 0.0),
+            forward_world=(0.0, 0.0, 1.0),
+            x_lim=(-9.0, 9.0),
+            z_lim=(-1.0, 21.0),
+            y_lim=(-1.0, 4.0),
+            seed_local=(0.0, 0.0, 2.0),
+            cell_m=0.50,
+            sanctuary_points_local=((0.0, 0.0, 11.5),),
+            sanctuary_radius_m=1.50,
+        )
+        self.assertIsNotNone(g_sanc)
+        assert g_sanc is not None
+        ring_cell = g_sanc.find_layer_in_column(int(math.floor(0.0 / 0.5)), int(math.floor(11.5 / 0.5)), 0.0)
+        self.assertIsNotNone(ring_cell)
+
+    def test_single_flight_async_rasterization_and_stale_cancellation(self) -> None:
+        from unittest import mock
+
+        bid = next(iter(KNOWN_HUMANOID_RECIPES_BY_BUILD))
+        recipe = KNOWN_HUMANOID_RECIPES_BY_BUILD[bid]
+        mb = 0x7FF600000000
+        # Build minimal fake PhysicsWorld + Scene + 1 TriMesh floor quad
+        pw_tail = 0x20000000
+        pw_addr = pw_tail + SLAB_FIRST_INST_OFF
+        scene_ptr = 0x21000000
+        body_ptr = 0x22000000
+        shape_ptr = 0x23000000
+        geom_ptr = 0x24000000
+        verts_ptr = 0x25000000
+        idx_ptr = 0x26000000
+
+        pw_hdr = bytearray(0x80)
+        struct.pack_into('<Q', pw_hdr, POOL_TAIL_SLAB_OFF, pw_tail)
+        pw_obj = bytearray(recipe.physics_scene_offset + 8)
+        struct.pack_into('<Q', pw_obj, 0, mb + recipe.physics_world_vtable_rva)
+        struct.pack_into('<Q', pw_obj, recipe.physics_scene_offset, scene_ptr)
+
+        scene_sz = max(recipe.physics_scene_body_list_offset, recipe.physics_scene_body_sentinel_offset) + 0x10
+        scene_obj = bytearray(scene_sz)
+        struct.pack_into('<Q', scene_obj, 0, mb + recipe.physics_scene_vtable_rva)
+        struct.pack_into('<Q', scene_obj, recipe.physics_scene_body_list_offset, body_ptr)
+        sentinel = scene_ptr + recipe.physics_scene_body_sentinel_offset
+
+        body_obj = bytearray(0xE0)
+        struct.pack_into('<Q', body_obj, 0, mb + recipe.physics_body_vtables[0])
+        struct.pack_into('<Q', body_obj, 0x10, sentinel)
+        struct.pack_into('<Q', body_obj, 0x38, shape_ptr)
+        struct.pack_into('<3f', body_obj, 0x40, -10.0, -1.0, -10.0)
+        struct.pack_into('<3f', body_obj, 0x50, 10.0, 1.0, 10.0)
+        struct.pack_into('<Q', body_obj, 0x80, 0x40400000)
+        struct.pack_into('<16f', body_obj, 0x90, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+
+        shape_obj = bytearray(0x80)
+        struct.pack_into('<Q', shape_obj, 0, mb + recipe.physics_trimesh_shape_vtable_rva)
+        struct.pack_into('<Q', shape_obj, 0x20, geom_ptr)
+
+        geom_obj = bytearray(0x58)
+        struct.pack_into('<QQ', geom_obj, 0, 4, 2)
+        struct.pack_into('<QQ', geom_obj, 0x40, verts_ptr, idx_ptr)
+
+        v_obj = struct.pack('<12f', -8.0, 0.0, -8.0, 8.0, 0.0, -8.0, 8.0, 0.0, 8.0, -8.0, 0.0, 8.0)
+        i_obj = struct.pack('<6H', 0, 1, 2, 0, 2, 3)
+
+        mem = {
+            pw_addr: bytes(pw_obj),
+            scene_ptr: bytes(scene_obj),
+            body_ptr: bytes(body_obj),
+            shape_ptr: bytes(shape_obj),
+            geom_ptr: bytes(geom_obj),
+            verts_ptr: v_obj,
+            idx_ptr: i_obj,
+        }
+
+        class _PhysSession:
+            build_id = bid
+            module_base = mb
+            closed = False
+            connection_failed = False
+            packet_id = None
+            game = {'pid': 99, 'creation': '1'}
+
+            def begin(self, *_args, **_kwargs) -> None:
+                self.packet_id = 1
+
+            def end(self) -> None:
+                self.packet_id = None
+
+            def discard(self) -> None:
+                self.packet_id = None
+
+            def module_read(self, rva: int, size: int) -> bytes:
+                if rva == recipe.physics_world_pool_rva:
+                    return bytes(pw_hdr[:size])
+                return b'\x00' * size
+
+            def read(self, addr: int, size: int, *_args) -> bytes:
+                for base, blob in mem.items():
+                    if base <= addr and addr + size <= base + len(blob):
+                        rel = addr - base
+                        return blob[rel:rel + size]
+                return b''
+
+        sess = _PhysSession()
+        game = {'pid': 99, 'creation': '1', 'build_id': bid}
+        reader = PhysicsNavGridReader()
+        # 1. Async call returns None immediately without blocking, launches single-flight worker
+        g0 = reader.read_physics_grid(
+            sess, game,
+            origin_world=(0.0, 0.0, 0.0), right_world=(1.0, 0.0, 0.0),
+            up_world=(0.0, 1.0, 0.0), forward_world=(0.0, 0.0, 1.0),
+            zone='hangar', sync=False,
+        )
+        self.assertIsNone(g0)
+        # Wait for worker completion, then next poll returns cached grid immediately!
+        waited = reader.wait_pending_job(timeout_s=2.0)
+        self.assertIsNotNone(waited)
+        g1 = reader.read_physics_grid(
+            sess, game,
+            origin_world=(0.0, 0.0, 0.0), right_world=(1.0, 0.0, 0.0),
+            up_world=(0.0, 1.0, 0.0), forward_world=(0.0, 0.0, 1.0),
+            zone='hangar', sync=False,
+        )
+        self.assertIsNotNone(g1)
+        assert g1 is not None
+        self.assertAlmostEqual(g1.cell_m, 0.50, places=2)
+
+        # 2. Stale job cancellation on zone change / invalidate
+        import threading
+        entered = threading.Event()
+        release = threading.Event()
+        orig_rast = rasterize_triangles_to_physics_grid
+
+        def _slow_rast(*args, **kwargs):
+            entered.set()
+            release.wait(timeout=1.5)
+            return orig_rast(*args, **kwargs)
+
+        reader.invalidate()
+        with mock.patch('native.hubs.humanoid_state.physics_grid_reader.rasterize_triangles_to_physics_grid', side_effect=_slow_rast):
+            self.assertIsNone(reader.read_physics_grid(
+                sess, game,
+                origin_world=(0.0, 0.0, 0.0), right_world=(1.0, 0.0, 0.0),
+                up_world=(0.0, 1.0, 0.0), forward_world=(0.0, 0.0, 1.0),
+                zone='hangar', sync=False,
+            ))
+            self.assertTrue(entered.wait(timeout=1.0))
+            self.assertTrue(reader.is_raster_in_flight())
+            reader.invalidate()
+            self.assertFalse(reader.is_raster_in_flight())
+            release.set()
+            reader.wait_pending_job(timeout_s=1.0)
+            self.assertIsNone(reader.cached_grid())
+
     def test_prop_npc_obstacles_reader_reads_radius_and_filters_range(self) -> None:
         from unittest import mock
 

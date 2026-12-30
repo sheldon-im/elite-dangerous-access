@@ -209,14 +209,16 @@ class OnFootPhysicsRouterTests(unittest.TestCase):
         assert fwd_goal is not None
         self.assertGreater(fwd_goal, 2.5)
 
-        # 3. ObstacleDetourTracker routes around blocking PropNPC when walking to far terminal at (0, 0, 12)
+        # 3. ObstacleDetourTracker NEVER overrides active NavMesh with blind 2D A*;
+        #    instead routes around PropNPC inside NavMesh (route_mode='navmesh', using_navmesh=True)
         far_tgt = _make_target('term:1', 'terminal', 'concourse_terminal', 'Terminal', (0.0, 0.0, 12.0), pose)
         base_g = OnFootPathfinder().compute_guidance(graph, pose, far_tgt)
         dt = ObstacleDetourTracker()
         det_g = dt.apply_to_guidance(base_g, pose, far_tgt, zone='concourse', navmesh=graph, dynamic_obstacles=prop_npc)
         self.assertIsNotNone(det_g)
         assert det_g is not None
-        self.assertEqual(det_g.route_mode, 'detour')
+        self.assertTrue(det_g.using_navmesh)
+        self.assertEqual(det_g.route_mode, 'navmesh')
         self.assertGreater(abs(det_g.next_waypoint_azimuth_deg), 15.0)
 
         # 4. Walking directly to the NPC at (0, 0, 2.6) keeps straight NavMesh guidance (no detour!)

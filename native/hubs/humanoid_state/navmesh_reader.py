@@ -16,7 +16,7 @@ from elite_access.native_client import NativeReadError
 from ._transforms import _is_orthonormal_basis
 from native.core.memory import _is_plausible_user_ptr, _packet_invalidated, _read_chunked
 from native.collector.packet_session import PacketAnchorChanged
-from .constants import HumanoidBuildRecipe, KNOWN_HUMANOID_RECIPES_BY_BUILD
+from .constants import HumanoidBuildRecipe, resolve_humanoid_recipe
 from .world_reader import resolve_entity_xform, walk_cobra_pool_slabs
 
 # Standard Recast/Detour v7 binary constants verified live on EliteDangerous64.exe
@@ -127,9 +127,14 @@ def parse_detour_tile_blob(
     p_verts_addr: int,
     p_polys_addr: int,
     p_links_addr: int,
+    dt_mesh_header_size: int = DT_MESH_HEADER_SIZE,
+    dt_poly_size: int = DT_POLY_SIZE,
+    dt_link_size: int = DT_LINK_SIZE,
+    dt_poly_vc_off: int = 0x1C,
+    dt_poly_type_off: int = 0x1D,
 ) -> tuple[list[NavMeshPoly], int, tuple[float, float, float], tuple[float, float, float]] | None:
     """Parse one contiguous Detour v7 ``dtMeshTile`` data blob into ``NavMeshPoly`` entries."""
-    if len(tile_data) < DT_MESH_HEADER_SIZE:
+    if len(tile_data) < dt_mesh_header_size:
         return None
     (
         magic, ver, _tx, _ty, _tlayer, _uid,
@@ -146,11 +151,11 @@ def parse_detour_tile_blob(
     v_off = p_verts_addr - p_data_addr
     p_off = p_polys_addr - p_data_addr
     l_off = p_links_addr - p_data_addr
-    if v_off < DT_MESH_HEADER_SIZE or v_off + vcnt * 12 > len(tile_data):
+    if v_off < dt_mesh_header_size or v_off + vcnt * 12 > len(tile_data):
         return None
-    if p_off < DT_MESH_HEADER_SIZE or p_off + pcnt * DT_POLY_SIZE > len(tile_data):
+    if p_off < dt_mesh_header_size or p_off + pcnt * dt_poly_size > len(tile_data):
         return None
-    if max_links < 0 or l_off < DT_MESH_HEADER_SIZE or l_off + max_links * DT_LINK_SIZE > len(tile_data):
+    if max_links < 0 or l_off < dt_mesh_header_size or l_off + max_links * dt_link_size > len(tile_data):
         return None
 
     verts: list[tuple[float, float, float]] = [
@@ -160,11 +165,11 @@ def parse_detour_tile_blob(
 
     out_polys: list[NavMeshPoly] = []
     for pi in range(pcnt):
-        po = p_off + pi * DT_POLY_SIZE
+        po = p_off + pi * dt_poly_size
         first_link = struct.unpack_from('<I', tile_data, po)[0]
         v_indices = struct.unpack_from('<6H', tile_data, po + 4)
-        vc = tile_data[po + 0x1C]
-        area_and_type = tile_data[po + 0x1D]
+        vc = tile_data[po + dt_poly_vc_off]
+        area_and_type = tile_data[po + dt_poly_type_off]
         ptype = area_and_type >> 6
         if ptype != DT_POLYTYPE_GROUND or not (3 <= vc <= 6):
             continue
@@ -196,7 +201,7 @@ def parse_detour_tile_blob(
         link_idx = first_link
         while link_idx != DT_NULL_LINK and link_idx < max_links and seen_links < 32:
             seen_links += 1
-            lo = l_off + link_idx * DT_LINK_SIZE
+            lo = l_off + link_idx * dt_link_size
             ref, nxt, edge, _side, _bmin_e, _bmax_e = struct.unpack_from('<QIBBBB', tile_data, lo)
             link_idx = nxt
             if ref == 0 or edge >= vc:
@@ -258,10 +263,13 @@ def _resolve_active_dt_navmesh_ptr(
     mb: int,
     recipe: HumanoidBuildRecipe,
 ) -> tuple[int, int] | None:
-    """Walk ``AINavMeshComponent -> NavMeshController -> owner(0x51F6AB0) -> wrap[0] -> dtNavMesh*``.
+    """Walk ``AINavMeshComponent -> NavMeshController -> owner -> wrap[0] -> dtNavMesh*``.
 
     Returns ``(owner_slot, dt_navmesh_ptr)`` or ``None`` if no active Detour navmesh exists.
     """
+    nm = recipe.navmesh_layout
+    if nm is None:
+        return None
     if not (recipe.ai_navmesh_pool_rva and recipe.ai_navmesh_vtable_rva and recipe.navmesh_owner_vtable_rva):
         return None
     ai_navs, _ = walk_cobra_pool_slabs(
@@ -270,14 +278,18 @@ def _resolve_active_dt_navmesh_ptr(
     if not ai_navs:
         return None
     caddr, _ent, off, buf = ai_navs[0]
-    if off + 0x100 > len(buf):
+    need_hdr = max(nm.hash_entry_count_off, nm.hash_table_ptr_off) + 8
+    if off + need_hdr > len(buf):
         return None
-    entry_count = struct.unpack_from('<Q', buf, off + 0xE8)[0]
-    table_ptr = struct.unpack_from('<Q', buf, off + 0xF8)[0]
+    entry_count = struct.unpack_from('<Q', buf, off + nm.hash_entry_count_off)[0]
+    table_ptr = struct.unpack_from('<Q', buf, off + nm.hash_table_ptr_off)[0]
     if entry_count == 0 or not _is_plausible_user_ptr(table_ptr):
         return None
 
-    tbuf = _read_chunked(session, table_ptr, _MAX_HASH_TABLE_SCAN_BYTES, caddr + 0xF8, table_ptr, _MAX_HASH_TABLE_SCAN_BYTES)
+    tbuf = _read_chunked(
+        session, table_ptr, _MAX_HASH_TABLE_SCAN_BYTES,
+        caddr + nm.hash_table_ptr_off, table_ptr, _MAX_HASH_TABLE_SCAN_BYTES,
+    )
     owner_vt_va = mb + recipe.navmesh_owner_vtable_rva
 
     # Pass 1 (zero speculative reads): make_shared<NavMeshController> always stores (ctrl_block, ctrl_block + 0x10).
@@ -294,45 +306,50 @@ def _resolve_active_dt_navmesh_ptr(
         else:
             fallback_offsets.append(toff)
 
+    ctrl_sz = nm.locator_owner_off + 8
+    r14_span = max(0x200, nm.wrap_array_off + 16)
+    wrap_span = max(0x140, nm.dt_navmesh_ptr_off + 8)
     for toff in preferred_offsets + fallback_offsets:
         cand_ctrl = struct.unpack_from('<Q', tbuf, toff)[0]
         # Only inspect slots where a controller pair or plausible heap pointer lives
         try:
-            cb = session.read(cand_ctrl, 0x48, table_ptr + toff, cand_ctrl, 0x80)
+            cb = session.read(cand_ctrl, ctrl_sz, table_ptr + toff, cand_ctrl, max(0x80, ctrl_sz))
         except (NativeReadError, PacketAnchorChanged, ValueError):
             if _packet_invalidated(session):
                 raise
             continue
-        if len(cb) < 0x48:
+        if len(cb) < ctrl_sz:
             continue
-        r14 = struct.unpack_from('<Q', cb, 0x40)[0]
+        r14 = struct.unpack_from('<Q', cb, nm.locator_owner_off)[0]
         if not _is_plausible_user_ptr(r14) or (mb <= r14 < mb + 0x10000000):
             continue
         try:
-            r14_vt_raw = session.read(r14, 8, cand_ctrl + 0x40, r14, 0x200)
+            r14_vt_raw = session.read(r14, 8, cand_ctrl + nm.locator_owner_off, r14, r14_span)
         except (NativeReadError, PacketAnchorChanged, ValueError):
             if _packet_invalidated(session):
                 raise
             continue
         if len(r14_vt_raw) < 8 or struct.unpack('<Q', r14_vt_raw)[0] != owner_vt_va:
             continue
-        r14_arr = _read_chunked(session, r14 + 0x1E8, 16, cand_ctrl + 0x40, r14, 0x200)
+        r14_arr = _read_chunked(
+            session, r14 + nm.wrap_array_off, 16, cand_ctrl + nm.locator_owner_off, r14, r14_span,
+        )
         if len(r14_arr) < 16:
             continue
         wrap_cnt, arr_ptr = struct.unpack('<2Q', r14_arr)
         if not (1 <= wrap_cnt <= 8 and _is_plausible_user_ptr(arr_ptr)):
             continue
-        ab = session.read(arr_ptr, wrap_cnt * 8, r14 + 0x1F0, arr_ptr, wrap_cnt * 8)
+        ab = session.read(arr_ptr, wrap_cnt * 8, r14 + nm.wrap_array_off + 8, arr_ptr, wrap_cnt * 8)
         for idx in range(wrap_cnt):
             wrap_ptr = struct.unpack_from('<Q', ab, idx * 8)[0]
             if not _is_plausible_user_ptr(wrap_ptr):
                 continue
-            dt_raw = session.read(wrap_ptr + 0x110, 8, arr_ptr + idx * 8, wrap_ptr, 0x140)
+            dt_raw = session.read(wrap_ptr + nm.dt_navmesh_ptr_off, 8, arr_ptr + idx * 8, wrap_ptr, wrap_span)
             if len(dt_raw) < 8:
                 continue
             dt_ptr = struct.unpack('<Q', dt_raw)[0]
             if _is_plausible_user_ptr(dt_ptr):
-                return (wrap_ptr + 0x110, dt_ptr)
+                return (wrap_ptr + nm.dt_navmesh_ptr_off, dt_ptr)
     return None
 
 
@@ -368,9 +385,11 @@ class DetourNavMeshReader:
             self.invalidate()
             return None
         bid = s_bid or g_bid
-        if not isinstance(bid, str) or bid not in KNOWN_HUMANOID_RECIPES_BY_BUILD:
+        recipe = resolve_humanoid_recipe(bid)
+        if recipe is None or recipe.navmesh_layout is None:
             self.invalidate()
             return None
+        nm = recipe.navmesh_layout
         mb = getattr(session, 'module_base', None)
         if not isinstance(mb, int) or mb <= 0:
             self.invalidate()
@@ -378,6 +397,7 @@ class DetourNavMeshReader:
         if getattr(session, 'packet_id', None) is not None:
             return self._cached
 
+        assert isinstance(bid, str)
         cur_id = (
             int(game['pid']) if isinstance(game, dict) and isinstance(game.get('pid'), int) else None,
             str(game['creation']) if isinstance(game, dict) and game.get('creation') is not None else None,
@@ -387,7 +407,6 @@ class DetourNavMeshReader:
         if self._identity is not None and self._identity != cur_id:
             self.invalidate()
         self._identity = cur_id
-        recipe = KNOWN_HUMANOID_RECIPES_BY_BUILD[bid]
 
         t0 = time.monotonic()
         packet_open = False
@@ -424,25 +443,27 @@ class DetourNavMeshReader:
             if not (1 <= max_tiles <= _MAX_TILES and _is_plausible_user_ptr(m_tiles)):
                 return None
 
+            tile_sz = nm.dt_mesh_tile_size
+            hdr_sz = nm.dt_mesh_header_size
             tiles_raw = _read_chunked(
-                session, m_tiles, max_tiles * DT_MESH_TILE_SIZE,
-                dt_ptr + 0x50, m_tiles, max_tiles * DT_MESH_TILE_SIZE,
+                session, m_tiles, max_tiles * tile_sz,
+                dt_ptr + 0x50, m_tiles, max_tiles * tile_sz,
             )
-            if len(tiles_raw) < max_tiles * DT_MESH_TILE_SIZE:
+            if len(tiles_raw) < max_tiles * tile_sz:
                 return None
 
             # Inspect lightweight tile metadata first to build cache signature
             tile_metas: list[tuple[int, int, int, int, int, int, int, int]] = []
             sig_parts: list[tuple[int, int, int]] = []
             for ti in range(max_tiles):
-                to = ti * DT_MESH_TILE_SIZE
+                to = ti * tile_sz
                 salt = struct.unpack_from('<I', tiles_raw, to)[0]
                 hptr, p_polys, p_verts, p_links = struct.unpack_from('<4Q', tiles_raw, to + 8)
                 p_data = struct.unpack_from('<Q', tiles_raw, to + 0x50)[0]
                 data_sz = struct.unpack_from('<i', tiles_raw, to + 0x58)[0]
                 if not (_is_plausible_user_ptr(hptr) and _is_plausible_user_ptr(p_data)):
                     continue
-                if not (DT_MESH_HEADER_SIZE <= data_sz <= _MAX_TILE_DATA_BYTES):
+                if not (hdr_sz <= data_sz <= _MAX_TILE_DATA_BYTES):
                     continue
                 tile_metas.append((ti, salt, hptr, p_polys, p_verts, p_links, p_data, data_sz))
                 sig_parts.append((ti, salt, data_sz))
@@ -491,7 +512,7 @@ class DetourNavMeshReader:
             live_tiles = 0
 
             for ti, _salt, hptr, p_polys, p_verts, p_links, p_data, data_sz in tile_metas:
-                to = ti * DT_MESH_TILE_SIZE
+                to = ti * tile_sz
                 blob = _read_chunked(session, p_data, data_sz, m_tiles + to + 0x50, p_data, data_sz)
                 parsed = parse_detour_tile_blob(
                     ti,
@@ -500,6 +521,11 @@ class DetourNavMeshReader:
                     p_verts_addr=p_verts,
                     p_polys_addr=p_polys,
                     p_links_addr=p_links,
+                    dt_mesh_header_size=nm.dt_mesh_header_size,
+                    dt_poly_size=nm.dt_poly_size,
+                    dt_link_size=nm.dt_link_size,
+                    dt_poly_vc_off=nm.dt_poly_vc_off,
+                    dt_poly_type_off=nm.dt_poly_type_off,
                 )
                 if parsed is None:
                     continue

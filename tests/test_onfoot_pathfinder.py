@@ -559,21 +559,29 @@ class OnFootPathfinderTests(unittest.TestCase):
         self.assertEqual(g1.route_mode, 'detour')
         self.assertGreater(abs(g1.next_waypoint_azimuth_deg), 20.0)
 
-        # Even 60 seconds later (longer than old 40s TTL!), obstacle MUST STILL be remembered in the same zone!
-        t_now[0] += 60.0
-        g_later = tracker.apply_to_guidance(base_g, pose, tgt, zone='hangar')
-        self.assertIsNotNone(g_later)
-        assert g_later is not None
-        self.assertEqual(g_later.route_mode, 'detour')
+        # Within 30s TTL (e.g. +15s), obstacle remains active in unstructured Hangar zone
+        t_now[0] += 15.0
+        g_within_ttl = tracker.apply_to_guidance(base_g, pose, tgt, zone='hangar')
+        self.assertIsNotNone(g_within_ttl)
+        assert g_within_ttl is not None
+        self.assertEqual(g_within_ttl.route_mode, 'detour')
         self.assertEqual(tracker.obstacle_count, 1)
 
-        # Repeated hit on the same strut expands its radius & escalates to back-and-around guidance
+        # Repeated hit on the same strut refreshes TTL & escalates to back-and-around guidance
         act2 = tracker.record_block(pose, tgt, zone='hangar', steer_target=tgt)
         self.assertIsNotNone(act2)
         assert act2 is not None
         self.assertIn(act2[0], ('detour_back_right', 'detour_back_left'))
 
-        # Changing zone (e.g. Hangar -> Concourse) clears the persistent Hangar obstacle grid cleanly
+        # After 30s TTL expires (+35s), stale obstacle decays cleanly
+        t_now[0] += 35.0
+        g_expired = tracker.apply_to_guidance(base_g, pose, tgt, zone='hangar')
+        self.assertIs(g_expired, base_g)
+        self.assertEqual(tracker.obstacle_count, 0)
+
+        # Re-record and confirm changing zone (e.g. Hangar -> Concourse) clears the Hangar grid cleanly
+        tracker.record_block(pose, tgt, zone='hangar', steer_target=tgt)
+        self.assertEqual(tracker.obstacle_count, 1)
         g_concourse = tracker.apply_to_guidance(base_g, pose, tgt, zone='concourse')
         self.assertIs(g_concourse, base_g)
         self.assertEqual(tracker.obstacle_count, 0)

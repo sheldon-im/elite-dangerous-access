@@ -13,9 +13,13 @@ from typing import Any
 from native.hubs.humanoid_state.physics_grid_reader import MAX_STEP_Y_M, PhysicsNavGrid
 from native.hubs.humanoid_state.views import OnFootPlayerPose, OnFootTarget
 from native.hubs.humanoid_state.world_reader import project_target_to_player_frame
-from .onfoot_hangar_router import _classify_segment_cue
+from .onfoot_guidance import (
+    PathGuidance,
+    angle_diff_deg as _angle_diff_deg,
+    classify_segment_cue as _classify_segment_cue,
+    should_advance_waypoint_3d,
+)
 from .onfoot_obstacle_grid import compute_pure_pursuit_target
-from .onfoot_pathfinder import PathGuidance
 
 _MAX_ASTAR_EXPANSIONS = 28000
 _CENTERLINE_TARGET_CLR_M = 2.25
@@ -26,11 +30,6 @@ _DYNAMIC_OBS_PENALTY = 28.0
 _DYNAMIC_OBS_PAD_M = 0.42
 _GOAL_OBS_IGNORE_M = 1.25
 _SAFE_SEG_STEP_M = 0.35
-_WAYPOINT_REACHED_STRICT_M = 0.65
-_WAYPOINT_REACHED_HORIZ_M = 1.45
-_WAYPOINT_REACHED_VERT_M = 1.15
-_STAIR_LANDING_REACHED_HORIZ_M = 0.85
-_STAIR_LANDING_REACHED_VERT_M = 0.45
 _DETOUR_ANGLE_DIFF_DEG = 18.0
 _CACHE_MAX_OFF_CORRIDOR_M = 1.85
 _DIRS_8: tuple[tuple[int, int, float], ...] = (
@@ -51,10 +50,6 @@ def _dist3(a: tuple[float, float, float], b: tuple[float, float, float]) -> floa
 
 def _dist_xz(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
     return math.hypot(a[0] - b[0], a[2] - b[2])
-
-
-def _angle_diff_deg(a: float, b: float) -> float:
-    return ((float(a) - float(b) + 180.0) % 360.0) - 180.0
 
 
 def _project_dynamic_obstacles_local(
@@ -249,7 +244,13 @@ def smooth_physics_grid_path(
                 if abs(pts[idx + 1][1] - pts[idx][1]) < 0.08 or abs(pts[cand][1] - pts[cand - 1][1]) < 0.08:
                     continue
             seg_min_clr = min(clrs[idx:cand + 1])
-            req_clr = min(seg_min_clr, _WALL_SCRAPE_CLR_M) if seg_min_clr >= _WALL_SCRAPE_CLR_M else 0.0
+            if seg_min_clr >= _WALL_SCRAPE_CLR_M:
+                req_clr = min(seg_min_clr, max(0.74, min(1.50, seg_min_clr - 0.30)))
+            else:
+                req_clr = 0.0
+            if idx == 0:
+                start_clr = clrs[0]
+                req_clr = 0.0 if start_clr < 0.70 else min(req_clr, min(start_clr * 0.9, 1.15))
             if is_physics_segment_safe(
                 grid, pts[idx], pts[cand], min_clearance_m=req_clr, extra_obs_local=extra_obs_local,
             ):
@@ -426,6 +427,9 @@ class PhysicsGridRouter:
         # Trim already-passed cached segments, then advance past reached upcoming waypoints
         if len(pts_local) >= 2:
             pts_local = _trim_passed_polyline(player_local, pts_local)
+        start_cell = grid.find_nearest_cell(player_local, max_horiz_m=2.5, max_vert_m=1.8)
+        player_clr = grid.clearance.get(start_cell, 0.0) if start_cell is not None else 0.0
+        escape_clr = 0.0 if player_clr < 0.70 else min(player_clr * 0.9, 1.15)
         start_idx = 0
         if len(pts_local) >= 2:
             start_idx = 1
@@ -433,19 +437,19 @@ class PhysicsGridRouter:
                 cand = pts_local[start_idx]
                 prev_pt = pts_local[start_idx - 1]
                 nxt_pt = pts_local[start_idx + 1]
-                h_d = _dist_xz(player_local, cand)
                 is_stair_wp = (
                     abs(cand[1] - prev_pt[1]) >= 0.55
                     or abs(nxt_pt[1] - cand[1]) >= 0.55
                 )
-                v_lim = _STAIR_LANDING_REACHED_VERT_M if is_stair_wp else _WAYPOINT_REACHED_VERT_M
-                h_lim = _STAIR_LANDING_REACHED_HORIZ_M if is_stair_wp else _WAYPOINT_REACHED_HORIZ_M
-                if abs(player_local[1] - cand[1]) > v_lim:
-                    break
-                if h_d <= _WAYPOINT_REACHED_STRICT_M:
-                    start_idx += 1
-                elif h_d <= h_lim and is_physics_segment_safe(
-                    grid, player_local, nxt_pt, extra_obs_local=extra_obs,
+                if should_advance_waypoint_3d(
+                    player_local,
+                    prev_pt,
+                    cand,
+                    nxt_pt,
+                    is_stair=is_stair_wp,
+                    segment_ok_fn=lambda a, b: is_physics_segment_safe(
+                        grid, a, b, min_clearance_m=escape_clr, extra_obs_local=extra_obs,
+                    ),
                 ):
                     start_idx += 1
                 else:
@@ -475,7 +479,7 @@ class PhysicsGridRouter:
                 lookahead_m=(2.2 if on_stairs else 3.6),
                 sharp_turn_deg=30.0,
                 segment_ok_fn=lambda a, b: is_physics_segment_safe(
-                    grid, a, b, min_clearance_m=0.0, extra_obs_local=extra_obs,
+                    grid, a, b, min_clearance_m=escape_clr, extra_obs_local=extra_obs,
                 ),
             )
         active_world = grid.local_to_world(pursuit_local)

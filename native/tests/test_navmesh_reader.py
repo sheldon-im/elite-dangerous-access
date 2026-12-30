@@ -252,6 +252,63 @@ class DetourNavMeshReaderTests(unittest.TestCase):
         # Unknown build fails closed
         self.assertIsNone(reader.read_navmesh(sess, dict(game, build_id='0' * 64)))
 
+    def test_navmesh_and_dynamic_xform_fail_closed_when_sub_layouts_missing(self) -> None:
+        from dataclasses import replace
+        from unittest import mock
+
+        from native.hubs.humanoid_state._transforms import _parse_xform_payload, _read_xform_component
+
+        rec = KNOWN_HUMANOID_RECIPES_BY_BUILD[BUILD_ID]
+        partial_nm = replace(rec, navmesh_layout=None)
+        mb = 0x7FF700000000
+        sess = _FakeMemSession(build_id=BUILD_ID, module_base=mb)
+
+        with mock.patch('native.hubs.humanoid_state.navmesh_reader.resolve_humanoid_recipe', return_value=partial_nm):
+            reader = DetourNavMeshReader()
+            self.assertIsNone(reader.read_navmesh(sess, {'pid': 1, 'creation': '1', 'build_id': BUILD_ID}))
+
+        # Dynamic TransformComponent MUST fail closed (None pos/basis) when dyn_layout is None
+        xf_addr = 0x24000010000
+        xbuf = sess.alloc(xf_addr, 0x440)
+        struct.pack_into('<Q', xbuf, 0x00, mb + rec.xform_dynamic_vtable_rva)
+        xbuf[0x410] = 1
+        struct.pack_into('<3f', xbuf, 0x188 + 0x00, 1.0, 0.0, 0.0)
+        struct.pack_into('<3f', xbuf, 0x188 + 0x10, 0.0, 1.0, 0.0)
+        struct.pack_into('<3f', xbuf, 0x188 + 0x20, 0.0, 0.0, 1.0)
+        struct.pack_into('<3f', xbuf, 0x188 + 0x30, 10.0, 2.0, -5.0)
+
+        res_none = _read_xform_component(
+            sess, xf_addr, xf_addr,
+            module_base=mb,
+            dyn_vt_rva=rec.xform_dynamic_vtable_rva,
+            static_vt_rva=rec.xform_static_vtable_rva,
+            static_pos_off=rec.xform_static_pos_offset,
+            dyn_vel_off=rec.xform_dyn_vel_offset,
+            dyn_layout=None,
+        )
+        self.assertEqual(res_none[0], 'dynamic')
+        self.assertIsNone(res_none[1])
+        self.assertIsNone(_parse_xform_payload(
+            rec.xform_dynamic_vtable_rva, bytes(xbuf),
+            dyn_vt_rva=rec.xform_dynamic_vtable_rva,
+            static_vt_rva=rec.xform_static_vtable_rva,
+            static_pos_off=rec.xform_static_pos_offset,
+            dyn_vel_off=rec.xform_dyn_vel_offset,
+            dyn_layout=None,
+        )[1])
+
+        res_ok = _read_xform_component(
+            sess, xf_addr, xf_addr,
+            module_base=mb,
+            dyn_vt_rva=rec.xform_dynamic_vtable_rva,
+            static_vt_rva=rec.xform_static_vtable_rva,
+            static_pos_off=rec.xform_static_pos_offset,
+            dyn_vel_off=rec.xform_dyn_vel_offset,
+            dyn_layout=rec.xform_dyn_layout,
+        )
+        self.assertEqual(res_ok[0], 'dynamic')
+        self.assertEqual(res_ok[1], (10.0, 2.0, -5.0))
+
 
 if __name__ == '__main__':
     unittest.main()

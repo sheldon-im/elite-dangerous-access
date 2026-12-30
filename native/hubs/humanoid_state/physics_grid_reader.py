@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import struct
+import threading
 import time
 from typing import Any
 
@@ -17,12 +18,14 @@ from ._transforms import _is_orthonormal_basis
 from native.core.memory import _is_plausible_user_ptr, _packet_invalidated, _read_chunked
 from native.collector.packet_session import PacketAnchorChanged
 from .constants import (
-    KNOWN_HUMANOID_RECIPES_BY_BUILD,
+    MAX_SLABS_PER_POOL,
     POOL_TAIL_SLAB_OFF,
     SLAB_FIRST_INST_OFF,
     HumanoidBuildRecipe,
+    resolve_humanoid_recipe,
 )
 from .physics_grid_model import (
+    BOARDING_SANCTUARY_RADIUS_M,
     DEFAULT_PHYSICS_CELL_M,
     MAX_STEP_Y_M,
     PhysicsNavGrid,
@@ -53,6 +56,7 @@ def _is_plausible_array_ptr(addr: int) -> bool:
     return isinstance(addr, int) and 0x10000 <= addr <= 0x00007FFFFFFF0000 and (addr & 1) == 0
 
 __all__ = [
+    'BOARDING_SANCTUARY_RADIUS_M',
     'DEFAULT_PHYSICS_CELL_M',
     'MAX_STEP_Y_M',
     'PhysicsNavGrid',
@@ -76,16 +80,18 @@ def read_prop_npc_obstacles_in_packet(
     player_up: tuple[float, float, float],
 ) -> tuple[tuple[float, float, float, float], ...]:
     """Read nearby ``AIDynamicObstacle_PropNPC`` cylinders ``(wx, wy, wz, radius_m)`` in-packet."""
-    if not recipe.prop_npc_obstacle_pool_rva or not recipe.prop_npc_obstacle_vtable_rva:
+    ph = recipe.physics_layout
+    if ph is None or not ph.prop_npc_obstacle_pool_rva or not ph.prop_npc_obstacle_vtable_rva:
         return ()
     try:
         items, _ = walk_cobra_pool_slabs(
-            session, mb, recipe.prop_npc_obstacle_pool_rva, recipe.prop_npc_obstacle_vtable_rva, max_slabs=2,
+            session, mb, ph.prop_npc_obstacle_pool_rva, ph.prop_npc_obstacle_vtable_rva,
+            max_slabs=MAX_SLABS_PER_POOL,
         )
     except Exception:
         return ()
 
-    rad_off = recipe.prop_npc_obstacle_radius_offset
+    rad_off = ph.prop_npc_obstacle_radius_offset
     px, py, pz = player_pos
     ux, uy, uz = player_up
     found: list[tuple[float, float, float, float, float]] = []
@@ -133,14 +139,51 @@ class PhysicsNavGridReader:
         self._cached_grid: PhysicsNavGrid | None = None
         self._cached_zone: str = ''
         self._cached_scene_ptr: int = 0
+        self._lock = threading.Lock()
+        self._job_key: tuple[Any, ...] | None = None
+        self._job_cancel: threading.Event | None = None
+        self._job_in_flight: bool = False
+        self._job_thread: threading.Thread | None = None
+        self._job_result: tuple[tuple[Any, ...], PhysicsNavGrid | None] | None = None
+
+    def _cancel_pending_job_locked(self) -> None:
+        if self._job_cancel is not None:
+            self._job_cancel.set()
+        self._job_cancel = None
+        self._job_key = None
+        self._job_in_flight = False
+        self._job_result = None
 
     def invalidate(self) -> None:
+        with self._lock:
+            self._cancel_pending_job_locked()
         self._identity = None
         self._cached_grid = None
         self._cached_zone = ''
         self._cached_scene_ptr = 0
 
     def cached_grid(self) -> PhysicsNavGrid | None:
+        return self._cached_grid
+
+    def is_raster_in_flight(self) -> bool:
+        with self._lock:
+            return self._job_in_flight
+
+    def wait_pending_job(self, timeout_s: float = 2.0) -> PhysicsNavGrid | None:
+        """Wait for an in-flight background rasterization job (for deterministic tests)."""
+        with self._lock:
+            thread = self._job_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout_s)
+        with self._lock:
+            if self._job_result is not None:
+                job_key, grid = self._job_result
+                self._job_result = None
+                if grid is not None and len(job_key) >= 3:
+                    self._cached_grid = grid
+                    self._cached_scene_ptr = job_key[1]
+                    self._cached_zone = job_key[2]
+                return grid
         return self._cached_grid
 
     def _ensure_identity(
@@ -154,16 +197,17 @@ class PhysicsNavGridReader:
             self.invalidate()
             return False, None, None, None
         bid = s_bid or g_bid
-        if not isinstance(bid, str) or bid not in KNOWN_HUMANOID_RECIPES_BY_BUILD:
+        recipe = resolve_humanoid_recipe(bid)
+        if recipe is None or recipe.physics_layout is None:
             self.invalidate()
             return False, None, None, None
-        recipe = KNOWN_HUMANOID_RECIPES_BY_BUILD[bid]
+        ph = recipe.physics_layout
         if (
-            not recipe.physics_world_pool_rva
-            or not recipe.physics_world_vtable_rva
-            or not recipe.physics_scene_vtable_rva
-            or not recipe.physics_trimesh_shape_vtable_rva
-            or not recipe.physics_compound_shape_vtable_rva
+            not ph.physics_world_pool_rva
+            or not ph.physics_world_vtable_rva
+            or not ph.physics_scene_vtable_rva
+            or not ph.physics_trimesh_shape_vtable_rva
+            or not ph.physics_compound_shape_vtable_rva
         ):
             self.invalidate()
             return False, None, None, None
@@ -180,6 +224,7 @@ class PhysicsNavGridReader:
             s_game.get('creation') if isinstance(s_game, dict) else None
         )
         creation = str(creation_raw) if creation_raw is not None else None
+        assert isinstance(bid, str)
         cur_id = (pid, creation, bid, mb)
         if self._identity is not None and self._identity != cur_id:
             self.invalidate()
@@ -202,31 +247,86 @@ class PhysicsNavGridReader:
         session: Any, mb: int, recipe: HumanoidBuildRecipe,
     ) -> tuple[int, int, int] | None:
         """Read ``(scene_ptr, body_head, body_sentinel)`` verifying PhysicsWorld & Scene vtables."""
-        pw_hdr = session.module_read(recipe.physics_world_pool_rva, 0x80)
+        ph = recipe.physics_layout
+        if ph is None:
+            return None
+        pw_hdr = session.module_read(ph.physics_world_pool_rva, 0x80)
         if len(pw_hdr) < POOL_TAIL_SLAB_OFF + 8:
             return None
         pw_tail = struct.unpack_from('<Q', pw_hdr, POOL_TAIL_SLAB_OFF)[0]
         if not _is_plausible_user_ptr(pw_tail):
             return None
         pw_addr = pw_tail + SLAB_FIRST_INST_OFF
-        read_sz = recipe.physics_scene_offset + 8
+        read_sz = ph.physics_scene_offset + 8
         pw = session.read(
             pw_addr, read_sz,
-            mb + recipe.physics_world_pool_rva + POOL_TAIL_SLAB_OFF,
+            mb + ph.physics_world_pool_rva + POOL_TAIL_SLAB_OFF,
             pw_tail, SLAB_FIRST_INST_OFF + read_sz,
         )
-        if len(pw) < read_sz or struct.unpack_from('<Q', pw, 0)[0] - mb != recipe.physics_world_vtable_rva:
+        if len(pw) < read_sz or struct.unpack_from('<Q', pw, 0)[0] - mb != ph.physics_world_vtable_rva:
             return None
-        scene_ptr = struct.unpack_from('<Q', pw, recipe.physics_scene_offset)[0]
+        scene_ptr = struct.unpack_from('<Q', pw, ph.physics_scene_offset)[0]
         if not _is_plausible_user_ptr(scene_ptr):
             return None
-        scene_sz = max(recipe.physics_scene_body_list_offset, recipe.physics_scene_body_sentinel_offset) + 0x10
-        sraw = session.read(scene_ptr, scene_sz, pw_addr + recipe.physics_scene_offset, scene_ptr, scene_sz)
-        if len(sraw) < scene_sz or struct.unpack_from('<Q', sraw, 0)[0] - mb != recipe.physics_scene_vtable_rva:
+        scene_sz = max(ph.physics_scene_body_list_offset, ph.physics_scene_body_sentinel_offset) + 0x10
+        sraw = session.read(scene_ptr, scene_sz, pw_addr + ph.physics_scene_offset, scene_ptr, scene_sz)
+        if len(sraw) < scene_sz or struct.unpack_from('<Q', sraw, 0)[0] - mb != ph.physics_scene_vtable_rva:
             return None
-        head = struct.unpack_from('<Q', sraw, recipe.physics_scene_body_list_offset)[0]
-        sentinel = scene_ptr + recipe.physics_scene_body_sentinel_offset
+        head = struct.unpack_from('<Q', sraw, ph.physics_scene_body_list_offset)[0]
+        sentinel = scene_ptr + ph.physics_scene_body_sentinel_offset
         return scene_ptr, head, sentinel
+
+    @staticmethod
+    def _read_boarding_sanctuaries_in_packet(
+        session: Any, mb: int, recipe: HumanoidBuildRecipe,
+    ) -> tuple[tuple[float, float, float], ...]:
+        """Best-effort read of ``BoardableVesselComponent`` boarding rings in current Hangar."""
+        if not (
+            recipe.boardable_vessel_pool_rva
+            and recipe.boardable_vessel_vtable_rva
+            and recipe.xform_type_id_rva
+            and recipe.boardable_vessel_trigger_holder_offset > 0
+            and recipe.boardable_vessel_trigger_entity_offset > 0
+        ):
+            return ()
+        try:
+            tid_raw = session.module_read(recipe.xform_type_id_rva, 4)
+            if len(tid_raw) < 4:
+                return ()
+            tid_xform = struct.unpack('<I', tid_raw)[0]
+            if not (1 <= tid_xform <= 65535):
+                return ()
+            vessels, _ = walk_cobra_pool_slabs(
+                session, mb, recipe.boardable_vessel_pool_rva, recipe.boardable_vessel_vtable_rva, max_slabs=4,
+            )
+            h_off = recipe.boardable_vessel_trigger_holder_offset
+            v_off = recipe.boardable_vessel_trigger_volume_offset
+            e_off = recipe.boardable_vessel_trigger_entity_offset
+            out: list[tuple[float, float, float]] = []
+            for caddr, ent_iface, off, buf in vessels[:8]:
+                if not _is_plausible_user_ptr(ent_iface) or off + h_off + 8 > len(buf):
+                    continue
+                holder_ptr = struct.unpack_from('<Q', buf, off + h_off)[0]
+                if not _is_plausible_user_ptr(holder_ptr):
+                    continue
+                hraw = session.read(holder_ptr + v_off, 8, caddr + h_off, holder_ptr, v_off + 0x20)
+                if len(hraw) < 8:
+                    continue
+                vol_ptr = struct.unpack('<Q', hraw[:8])[0]
+                if not _is_plausible_user_ptr(vol_ptr):
+                    continue
+                vraw = session.read(vol_ptr + e_off, 8, holder_ptr + v_off, vol_ptr, e_off + 0x20)
+                if len(vraw) < 8:
+                    continue
+                ring_ent = struct.unpack('<Q', vraw[:8])[0]
+                if not _is_plausible_user_ptr(ring_ent):
+                    continue
+                rxf = resolve_entity_xform(session, mb, ring_ent, tid_xform, recipe)
+                if rxf is not None and rxf[1] is not None and all(math.isfinite(v) for v in rxf[1]):
+                    out.append(rxf[1])
+            return tuple(out)
+        except (PacketAnchorChanged, NativeReadError, struct.error, ValueError):
+            return ()
 
     def read_physics_grid(
         self,
@@ -239,12 +339,21 @@ class PhysicsNavGridReader:
         forward_world: tuple[float, float, float],
         zone: str = '',
         anchor_points_world: tuple[tuple[float, float, float], ...] = (),
+        sanctuary_points_world: tuple[tuple[float, float, float], ...] = (),
+        sanctuary_radius_m: float = BOARDING_SANCTUARY_RADIUS_M,
         cell_m: float = DEFAULT_PHYSICS_CELL_M,
+        sync: bool = False,
     ) -> PhysicsNavGrid | None:
-        """Read or reuse the cached 2.5D walkable ``PhysicsNavGrid`` around ``origin_world``."""
+        """Read or reuse the cached 2.5D walkable ``PhysicsNavGrid`` around ``origin_world``.
+
+        When ``sync=False`` (default), heavy triangle rasterization + 8-connected Chamfer
+        runs on a single-flight background worker thread so caller polling never blocks.
+        Returns ``None`` while rasterization is in-flight and returns the cached grid once ready.
+        """
         ok, _bid, mb, recipe = self._ensure_identity(session, game)
-        if not ok or mb is None or recipe is None:
+        if not ok or mb is None or recipe is None or recipe.physics_layout is None:
             return None
+        ph = recipe.physics_layout
         if not _is_orthonormal_basis(right_world, up_world, forward_world):
             return None
         if getattr(session, 'packet_id', None) is not None or not callable(getattr(session, 'module_read', None)):
@@ -255,9 +364,12 @@ class PhysicsNavGridReader:
 
         # Step 1: Lightweight scene header probe -> 0ms cache hit if scene, zone & bounds still match
         scene_info: tuple[int, int, int] | None = None
+        detected_sanctuaries: tuple[tuple[float, float, float], ...] = sanctuary_points_world
         try:
             session.begin(1200, 1200, fast=fast)
             scene_info = self._read_scene_header(session, mb, recipe)
+            if scene_info is not None and zone == 'hangar' and not detected_sanctuaries:
+                detected_sanctuaries = self._read_boarding_sanctuaries_in_packet(session, mb, recipe)
         except (PacketAnchorChanged, NativeReadError, struct.error, ValueError):
             scene_info = None
         finally:
@@ -274,6 +386,22 @@ class PhysicsNavGridReader:
         ):
             return self._cached_grid
 
+        job_key = (self._identity, scene_ptr, zone)
+        if not sync:
+            with self._lock:
+                if self._job_result is not None:
+                    res_key, res_grid = self._job_result
+                    self._job_result = None
+                    if res_key == job_key and res_grid is not None:
+                        self._cached_grid = res_grid
+                        self._cached_zone = zone
+                        self._cached_scene_ptr = scene_ptr
+                        return res_grid
+                if self._job_in_flight and self._job_key == job_key:
+                    return None
+                if self._job_key is not None and self._job_key != job_key:
+                    self._cancel_pending_job_locked()
+
         def _world_to_local(w: tuple[float, float, float]) -> tuple[float, float, float]:
             dx, dy, dz = w[0] - origin_world[0], w[1] - origin_world[1], w[2] - origin_world[2]
             return (
@@ -284,11 +412,17 @@ class PhysicsNavGridReader:
 
         # Compute dynamic local ROI from player origin + nearby same-zone targets (zero hardcoded offsets)
         anchor_locals: list[tuple[float, float, float]] = [(0.0, 0.0, 0.0)]
-        for pt in anchor_points_world:
+        for pt in anchor_points_world + detected_sanctuaries:
             if pt is not None and all(math.isfinite(v) for v in pt):
                 lp = _world_to_local(pt)
                 if math.hypot(lp[0], lp[2]) <= 185.0 and abs(lp[1]) <= 14.0:
                     anchor_locals.append(lp)
+
+        sanc_locals = tuple(
+            _world_to_local(pt)
+            for pt in detected_sanctuaries
+            if pt is not None and all(math.isfinite(v) for v in pt)
+        )
 
         ax_min, ax_max = min(p[0] for p in anchor_locals), max(p[0] for p in anchor_locals)
         az_min, az_max = min(p[2] for p in anchor_locals), max(p[2] for p in anchor_locals)
@@ -301,11 +435,11 @@ class PhysicsNavGridReader:
         y_lim = (ay_min - 3.0, ay_max + 2.8)
         body_y_lo, body_y_hi = y_lim[0] - 1.5, y_lim[1] + 2.5
 
-        # Step 2: Walk Scene + 0x70 body linked list in bounded chunks with retry on transient motion
-        body_vts = set(recipe.physics_body_vtables)
+        # Step 2: Walk Scene body linked list in bounded chunks with retry on transient motion
+        body_vts = set(ph.physics_body_vtables)
         bodies: list[tuple[int, bytes, int]] = []
         cur = head
-        slot_addr = scene_ptr + recipe.physics_scene_body_list_offset
+        slot_addr = scene_ptr + ph.physics_scene_body_list_offset
         seen: set[int] = set()
         retries = 0
         while (
@@ -360,8 +494,8 @@ class PhysicsNavGridReader:
 
         # Step 3: Collect filtered TriMesh geometry descriptors in resilient chunks so one moving
         # dynamic body invalidating a packet never drops subsequent static Hangar/stair bodies.
-        tri_vt = recipe.physics_trimesh_shape_vtable_rva
-        cmp_vt = recipe.physics_compound_shape_vtable_rva
+        tri_vt = ph.physics_trimesh_shape_vtable_rva
+        cmp_vt = ph.physics_compound_shape_vtable_rva
         mesh_jobs: list[tuple[int, int, int, int, int, tuple[float, ...], tuple[float, ...] | None, int]] = []
         bi = 0
         s3_retries = 0
@@ -460,23 +594,73 @@ class PhysicsNavGridReader:
                 if len(tris) >= _MAX_TOTAL_TRIS:
                     break
 
-        elapsed_ms = (time.monotonic() - t0) * 1000.0
-        grid = rasterize_triangles_to_physics_grid(
-            tris,
-            origin_world=origin_world,
-            right_world=right_world,
-            up_world=up_world,
-            forward_world=forward_world,
-            x_lim=x_lim,
-            z_lim=z_lim,
-            y_lim=y_lim,
-            seed_local=(0.0, 0.0, 0.0),
-            cell_m=cell_m,
-            cache_key=(scene_ptr, zone, len(tris)),
-            read_duration_ms=elapsed_ms,
-        )
-        if grid is not None:
-            self._cached_grid = grid
-            self._cached_zone = zone
-            self._cached_scene_ptr = scene_ptr
-        return grid
+        elapsed_read_ms = (time.monotonic() - t0) * 1000.0
+        cache_key = (scene_ptr, zone, len(tris))
+
+        if sync:
+            grid = rasterize_triangles_to_physics_grid(
+                tris,
+                origin_world=origin_world,
+                right_world=right_world,
+                up_world=up_world,
+                forward_world=forward_world,
+                x_lim=x_lim,
+                z_lim=z_lim,
+                y_lim=y_lim,
+                seed_local=(0.0, 0.0, 0.0),
+                cell_m=cell_m,
+                cache_key=cache_key,
+                read_duration_ms=elapsed_read_ms,
+                sanctuary_points_local=sanc_locals,
+                sanctuary_radius_m=sanctuary_radius_m,
+            )
+            if grid is not None:
+                self._cached_grid = grid
+                self._cached_zone = zone
+                self._cached_scene_ptr = scene_ptr
+            return grid
+
+        cancel_ev = threading.Event()
+        with self._lock:
+            self._cancel_pending_job_locked()
+            self._job_key = job_key
+            self._job_cancel = cancel_ev
+            self._job_in_flight = True
+            self._job_result = None
+
+        def _raster_worker() -> None:
+            t_work0 = time.monotonic()
+            grid: PhysicsNavGrid | None = None
+            try:
+                grid = rasterize_triangles_to_physics_grid(
+                    tris,
+                    origin_world=origin_world,
+                    right_world=right_world,
+                    up_world=up_world,
+                    forward_world=forward_world,
+                    x_lim=x_lim,
+                    z_lim=z_lim,
+                    y_lim=y_lim,
+                    seed_local=(0.0, 0.0, 0.0),
+                    cell_m=cell_m,
+                    cache_key=cache_key,
+                    read_duration_ms=elapsed_read_ms + (time.monotonic() - t_work0) * 1000.0,
+                    sanctuary_points_local=sanc_locals,
+                    sanctuary_radius_m=sanctuary_radius_m,
+                    cancel_check=cancel_ev.is_set,
+                )
+            except Exception:
+                grid = None
+            with self._lock:
+                if self._job_key == job_key and not cancel_ev.is_set():
+                    self._job_in_flight = False
+                    self._job_result = (job_key, grid)
+                elif self._job_cancel is cancel_ev:
+                    self._job_in_flight = False
+
+        worker = threading.Thread(target=_raster_worker, name='physics-nav-raster', daemon=True)
+        with self._lock:
+            if self._job_key == job_key and not cancel_ev.is_set():
+                self._job_thread = worker
+                worker.start()
+        return None

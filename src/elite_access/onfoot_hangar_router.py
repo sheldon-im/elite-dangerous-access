@@ -24,17 +24,18 @@ from typing import Callable
 from elite_access.i18n import pick, t
 from native.hubs.humanoid_state.views import HumanoidStateSnapshot, OnFootPlayerPose, OnFootTarget
 from native.hubs.humanoid_state.world_reader import project_target_to_player_frame
-from .onfoot_obstacle_grid import (
-    LocalObstacleGrid,
-    _dist3,
-    _dist_xz,
-    _vcross as _vec_cross,
-    _vdot as _vec_dot,
-    _vnorm as _vec_norm,
-    _vsub as _vec_sub,
-    compute_pure_pursuit_target,
+from .onfoot_guidance import (
+    PathGuidance,
+    angle_diff_deg as _angle_diff_deg,
+    classify_segment_cue as _classify_segment_cue,
+    dist3 as _dist3,
+    dist_xz as _dist_xz,
+    vcross as _vec_cross,
+    vdot as _vec_dot,
+    vnorm as _vec_norm,
+    vsub as _vec_sub,
 )
-from .onfoot_pathfinder import PathGuidance, _angle_diff_deg
+from .onfoot_obstacle_grid import LocalObstacleGrid, compute_pure_pursuit_target
 
 _ELEVATED_LIFT_MIN_Y_M = 1.15
 _STAIR_FOOT_BACK_M = 15.5
@@ -146,17 +147,17 @@ def build_hangar_frame(snapshot: HumanoidStateSnapshot | None) -> HangarFrame | 
             right = _vec_norm(span_h)
 
     if right is not None and fwd is not None:
-        # Enforce right-handed orthonormal frame (right x up = -fwd or +fwd; orient fwd toward lifts)
-        perp_fwd = _vec_norm(_vec_cross(up, right))
+        # Enforce Cobra left-handed orthonormal frame (right x up = fwd, up x fwd = right)
+        perp_fwd = _vec_norm(_vec_cross(right, up))
         if perp_fwd is not None:
             if _vec_dot(perp_fwd, fwd) < 0.0:
                 right = (-right[0], -right[1], -right[2])
                 perp_fwd = (-perp_fwd[0], -perp_fwd[1], -perp_fwd[2])
             fwd = perp_fwd
     elif fwd is not None:
-        right = _vec_norm(_vec_cross(fwd, up))
+        right = _vec_norm(_vec_cross(up, fwd))
     elif right is not None:
-        fwd = _vec_norm(_vec_cross(up, right))
+        fwd = _vec_norm(_vec_cross(right, up))
 
     if right is None or fwd is None:
         return None
@@ -602,9 +603,17 @@ class ObstacleDetourTracker:
         navmesh: object = None,
         dynamic_obstacles: tuple[tuple[float, float, float, float], ...] = (),
     ) -> PathGuidance | None:
-        """Continuously reroute any leg crossing persistent zone or PropNPC obstacles via 2D A*."""
-        self.grid.sync_zone(zone)
+        """Reroute unstructured routes via scoped 2D A*, and NavMesh routes via structured PropNPC avoidance."""
+        is_navmesh = bool(guidance is not None and guidance.using_navmesh)
+        self.grid.sync_zone(zone, navmesh_active=is_navmesh)
         if pose is None or target is None or target.world_pos is None:
+            return guidance
+        if is_navmesh:
+            self._last_detour_wp = None
+            if navmesh is not None and dynamic_obstacles:
+                from .onfoot_pathfinder import reroute_navmesh_around_propnpc
+
+                return reroute_navmesh_around_propnpc(navmesh, pose, target, guidance, dynamic_obstacles)
             return guidance
         extra_obs = tuple(
             ((ox, oy, oz), max(0.35, float(rad)) + 0.42)
@@ -624,21 +633,13 @@ class ObstacleDetourTracker:
         if not tail:
             tail = [target.world_pos]
 
-        # Replan the active leg if it intersects ANY remembered or dynamic PropNPC obstacle
         first_goal = tail[0]
         planned = self.grid.plan_around_obstacles(pose, first_goal, zone=zone, extra_obstacles=extra_obs)
         if not planned:
             self._last_detour_wp = None
             return guidance
-        if navmesh is not None and guidance is not None and guidance.using_navmesh and self.grid.obstacle_count == 0:
-            from .onfoot_pathfinder import find_nearest_poly
 
-            if find_nearest_poly(navmesh, navmesh.world_to_local(planned[0]), max_horiz_m=0.65, max_vert_m=1.5) is None:
-                return guidance
-
-        # Drop leading waypoints already reached (only when next leg safely clears obstacles)
         self._trim_reached_waypoints(planned, pose, first_goal)
-
         self._last_detour_wp = planned[0]
         full_wps = list(planned) + tail[1:]
         corridor = [pose.world_pos, *full_wps]
@@ -650,44 +651,6 @@ class ObstacleDetourTracker:
                 a, b, pose=pose, goal_world=first_goal, extra_obstacles=extra_obs,
             ),
         )
-
-
-_STAIR_DELTA_Y_M = 1.0
-_DETOUR_ANGLE_DIFF_DEG = 18.0
-
-
-def _classify_segment_cue(
-    player_local: tuple[float, float, float],
-    active_local: tuple[float, float, float],
-    following_local: tuple[float, float, float] | None,
-    active_az_deg: float,
-    direct_az_deg: float,
-    has_intermediate: bool,
-) -> str:
-    dy_next = active_local[1] - player_local[1]
-    if dy_next >= _STAIR_DELTA_Y_M:
-        return 'stairs_up'
-    if dy_next <= -_STAIR_DELTA_Y_M:
-        return 'stairs_down'
-    if following_local is not None:
-        dy_after = following_local[1] - active_local[1]
-        if dy_after >= _STAIR_DELTA_Y_M and _dist_xz(player_local, active_local) <= 6.0:
-            return 'stairs_up'
-        if dy_after <= -_STAIR_DELTA_Y_M and _dist_xz(player_local, active_local) <= 6.0:
-            return 'stairs_down'
-    if not has_intermediate:
-        return 'straight'
-    active_az = ((float(active_az_deg) + 180.0) % 360.0) - 180.0
-    direct_az = ((float(direct_az_deg) + 180.0) % 360.0) - 180.0
-    diff = _angle_diff_deg(active_az, direct_az)
-    # Never emit a contradictory corner cue (e.g. "go left 76 deg, via right corner") when target is behind
-    if abs(direct_az) > 105.0:
-        return 'around_corner'
-    if diff <= -_DETOUR_ANGLE_DIFF_DEG and active_az <= 15.0:
-        return 'turn_left'
-    if diff >= _DETOUR_ANGLE_DIFF_DEG and active_az >= -15.0:
-        return 'turn_right'
-    return 'around_corner'
 
 
 def format_path_cue_text(cue: str, *, lang: str | None = None) -> str:
@@ -738,7 +701,7 @@ def compute_stuck_escape_guidance(
     if pose is None:
         return None
     if steer_target is not None:
-        az = ((float(steer_target.azimuth_deg) + 180.0) % 360.0) - 180.0
+        az = _angle_diff_deg(steer_target.azimuth_deg, 0.0)
         if abs(az) >= 22.0:
             return ('turn', az)
 
@@ -789,7 +752,7 @@ def compute_stuck_escape_guidance(
                 return (best[1], best[2])
 
     if steer_target is not None:
-        az = ((float(steer_target.azimuth_deg) + 180.0) % 360.0) - 180.0
+        az = _angle_diff_deg(steer_target.azimuth_deg, 0.0)
         if abs(az) >= 15.0:
             return ('turn', az)
         return ('sidestep_either', 0.0)
