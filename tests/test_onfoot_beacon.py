@@ -1,13 +1,30 @@
-"""Offline unit tests for the A-note baseline 3D HRTF OnFootChimeBeacon."""
+"""Offline unit tests for the A-note baseline 3D HRTF / Request #67 OnFootChimeBeacon."""
 from __future__ import annotations
 
+import io
+import math
 import unittest
+import wave
 
 from elite_access.onfoot_beacon import (
+    BASE_A_HZ,
+    BELL_ATTACK_S,
+    BELL_HARMONICS,
+    BELL_PEAK_TARGET,
+    DOUBLE_PING_TOTAL_S,
     FRONT_ALIGN_CONE_DEG,
     LEAD_CENTER_DEADZONE_DEG,
+    LEAD_CENTER_MIN_INTERVAL_S,
+    LEAD_PIVOT_MIN_INTERVAL_S,
+    LEAD_PIVOT_RETRIGGER_GAP_S,
+    LEAD_STEER_MIN_INTERVAL_S,
+    LEAD_STEER_RETRIGGER_GAP_S,
     SEMITONE_RATIO,
+    SINGLE_PING_DURATION_S,
+    ForwardBlockSchmitt,
     OnFootChimeBeacon,
+    classify_lead_guide_mode,
+    compute_center_deadzone_deg,
     compute_chime_gain,
     compute_chime_interval_s,
     compute_chime_pitch_mode,
@@ -51,15 +68,18 @@ class _FakeChimeBackend:
         self.closed = True
 
 
+def _wav_duration_s(wav_bytes: bytes) -> float:
+    with wave.open(io.BytesIO(wav_bytes), 'rb') as wf:
+        return wf.getnframes() / float(wf.getframerate())
+
+
 class OnFootBeaconTests(unittest.TestCase):
     def test_a_note_hemisphere_pitch_modes(self) -> None:
-        # Straight ahead within +-7.5 deg -> aligned bright 2-tone (+1 semitone)
         mode, ratio = compute_chime_pitch_mode(0.0)
         self.assertEqual(mode, 'aligned')
         self.assertAlmostEqual(ratio, SEMITONE_RATIO, places=5)
         self.assertEqual(compute_chime_pitch_mode(-7.0)[0], 'aligned')
 
-        # Off-center outside +-7.5 deg drops out of aligned cone & smoothly boosts HRTF stereo spread
         self.assertEqual(compute_chime_pitch_mode(9.5)[0], 'front')
         self.assertGreater(magnify_drift_azimuth_deg(10.0), 14.0)
         self.assertLess(magnify_drift_azimuth_deg(-10.0), -14.0)
@@ -67,17 +87,14 @@ class OnFootBeaconTests(unittest.TestCase):
         self.assertAlmostEqual(magnify_drift_azimuth_deg(FRONT_ALIGN_CONE_DEG - 1.0), FRONT_ALIGN_CONE_DEG - 1.0, places=5)
         self.assertAlmostEqual(magnify_drift_azimuth_deg(85.0), 85.0, places=5)
 
-        # Front hemisphere (5..75 deg) -> A# (+1 semitone)
         mode_f, ratio_f = compute_chime_pitch_mode(40.0)
         self.assertEqual(mode_f, 'front')
         self.assertAlmostEqual(ratio_f, SEMITONE_RATIO, places=5)
 
-        # Left/Right baseline (75..105 deg) -> A (1.0)
         mode_s, ratio_s = compute_chime_pitch_mode(-90.0)
         self.assertEqual(mode_s, 'side')
         self.assertAlmostEqual(ratio_s, 1.0, places=5)
 
-        # Rear hemisphere (>105 deg) -> G# (-1 semitone)
         mode_r, ratio_r = compute_chime_pitch_mode(150.0)
         self.assertEqual(mode_r, 'rear')
         self.assertAlmostEqual(ratio_r, 1.0 / SEMITONE_RATIO, places=5)
@@ -89,20 +106,35 @@ class OnFootBeaconTests(unittest.TestCase):
         self.assertLess(compute_chime_interval_s(2.0), compute_chime_interval_s(15.0))
         self.assertLess(compute_chime_interval_s(15.0), compute_chime_interval_s(35.0))
 
-    def test_local_to_synthizer_axes_and_wav_synthesis(self) -> None:
-        # Front (+Z local) -> +Y Synthizer; Right (+X local) -> +X; Up (+Y local) -> +Z
+    def test_local_to_synthizer_axes_and_request67_wav_synthesis(self) -> None:
         self.assertEqual(local_to_synthizer_pos((0.0, 0.0, 1.0), radius=2.0), (0.0, 2.0, 0.0))
         self.assertEqual(local_to_synthizer_pos((1.0, 0.0, 0.0), radius=2.0), (2.0, 0.0, 0.0))
         self.assertEqual(local_to_synthizer_pos((0.0, 1.0, 0.0), radius=2.0), (0.0, 0.0, 2.0))
 
+        single_wav = synth_clear_chime_wav(BASE_A_HZ)
+        double_wav = synth_double_ping_wav(BASE_A_HZ)
         for wav in (
-            synth_clear_chime_wav(),
+            single_wav,
+            double_wav,
             synth_aligned_two_tone_wav(),
             synth_arrival_cue_wav(),
             synth_release_cue_wav(),
         ):
             self.assertTrue(wav.startswith(b'RIFF'))
             self.assertGreater(len(wav), 2000)
+
+        # Request #67 exact WAV durations, identical harmonics, & non-clipping retrigger margin
+        self.assertAlmostEqual(_wav_duration_s(single_wav), SINGLE_PING_DURATION_S, delta=0.002)
+        self.assertAlmostEqual(_wav_duration_s(double_wav), DOUBLE_PING_TOTAL_S, delta=0.002)
+        self.assertAlmostEqual(SINGLE_PING_DURATION_S * SEMITONE_RATIO, 0.217, delta=0.002)
+        self.assertAlmostEqual(DOUBLE_PING_TOTAL_S * SEMITONE_RATIO, 0.281, delta=0.002)
+        self.assertGreaterEqual(LEAD_STEER_RETRIGGER_GAP_S, 0.26)
+        self.assertGreaterEqual(LEAD_PIVOT_RETRIGGER_GAP_S, 0.34)
+        self.assertLess(SINGLE_PING_DURATION_S * SEMITONE_RATIO, LEAD_STEER_RETRIGGER_GAP_S)
+        self.assertLess(DOUBLE_PING_TOTAL_S * SEMITONE_RATIO, LEAD_PIVOT_RETRIGGER_GAP_S)
+        self.assertEqual(BELL_HARMONICS, ((1.0, 0.79, 0.0), (0.5, 0.14, 7.0), (2.0, 0.15, 16.0), (3.0, 0.045, 24.0)))
+        self.assertAlmostEqual(BELL_ATTACK_S, 0.008, places=6)
+        self.assertAlmostEqual(BELL_PEAK_TARGET, 0.70, places=6)
 
     def test_beacon_scheduler_cadence_suppression_and_retarget(self) -> None:
         now = [100.0]
@@ -122,38 +154,34 @@ class OnFootBeaconTests(unittest.TestCase):
             local_xyz=(0.0, -3.0, -18.0), distance_m=18.2, azimuth_deg=180.0,
         )
 
-        # Disabled -> no chime
         beacon.update_target(tgt_front, suppressed=False)
         self.assertFalse(beacon.step())
         self.assertEqual(len(backend.chimes), 0)
 
-        # Enable -> fires immediately on aligned 2-tone
         beacon.set_enabled(True)
         self.assertTrue(beacon.step())
         self.assertEqual(len(backend.chimes), 1)
         self.assertTrue(backend.chimes[0]['aligned'])
 
-        # Before interval elapses -> silent
         now[0] += 0.1
         self.assertFalse(beacon.step())
 
-        # Switching target resets timer immediately -> rear G# chime fires
         beacon.update_target(tgt_rear, suppressed=False)
         self.assertTrue(beacon.step())
         self.assertEqual(len(backend.chimes), 2)
         self.assertFalse(backend.chimes[1]['aligned'])
         self.assertAlmostEqual(backend.chimes[1]['pitch_ratio'], 1.0 / SEMITONE_RATIO, places=5)
-        self.assertLess(backend.chimes[1]['position'][2], 0.0)  # lower floor Z < 0
+        self.assertLess(backend.chimes[1]['position'][2], 0.0)
 
-        # Suppressed (menu open / unfocused) -> silent
         now[0] += 2.0
         beacon.update_target(tgt_rear, suppressed=True)
         self.assertFalse(beacon.step())
         beacon.play_arrival_cue()
         self.assertEqual(backend.arrivals, 0)
 
-        # Unsuppressed arrival cue plays
-        beacon.update_target(tgt_rear, suppressed=False)
+        # Dual-channel: directional_muted silences chimes while arrival cue plays cleanly!
+        beacon.update_target(tgt_rear, hard_suppressed=False, directional_muted=True)
+        self.assertFalse(beacon.step())
         beacon.play_arrival_cue()
         self.assertEqual(backend.arrivals, 1)
 
@@ -182,13 +210,11 @@ class OnFootBeaconTests(unittest.TestCase):
         self.assertTrue(beacon.step())
         self.assertFalse(backend.chimes[-1]['aligned'])
 
-        # Normally at 35m interval is ~0.48s; turning dead-center must fire promptly (~0.12s)
         now[0] += 0.12
         beacon.update_target(tgt_aligned, suppressed=False, allow_release_cue=False)
         self.assertTrue(beacon.step())
         self.assertTrue(backend.chimes[-1]['aligned'])
 
-        # Drifting out of the +-7.5 deg lock cone also triggers fast drift warning chime (~0.12s)
         tgt_drift = OnFootTarget(
             target_id='lift:1', category='elevator', kind='hangar_turbolift', name='1',
             local_xyz=(6.0, 0.0, 34.0), distance_m=35.0, azimuth_deg=12.0,
@@ -197,17 +223,15 @@ class OnFootBeaconTests(unittest.TestCase):
         beacon.update_target(tgt_drift, suppressed=False, allow_release_cue=False)
         self.assertTrue(beacon.step())
         self.assertFalse(backend.chimes[-1]['aligned'])
-        # Smooth magnified HRTF stereo X (~0.53) must be noticeably stronger than raw sin(12 deg)*radius (~0.35)
         self.assertGreater(backend.chimes[-1]['position'][0], 0.48)
 
-        # trigger_immediate() schedules next chime right away (e.g. after fine-turn tap)
         now[0] += 0.02
         self.assertFalse(beacon.step())
         beacon.trigger_immediate()
         self.assertTrue(beacon.step())
         beacon.close()
 
-    def test_predictive_high_pitched_release_cue_fires_once_before_zero(self) -> None:
+    def test_predictive_a6_release_cue_requires_measured_camera_yaw_or_manual_turn(self) -> None:
         self.assertAlmostEqual(compute_release_lead_deg(175.0), 31.5, places=2)
         self.assertEqual(compute_release_lead_deg(20.0), 8.5)
         self.assertEqual(compute_release_lead_deg(400.0), 34.0)
@@ -228,65 +252,88 @@ class OnFootBeaconTests(unittest.TestCase):
                 local_xyz=(0.0, 0.0, 20.0), distance_m=20.0, azimuth_deg=az,
             )
 
-        # Sweep rapidly at ~175 deg/s (7 deg per 40ms tick) from +60 deg toward 0 deg
-        beacon.update_target(_tgt(60.0), suppressed=False)
+        # 0. Target azimuth shrinks rapidly due to lateral walk/waypoint shift while camera yaw stays STILL (0 deg/s)
+        #    and no manual turn key is held -> A6 release ping MUST NOT misfire!
+        beacon.update_target(_tgt(50.0), suppressed=False, camera_yaw_deg=100.0, manual_turn_active=False)
+        for az in (40.0, 30.0, 20.0, 10.0, 3.0):
+            now[0] += 0.04
+            beacon.update_target(_tgt(az), suppressed=False, camera_yaw_deg=100.0, manual_turn_active=False)
+        self.assertEqual(backend.releases, 0)
+
+        # Also when camera_yaw_deg is omitted and manual_turn_active=False -> NEVER fires solely on target azimuth rate!
+        now[0] += 0.50
+        beacon.update_target(_tgt(50.0), suppressed=False)
+        for az in (40.0, 30.0, 20.0, 10.0, 3.0):
+            now[0] += 0.04
+            beacon.update_target(_tgt(az), suppressed=False)
+        self.assertEqual(backend.releases, 0)
+
+        # 1. Sweep camera right at ~175 deg/s (7 deg per 40ms tick): yaw increases 100 -> 135 as az decreases 60 -> 25
+        now[0] += 0.50
+        yaw = 100.0
+        beacon.update_target(_tgt(60.0), suppressed=False, camera_yaw_deg=yaw)
         self.assertEqual(backend.releases, 0)
         for az in (53.0, 46.0, 39.0, 32.0):
             now[0] += 0.04
-            beacon.update_target(_tgt(az), suppressed=False)
+            yaw += 7.0
+            beacon.update_target(_tgt(az), suppressed=False, camera_yaw_deg=yaw)
             self.assertEqual(backend.releases, 0)
 
-        # Crossing below predictive lead (~28 deg at 175 deg/s) fires high-pitched release ping ONCE
+        # Crossing below predictive lead (~31.5 deg at 175 deg/s) fires A6 release ping ONCE
         now[0] += 0.04
-        beacon.update_target(_tgt(25.0), suppressed=False)
+        yaw += 7.0
+        beacon.update_target(_tgt(25.0), suppressed=False, camera_yaw_deg=yaw)
         self.assertEqual(backend.releases, 1)
 
         # Continuing through center (18 -> 11 -> 4 -> -3) must NEVER double-ping!
         for az in (18.0, 11.0, 4.0, -3.0):
             now[0] += 0.04
-            beacon.update_target(_tgt(az), suppressed=False)
+            yaw += 7.0
+            beacon.update_target(_tgt(az), suppressed=False, camera_yaw_deg=yaw)
         self.assertEqual(backend.releases, 1)
 
         # Turning AWAY from target (-15 -> -30 -> -45) must NOT fire release ping
         for az in (-15.0, -30.0, -45.0):
             now[0] += 0.04
-            beacon.update_target(_tgt(az), suppressed=False)
+            yaw += 15.0
+            beacon.update_target(_tgt(az), suppressed=False, camera_yaw_deg=yaw)
         self.assertEqual(backend.releases, 1)
 
-        # Sweeping back from -45 deg after cooldown (>0.45s) while pose_fresh=False does NOT fire,
-        # and allow_release_cue=False (e.g. magnetic align pulsing) suppresses it too.
+        # pose_fresh=False or allow_release_cue=False suppresses A6 ping
         now[0] += 0.50
-        beacon.update_target(_tgt(-45.0), suppressed=False, pose_fresh=True)
+        beacon.update_target(_tgt(-45.0), suppressed=False, pose_fresh=True, camera_yaw_deg=yaw)
         now[0] += 0.04
-        beacon.update_target(_tgt(-20.0), suppressed=False, pose_fresh=False)
+        beacon.update_target(_tgt(-20.0), suppressed=False, pose_fresh=False, camera_yaw_deg=yaw - 25.0)
         self.assertEqual(backend.releases, 1)
         now[0] += 0.04
-        beacon.update_target(_tgt(-38.0), suppressed=False, pose_fresh=True)
+        beacon.update_target(_tgt(-38.0), suppressed=False, pose_fresh=True, camera_yaw_deg=yaw)
         now[0] += 0.04
-        beacon.update_target(_tgt(-20.0), suppressed=False, pose_fresh=True, allow_release_cue=False)
+        beacon.update_target(_tgt(-20.0), suppressed=False, pose_fresh=True, allow_release_cue=False, camera_yaw_deg=yaw - 18.0)
         self.assertEqual(backend.releases, 1)
 
-        # Fresh human sweep back from -40 deg -> -24 deg re-arms & fires cleanly once!
+        # Fresh human sweep back from -40 deg -> -26 deg (camera turning left) fires cleanly once!
         now[0] += 0.50
-        beacon.update_target(_tgt(-40.0), suppressed=False, pose_fresh=True)
+        yaw = 200.0
+        beacon.update_target(_tgt(-40.0), suppressed=False, pose_fresh=True, camera_yaw_deg=yaw)
         now[0] += 0.04
-        beacon.update_target(_tgt(-33.0), suppressed=False, pose_fresh=True)
+        beacon.update_target(_tgt(-33.0), suppressed=False, pose_fresh=True, camera_yaw_deg=yaw - 7.0)
         self.assertEqual(backend.releases, 1)
         now[0] += 0.04
-        beacon.update_target(_tgt(-26.0), suppressed=False, pose_fresh=True)
+        beacon.update_target(_tgt(-26.0), suppressed=False, pose_fresh=True, camera_yaw_deg=yaw - 14.0)
         self.assertEqual(backend.releases, 2)
 
-        # Damped PWM turning (~50 deg/s with 0-deg flat gaps between 24ms pulses) still triggers cleanly ~9 deg before 0!
+        # Active manual turn input with >= 20 deg/s closing also passes gate cleanly!
         now[0] += 0.55
-        beacon.update_target(_tgt(30.0), suppressed=False, pose_fresh=True)
+        beacon.update_target(_tgt(30.0), suppressed=False, pose_fresh=True, manual_turn_active=True)
         for az in (25.5, 25.5, 21.0, 21.0, 16.5, 16.5, 12.0, 12.0, 7.5):
             now[0] += 0.04
-            beacon.update_target(_tgt(az), suppressed=False, pose_fresh=True)
+            beacon.update_target(_tgt(az), suppressed=False, pose_fresh=True, manual_turn_active=True)
         self.assertEqual(backend.releases, 3)
         beacon.close()
 
     def test_directional_chime_is_monophonic_never_overlapping_two_directions(self) -> None:
         from elite_access.onfoot_beacon import SynthizerChimeBackend
+        import threading
 
         class _Prop:
             def __init__(self) -> None:
@@ -295,9 +342,12 @@ class OnFootBeaconTests(unittest.TestCase):
         live_sources: list[object] = []
 
         class _FakeSrc:
+            panning_scalar = _Prop()
+
             def __init__(self, _ctx, _strat) -> None:
                 self.position = _Prop()
                 self.gain = _Prop()
+                self.panning_scalar = _Prop()
                 self.removed = False
                 self.freed = False
                 live_sources.append(self)
@@ -331,7 +381,6 @@ class OnFootBeaconTests(unittest.TestCase):
             BufferGenerator = _FakeGen
 
         backend = object.__new__(SynthizerChimeBackend)
-        import threading
         backend._sy = _FakeSy
         backend._ctx = object()
         backend._voice_lock = threading.Lock()
@@ -345,7 +394,6 @@ class OnFootBeaconTests(unittest.TestCase):
         backend._release_buf = object()
         backend._double_buf = object()
 
-        # Fire left chime, then immediately fire right chime -> left chime MUST be stopped & disposed!
         backend.play_chime(position=(-1.5, 0.5, 0.0), gain=0.5, pitch_ratio=1.0, aligned=False)
         first = live_sources[-1]
         self.assertFalse(first.removed)
@@ -355,53 +403,75 @@ class OnFootBeaconTests(unittest.TestCase):
         self.assertTrue(first.freed)
         self.assertFalse(second.removed)
 
-        # Lead-guide stereo double-ping also replaces active directional voice monophonically
-        for src_cls in (_FakeSrc,):
-            src_cls.panning_scalar = _Prop()
         backend.play_lead_guide(pan=-1.0, gain=0.6, pitch_ratio=1.0 / SEMITONE_RATIO, double_ping=True, mode='pivot')
         third = live_sources[-1]
         self.assertTrue(second.removed)
         self.assertTrue(second.freed)
 
-        # Release ping stops any active directional chime so two cues never collide
         backend.play_release()
         self.assertTrue(third.removed)
         self.assertTrue(third.freed)
 
-    def test_lead_guide_1d_stereo_states_hysteresis_and_double_ping_wav(self) -> None:
-        wav = synth_double_ping_wav()
-        self.assertTrue(wav.startswith(b'RIFF'))
-        self.assertGreater(len(wav), 2000)
-
-        # 1. Center (|az| <= 6.5 deg, clear ahead) -> A5 (1.0), pure center pan (0.0), single ping
-        mode, ratio, pan, dbl = compute_lead_guide_cue(0.0)
-        self.assertEqual((mode, pan, dbl), ('center', 0.0, False))
-        self.assertAlmostEqual(ratio, 1.0, places=5)
+    def test_lead_guide_request67_pitches_three_boundary_schmitt_and_cadence_floors(self) -> None:
+        # 1. Default Request #67: center=A5 (1.0), steer=G#5 (1/SEMITONE), pivot=G#5 (extra_semi=False!)
+        mode_c, ratio_c, pan_c, dbl_c = compute_lead_guide_cue(0.0)
+        self.assertEqual((mode_c, pan_c, dbl_c), ('center', 0.0, False))
+        self.assertAlmostEqual(ratio_c, 1.0, places=5)
         self.assertEqual(compute_lead_guide_pan(LEAD_CENTER_DEADZONE_DEG - 0.5), 0.0)
 
-        # 2. Gentle steer (10 deg / -25 deg) -> G#5 (-1 semitone), unmistakable L/R pan, single ping
         mode_s, ratio_s, pan_s, dbl_s = compute_lead_guide_cue(10.0)
         self.assertEqual((mode_s, dbl_s), ('steer', False))
         self.assertAlmostEqual(ratio_s, 1.0 / SEMITONE_RATIO, places=5)
         self.assertGreater(pan_s, 0.38)
         self.assertLess(compute_lead_guide_pan(-25.0), -0.68)
 
-        # 3. Sharp turn (>45 deg or behind 160 deg) -> warm G5..G#5 rising toward 45 deg, hard L/R pan (+-1.0), double ping
+        # Pivot stays constant G#5 by default across -46, -90, -155 deg (no extra G5 drop)
         mode_p, ratio_p, pan_p, dbl_p = compute_lead_guide_cue(-155.0)
         self.assertEqual((mode_p, pan_p, dbl_p), ('pivot', -1.0, True))
         _, ratio_mid, _, _ = compute_lead_guide_cue(-90.0)
         _, ratio_near, _, _ = compute_lead_guide_cue(-46.0)
-        self.assertLess(ratio_p, ratio_mid)
-        self.assertLess(ratio_mid, ratio_near)
-        self.assertLessEqual(ratio_near, 1.0 / SEMITONE_RATIO + 1e-5)
-        self.assertGreaterEqual(ratio_p, 1.0 / (SEMITONE_RATIO ** 2) - 1e-5)
+        self.assertAlmostEqual(ratio_p, 1.0 / SEMITONE_RATIO, places=5)
+        self.assertAlmostEqual(ratio_mid, 1.0 / SEMITONE_RATIO, places=5)
+        self.assertAlmostEqual(ratio_near, 1.0 / SEMITONE_RATIO, places=5)
 
-        # 4. Forward wall blocked even while aimed at 2 deg -> pivot double-ping toward open side!
-        mode_b, ratio_b, pan_b, dbl_b = compute_lead_guide_cue(2.0, forward_blocked=True, preferred_turn_sign=1)
-        self.assertEqual((mode_b, pan_b, dbl_b), ('pivot', 1.0, True))
+        # Opt-in 3-pitch profile (A#5 / A5 / G#5) works ONLY when explicitly chosen
+        self.assertAlmostEqual(compute_lead_guide_cue(0.0, pitch_profile='three_pitch')[1], SEMITONE_RATIO, places=5)
+        self.assertAlmostEqual(compute_lead_guide_cue(20.0, pitch_profile='three_pitch')[1], 1.0, places=5)
+        self.assertAlmostEqual(compute_lead_guide_cue(90.0, pitch_profile='three_pitch')[1], 1.0 / SEMITONE_RATIO, places=5)
+
+        # 2. 3-boundary Schmitt-Trigger: center<->steer (6.5/8.5 + close constant-width <=2.5m), steer<->pivot
+        self.assertEqual(classify_lead_guide_mode(7.5, prev_mode='center'), 'center')
+        self.assertEqual(classify_lead_guide_mode(8.6, prev_mode='center'), 'steer')
+        self.assertEqual(classify_lead_guide_mode(7.5, prev_mode='steer'), 'steer')
+        self.assertEqual(classify_lead_guide_mode(6.4, prev_mode='steer'), 'center')
+        # Inside 2.5m (e.g. d=1.0m -> arcsin(0.25)=14.48 deg), constant-width center deadband widens smoothly
+        cw_enter, cw_exit = compute_center_deadzone_deg(1.0)
+        self.assertAlmostEqual(cw_enter, math.degrees(math.asin(0.25)), places=3)
+        self.assertAlmostEqual(cw_exit, cw_enter + 2.0, places=3)
+        self.assertEqual(classify_lead_guide_mode(13.0, distance_m=1.0, prev_mode='steer'), 'center')
+        # steer<->pivot hysteresis: default 45/38, Tier 1 38/32
+        self.assertEqual(classify_lead_guide_mode(40.0, prev_mode='pivot', tier1_steering=False), 'pivot')
+        self.assertEqual(classify_lead_guide_mode(37.5, prev_mode='pivot', tier1_steering=False), 'steer')
+        self.assertEqual(classify_lead_guide_mode(39.0, prev_mode='steer', tier1_steering=True), 'pivot')
+        self.assertEqual(classify_lead_guide_mode(35.0, prev_mode='pivot', tier1_steering=True), 'pivot')
+        self.assertEqual(classify_lead_guide_mode(31.5, prev_mode='pivot', tier1_steering=True), 'steer')
+
+        # Boundary 3: forward_blocked 1.25/1.60 Schmitt + PropNPC never exempted in final LOS approach
+        fbs = ForwardBlockSchmitt()
+        self.assertFalse(fbs.update(1.40))
+        self.assertTrue(fbs.update(1.20))
+        self.assertTrue(fbs.update(1.50))  # < 1.60 stays blocked
+        self.assertFalse(fbs.update(1.62))
+        # Final LOS approach exempts static wall, NEVER dynamic PropNPC!
+        self.assertFalse(fbs.update(0.80, dynamic_fwd_m=None, final_los_approach=True))
+        self.assertTrue(fbs.update(2.50, dynamic_fwd_m=1.10, final_los_approach=True))
+
+        # 3. Forward wall blocked expands open-side turn preference to |az| < 35 deg!
+        mode_b, ratio_b, pan_b, dbl_b = compute_lead_guide_cue(28.0, forward_blocked=True, preferred_turn_sign=-1)
+        self.assertEqual((mode_b, pan_b, dbl_b), ('pivot', -1.0, True))
         self.assertAlmostEqual(ratio_b, 1.0 / SEMITONE_RATIO, places=5)
 
-        # 5. Live scheduler test: sticky pivot sign near +-180 deg never flip-flops Left <-> Right
+        # 4. Live scheduler tests: sticky pivot sign & cadence floors (0.28 / 0.38 / 0.50 s)
         class _LeadBackend:
             def __init__(self) -> None:
                 self.cues: list[dict] = []
@@ -430,56 +500,50 @@ class OnFootBeaconTests(unittest.TestCase):
         self.assertTrue(beacon.step())
         self.assertEqual((lb.cues[-1]['mode'], lb.cues[-1]['pan'], lb.cues[-1]['double_ping']), ('pivot', 1.0, True))
 
-        # Tiny drift across +-180 boundary to -176 deg MUST stay hard RIGHT (+1.0), never flip to -1.0!
         now[0] += 0.60
         beacon.update_target(_t(-176.0), suppressed=False, preferred_turn_sign=-1)
         self.assertTrue(beacon.step())
         self.assertEqual((lb.cues[-1]['mode'], lb.cues[-1]['pan'], lb.cues[-1]['double_ping']), ('pivot', 1.0, True))
 
-        # Turning into center (2 deg) fires single A5 center ping promptly!
         now[0] += 0.15
         beacon.update_target(_t(2.0), suppressed=False, allow_release_cue=False)
         self.assertTrue(beacon.step())
         self.assertEqual((lb.cues[-1]['mode'], lb.cues[-1]['pan'], lb.cues[-1]['double_ping']), ('center', 0.0, False))
         self.assertAlmostEqual(lb.cues[-1]['pitch_ratio'], 1.0, places=5)
 
-        # 6. Close-range cadence poise: off-center 'steer' (>= 0.36s) & 'pivot' (>= 0.50s) never rush frantically,
-        #    while easing smoothly as the player turns from 170 deg -> 50 deg!
-        self.assertLess(compute_lead_guide_interval_s(2.0, 'center'), compute_lead_guide_interval_s(2.0, 'steer'))
-        self.assertGreaterEqual(compute_lead_guide_interval_s(2.0, 'steer'), 0.36)
-        self.assertGreaterEqual(compute_lead_guide_interval_s(2.0, 'pivot'), 0.50)
+        self.assertGreaterEqual(compute_lead_guide_interval_s(1.5, 'center'), LEAD_CENTER_MIN_INTERVAL_S)
+        self.assertGreaterEqual(compute_lead_guide_interval_s(1.5, 'steer'), LEAD_STEER_MIN_INTERVAL_S)
+        self.assertGreaterEqual(compute_lead_guide_interval_s(1.5, 'pivot'), LEAD_PIVOT_MIN_INTERVAL_S)
         self.assertGreater(
             compute_lead_guide_interval_s(2.0, 'pivot', az_deg=170.0),
             compute_lead_guide_interval_s(2.0, 'pivot', az_deg=50.0),
         )
 
-        # 7. Sync updates passing forward_blocked=None / preferred_turn_sign=None MUST preserve probed state!
+        # Sync updates passing forward_blocked=None / preferred_turn_sign=None preserve probed state
         now[0] += 0.60
         beacon.update_target(_t(1.0), suppressed=False, forward_blocked=True, preferred_turn_sign=-1)
         beacon.update_target(_t(1.0), suppressed=False, pose_fresh=False, forward_blocked=None, preferred_turn_sign=None)
         self.assertTrue(beacon.step())
         self.assertEqual((lb.cues[-1]['mode'], lb.cues[-1]['pan'], lb.cues[-1]['double_ping']), ('pivot', -1.0, True))
-
-        # Reset forward_blocked back to False before close-range pivot non-chopping test
         beacon.update_target(_t(1.0), suppressed=False, forward_blocked=False, preferred_turn_sign=0)
 
-        # At 2m close range in pivot double-ping mode, sweeping 20 deg after only 0.20s MUST NOT chop/retrigger!
+        # Close-range pivot non-chopping: sweeping after 0.25s (< 0.34s gap) MUST NOT truncate/retrigger!
         def _close(az: float) -> OnFootTarget:
             return OnFootTarget(
                 target_id='ship:own', category='ship', kind='ship_boarding', name='Ship',
                 local_xyz=(0.0, 0.0, 2.0), distance_m=2.0, azimuth_deg=az,
             )
 
-        now[0] += 0.50
+        now[0] += 0.55
         beacon.update_target(_close(85.0), suppressed=False, allow_release_cue=False)
         self.assertTrue(beacon.step())
         cnt_before = len(lb.cues)
-        now[0] += 0.20
+        now[0] += 0.25
         beacon.update_target(_close(65.0), suppressed=False, allow_release_cue=False)
         self.assertFalse(beacon.step())
         self.assertEqual(len(lb.cues), cnt_before)
 
-        # 8. Close-range 16 deg -> 6 deg correction arms & fires predictive A6 release ping!
+        # Close-range camera yaw turn 16 -> 6 deg fires A6 release ping cleanly
         class _RelBackend(_LeadBackend):
             def __init__(self) -> None:
                 super().__init__()
@@ -491,10 +555,12 @@ class OnFootBeaconTests(unittest.TestCase):
         rb = _RelBackend()
         b2 = OnFootChimeBeacon(backend_factory=lambda: rb, clock=lambda: now[0], start_thread=False)
         b2.set_enabled(True)
-        b2.update_target(_close(16.0), suppressed=False, pose_fresh=True)
+        yaw = 10.0
+        b2.update_target(_close(16.0), suppressed=False, pose_fresh=True, camera_yaw_deg=yaw)
         for az in (14.0, 12.0, 10.0, 8.0, 6.0):
             now[0] += 0.04
-            b2.update_target(_close(az), suppressed=False, pose_fresh=True)
+            yaw += 2.0
+            b2.update_target(_close(az), suppressed=False, pose_fresh=True, camera_yaw_deg=yaw)
         self.assertEqual(rb.releases, 1)
         b2.close()
         beacon.close()
