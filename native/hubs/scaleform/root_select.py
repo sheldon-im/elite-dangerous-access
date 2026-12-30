@@ -435,13 +435,12 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                         if spec_pre is not None and spec_pre[1] not in _FRONTEND_SECONDARY_KINDS:
                             continue
                     elif spec_pre is None:
-                        # Known non-UI HUD app (rank == 5): stop once a valid open root is found,
-                        # and skip in primary_rows when a cockpit panel (gui_focus 1..4) is active.
+                        # Known non-UI HUD app or disallowed generic app (rank == 5):
+                        # stop once a valid open root is found, otherwise skip chain probes.
                         if cached_pre in NON_UI_HUD_APPS or not allow_generic_ui:
                             if candidates:
                                 break
-                            if gui_focus in (1, 2, 3, 4):
-                                continue
+                            continue
                     elif spec_pre[1] == 'map_ui' and gui_focus is not None and gui_focus not in (6, 7, 8):
                         continue
                     elif gui_focus in (1, 2, 3, 4):
@@ -563,14 +562,25 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
         return first_registered
 
     chosen = _scan(primary_rows)
-    if chosen is None and target_cockpit is not None:
-        chosen = _scan(secondary_rows, stop_on_cockpit=True)
-    elif chosen is None and gui_focus in (None, 0) and secondary_rows:
-        chosen = _scan(secondary_rows, fallback_frontend=True)
+    chosen_from_secondary = False
+    if chosen is None and secondary_rows and (target_cockpit is not None or gui_focus in (None, 0)):
+        if cache is not None:
+            _validate_cached_resource_holders(
+                io,
+                cache,
+                [(res, slot) for res, slot, _mgr in secondary_rows],
+                require_read_batch=False,
+            )
+        if target_cockpit is not None:
+            chosen = _scan(secondary_rows, stop_on_cockpit=True)
+        elif gui_focus in (None, 0):
+            chosen = _scan(secondary_rows, fallback_frontend=True)
+        chosen_from_secondary = chosen is not None
     if chosen is not None and cache is not None:
         cache.last_active_root_class = chosen[1]
         bg_meta = getattr(io, '_button_group_meta', None)
-        if (all_settled
+        if (not chosen_from_secondary
+                and all_settled
                 and isinstance(bg_meta, dict)
                 and len(bg_meta) == len(registry.get('components', ()))
                 and len(bg_meta) > 0

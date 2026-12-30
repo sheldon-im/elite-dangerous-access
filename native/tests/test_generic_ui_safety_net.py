@@ -253,9 +253,14 @@ class TestConditionalGenericUiRootSelect(unittest.TestCase):
         live_focus_by_cls: dict[str, dict | None],
         cache: UISessionCache | None = None,
         batched: bool = False,
+        secondary_ids: set[int] | None = None,
+        holders_override: dict[int, int] | None = None,
     ):
         module_base = 0x140000000
         holders = {res: 0xA000 + res for res in res_info}
+        if holders_override:
+            holders.update(holders_override)
+        secondary_set = secondary_ids or set()
         probed_chains: list[int] = []
 
         class _FakeIO:
@@ -298,7 +303,11 @@ class TestConditionalGenericUiRootSelect(unittest.TestCase):
                 'manager': '0x50000',
                 'settled': True,
                 'resources': [
-                    {'resource': hex(r), 'node': hex(0x60000 + i * 0x20), 'target_mask_set': True}
+                    {
+                        'resource': hex(r),
+                        'node': hex(0x60000 + i * 0x20),
+                        'target_mask_set': (r not in secondary_set),
+                    }
                     for i, r in enumerate(res_info)
                 ],
             }
@@ -537,6 +546,67 @@ class TestConditionalGenericUiRootSelect(unittest.TestCase):
                     [hc['resource'] for hc in cache.active_root_fast['higher_prio_checks']],
                     [0x2000],
                 )
+
+    def test_cached_non_ui_and_disallowed_generic_preskipped_across_all_gui_focus(self) -> None:
+        hit = {'control_class': 'core.components::Button', 'texts': ('ShouldNotProbe',)}
+        for gf in (None, 0, 5, 6, 7, 8, 9, 10, 11):
+            with self.subTest(non_ui_gf=gf):
+                cache = UISessionCache(0x140000000)
+                cache.set_resource_class(0x1000, 'FssHUDApp', 0x1100, holder_addr=0xB000)
+                chosen, _io, probed = self._run_root_select(
+                    {0x1000: ('FssHUDApp', True, False, True)},
+                    gui_focus=gf,
+                    live_focus_by_cls={'FssHUDApp': hit},
+                    cache=cache,
+                )
+                self.assertIsNone(chosen)
+                self.assertEqual(probed, [])
+
+        for gf in (1, 2, 3, 4, 6, 7, 8, 9, 10, 11):
+            with self.subTest(disallowed_generic_gf=gf):
+                cache = UISessionCache(0x140000000)
+                cache.set_resource_class(0x1000, 'CustomModalApp', 0x1100, holder_addr=0xB000)
+                chosen, _io, probed = self._run_root_select(
+                    {0x1000: ('CustomModalApp', True, False, True)},
+                    gui_focus=gf,
+                    live_focus_by_cls={'CustomModalApp': hit},
+                    cache=cache,
+                )
+                self.assertIsNone(chosen)
+                self.assertEqual(probed, [])
+
+    def test_recycled_secondary_holder_invalidated_before_fallback_frontend(self) -> None:
+        hit = {'control_class': 'core.components::Button', 'texts': ('Accept',)}
+        # Unchanged holder cached as NON_UI_HUD_APPS stays pre-skipped without chain probing.
+        cache_same = UISessionCache(0x140000000)
+        cache_same.set_resource_class(0x3000, 'CockpitGaugePanelApp', 0x3100, holder_addr=0xD000)
+        chosen_same, _io_same, probed_same = self._run_root_select(
+            {0x3000: ('CustomFrontendOverlayApp', True, False, True)},
+            gui_focus=0,
+            live_focus_by_cls={'CustomFrontendOverlayApp': hit},
+            cache=cache_same,
+            secondary_ids={0x3000},
+        )
+        self.assertIsNone(chosen_same)
+        self.assertEqual(probed_same, [])
+
+        # Recycled holder (0xD000 -> 0xE300) invalidates stale cache and reaches fallback_frontend generic_ui.
+        cache_recycled = UISessionCache(0x140000000)
+        cache_recycled.set_resource_class(0x3000, 'Outfitting3App', 0x3100, holder_addr=0xD000)
+        chosen_rec, _io_rec, probed_rec = self._run_root_select(
+            {0x3000: ('CustomFrontendOverlayApp', True, False, True)},
+            gui_focus=0,
+            live_focus_by_cls={'CustomFrontendOverlayApp': hit},
+            cache=cache_recycled,
+            batched=True,
+            secondary_ids={0x3000},
+            holders_override={0x3000: 0xE300},
+        )
+        self.assertIsNotNone(chosen_rec)
+        self.assertEqual(chosen_rec[1], 'CustomFrontendOverlayApp')
+        self.assertEqual(chosen_rec[2], 'generic_ui')
+        self.assertIn(0x3000, probed_rec)
+        self.assertIsNone(cache_recycled.active_root_fast)
 
 
 class TestHypothesisCBoundedReflection(unittest.TestCase):
