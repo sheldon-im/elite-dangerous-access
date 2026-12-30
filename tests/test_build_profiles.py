@@ -193,6 +193,7 @@ class BuildProfilesTests(unittest.TestCase):
             'flags_base': 0x98,
             'fuel_main_f32': 0x118,
             'fuel_reservoir_f32': 0x11C,
+            'gravity_f32': 0x124,
             'gui_focus_i32': 0xE0,
             'heading_i32': 0x138,
             'health_f32': 0x12C,
@@ -202,6 +203,7 @@ class BuildProfilesTests(unittest.TestCase):
             'oxygen_f32': 0x128,
             'pips_i32': 0xD4,
             'planet_radius_f32': 0x114,
+            'temperature_f32': 0x130,
         })
         self.assertNotEqual(sm_offsets['altitude_f32'], 0x134)
 
@@ -560,6 +562,33 @@ class BuildProfilesTests(unittest.TestCase):
                 doc_bad['content_sha256'] = compute_content_sha256(doc_bad)
                 prof_bad = validate_profile_dict(doc_bad, expected_build_id=BUILD_4502)
                 self.assertIsNone(resolve_location_targeting_offsets(BUILD_4502, profile=prof_bad))
+
+    def test_status_manager_gravity_and_temperature_fail_closed(self) -> None:
+        from native.core.status import resolve_status_manager_offsets
+
+        base = load_build_profile(BUILD_4502)
+        assert base is not None
+        sm_ok = resolve_status_manager_offsets(BUILD_4502, profile=base)
+        assert sm_ok is not None
+        self.assertEqual(sm_ok.gravity_f32, 0x124)
+        self.assertEqual(sm_ok.temperature_f32, 0x130)
+
+        # Omitting optional gravity_f32 / temperature_f32 keeps core fields & returns None for those
+        doc_omitted = copy.deepcopy(base.to_dict())
+        del doc_omitted['struct_offsets']['status_manager']['gravity_f32']
+        del doc_omitted['struct_offsets']['status_manager']['temperature_f32']
+        doc_omitted['content_sha256'] = compute_content_sha256(doc_omitted)
+        sm_omitted = resolve_status_manager_offsets(BUILD_4502, profile=validate_profile_dict(doc_omitted))
+        assert sm_omitted is not None
+        self.assertIsNone(sm_omitted.gravity_f32)
+        self.assertIsNone(sm_omitted.temperature_f32)
+
+        # Invalid field offset (colliding with heading or < 0x08) fails closed
+        for key in ('gravity_f32', 'temperature_f32'):
+            doc_bad = copy.deepcopy(base.to_dict())
+            doc_bad['struct_offsets']['status_manager'][key] = '0x4'
+            doc_bad['content_sha256'] = compute_content_sha256(doc_bad)
+            self.assertIsNone(resolve_status_manager_offsets(BUILD_4502, profile=validate_profile_dict(doc_bad)))
 
 
 if __name__ == '__main__':

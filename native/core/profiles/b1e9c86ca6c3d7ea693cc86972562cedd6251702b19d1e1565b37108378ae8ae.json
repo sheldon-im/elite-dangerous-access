@@ -66,7 +66,7 @@
     }
   },
   "build_id": "b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae",
-  "content_sha256": "643e0c07a68f1e5ccf40a94b233fbab673885439df0c527c0c8c9d7ee7fc26ed",
+  "content_sha256": "7343a6ba04a5ac6596464d3b5a6dee6eca9b758d8c710e9597e47f8e9f670fa2",
   "game_version": "4.5.0.2",
   "pools": {
     "data_flow": [
@@ -657,6 +657,7 @@
       "flags_base": "0x98",
       "fuel_main_f32": "0x118",
       "fuel_reservoir_f32": "0x11c",
+      "gravity_f32": "0x124",
       "gui_focus_i32": "0xe0",
       "heading_i32": "0x138",
       "health_f32": "0x12c",
@@ -665,7 +666,8 @@
       "longitude_f32": "0x10c",
       "oxygen_f32": "0x128",
       "pips_i32": "0xd4",
-      "planet_radius_f32": "0x114"
+      "planet_radius_f32": "0x114",
+      "temperature_f32": "0x130"
     }
   }
 }

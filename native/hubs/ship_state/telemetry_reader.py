@@ -297,6 +297,10 @@ class ShipTelemetryReaderMixin:
         # 1. FuelManager establishes the authoritative Player Ship Entity across multi-ship slabs
         if status_hint is None and self._latest is not None:
             status_hint = self._latest.status
+        # While on foot (Flags2 bit 0), StatusManager reports zero ship fuel and no active piloted ship;
+        # skip ship-entity resolution so passing NPC ships near stations are never misidentified as the player's ship.
+        if status_hint is not None and (int(getattr(status_hint, 'flags2', 0) or 0) & 1):
+            return {}
         ship_entity = self._player_ship_entity
         fuel_view: ShipFuelView | None = None
         ambiguous_multi_ship = False

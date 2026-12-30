@@ -1712,6 +1712,39 @@ class TestShipStateHub(unittest.TestCase):
             sess_bad = _SyntheticShipSession(build_id='0' * 64)
             self.assertEqual(hub._ensure_identity(sess_bad, sess_bad.game), (False, None, None))
 
+    def test_read_telemetry_in_packet_skips_when_on_foot(self) -> None:
+        from native.core.status import LiveStatusSnapshot
+
+        sess = _build_full_ship_session()
+        hub = ShipStateHub()
+        on_foot_st = LiveStatusSnapshot(
+            flags=0x5,
+            flags2=0x16009,
+            fire_group=0,
+            pips=(0, 0, 0),
+            gui_focus=0,
+            balance=1000,
+            fuel_main=0.0,
+            fuel_reservoir=0.0,
+            cargo=0.0,
+            latitude=None,
+            longitude=None,
+            heading=0,
+            altitude=0,
+            planet_radius=0.0,
+            legal_state='Clean',
+            disk_throttle_elapsed_s=0.1,
+            dirty=False,
+            status_mgr_addr=0x1000,
+            oxygen=1.0,
+            health=1.0,
+            temperature=293.0,
+            gravity=0.0,
+        )
+        res = hub.read_telemetry_in_packet(sess, sess.game, status_hint=on_foot_st)
+        self.assertEqual(res, {})
+        self.assertEqual(hub._player_ship_entity, 0)
+
 
 if __name__ == '__main__':
     unittest.main()
