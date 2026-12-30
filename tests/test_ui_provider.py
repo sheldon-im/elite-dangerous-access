@@ -3947,6 +3947,225 @@ class CollectorResolutionTests(unittest.TestCase):
                     self.assertIsNone(stub.latest_ui_root_snapshot(max_age_s=5.0))
                     self.assertIsNone(stub.latest_ui_root_snapshot(max_age_s=5.0, full_only=True))
 
+    def test_generic_ui_on_demand_extra_contexts_and_registered_app_zero_overhead_ko_en(self):
+        from elite_access.input_observation import InputEpochGate
+        from native.hubs.ui_root import ScaleformRootGate, UIRootSnapshot
+
+        expected_false_flags = (
+            'include_outfitting',
+            'include_outfitting_items',
+            'include_mission_board',
+            'include_role_panel',
+            'include_station_menu',
+            'include_external_panel',
+            'include_map_ui',
+            'include_codex',
+            'include_main_menu',
+            'include_powerplay',
+            'include_player_data',
+            'include_audio_player',
+        )
+
+        s_registered = UIFocusSnapshot(
+            screen_kind='station_service',
+            root_class='StationMenu2App',
+            screen_label='Starport Services',
+            section_name=None,
+            section_label=None,
+            popup_label=None,
+            control_name='missionBtn',
+            control_class='NavigationStationButton',
+            texts=('Missions',),
+            enabled=True,
+        )
+        s_generic_1 = UIFocusSnapshot(
+            screen_kind='generic_ui',
+            root_class='CustomCarrierServicesApp',
+            screen_label='Custom Carrier Services',
+            section_name=None,
+            section_label=None,
+            popup_label=None,
+            control_name='btn1',
+            control_class='Button',
+            texts=('Refuel',),
+            enabled=True,
+        )
+        s_generic_2 = UIFocusSnapshot(
+            screen_kind='generic_ui',
+            root_class='CustomCarrierServicesApp',
+            screen_label='Custom Carrier Services',
+            section_name=None,
+            section_label=None,
+            popup_label=None,
+            control_name='btn2',
+            control_class='Button',
+            texts=('Repair',),
+            enabled=True,
+        )
+        s_cockpit = UIFocusSnapshot(
+            screen_kind='cockpit_panel',
+            root_class='CockpitInternalPanelApp',
+            screen_label='Internal Panel',
+            section_name='HomePanel',
+            section_label='Home',
+            popup_label=None,
+            control_name='modsBtn',
+            control_class='Button',
+            texts=('Modules',),
+            gui_focus=1,
+            enabled=True,
+        )
+
+        root_snap_reg = UIRootSnapshot(
+            status=None, active_contexts=('StationMenu',), game_state={}, gate=ScaleformRootGate(),
+        )
+        root_snap_gen = UIRootSnapshot(
+            status=None,
+            active_contexts=('CarrierServices',),
+            game_state={},
+            gate=ScaleformRootGate(),
+            extra_contexts={'CarrierServices': {'balance': '1000 Cr'}},
+        )
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                cur_focus = {'snap': s_registered}
+                root_calls: list[dict] = []
+
+                class _UniversalUiReader:
+                    def read_focus(self, _ctx, *, gui_focus=None, should_abort=None):
+                        if cur_focus['snap'] is None:
+                            return None
+                        return cur_focus['snap'], time.monotonic_ns()
+
+                    def read_ui_root_snapshot(self, _ctx, **kwargs):
+                        root_calls.append(dict(kwargs))
+                        snap = root_snap_gen if kwargs.get('include_extra_contexts') else root_snap_reg
+                        return snap, time.monotonic_ns()
+
+                    def close(self):
+                        return CLOSED
+
+                def _wait_msg(provider):
+                    deadline = time.monotonic() + 1.5
+                    while time.monotonic() < deadline:
+                        msgs = provider.poll_messages(verified_only=True)
+                        if msgs:
+                            return msgs[0]
+                        time.sleep(0.005)
+                    self.fail('Timed out waiting for UIProvider message')
+
+                stop = threading.Event()
+                owned = object()
+                gate = InputEpochGate(CONTEXT, owned)
+                gate.bind()
+                gate.foreground(True, neutral=True)
+                prov = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _UniversalUiReader(),
+                )
+                prov.IDLE_POLL_SECONDS = 0.02
+                prov.ABSENT_POLL_SECONDS = 0.02
+                prov.bind_input_gate(gate)
+                prov.set_gui_focus(5)
+                prov.start(CONTEXT, owned_handle=owned, stop=stop)
+                try:
+                    # 1. Registered _DATASTORE_UI_APPS keep include_extra_contexts=False.
+                    m0 = _wait_msg(prov)
+                    prov.message_started(m0)
+                    prov.message_finished(m0, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 1)
+                    self.assertIs(root_calls[0].get('include_extra_contexts'), False)
+                    self.assertIs(root_calls[0].get('include_station_menu'), True)
+
+                    # 2. Entering generic_ui triggers on-demand read with include_extra_contexts=True
+                    #    and all 12 registered include_* flags set to False.
+                    cur_focus['snap'] = s_generic_1
+                    gate.event(ord(' '), True)
+                    gate.event(ord(' '), False)
+                    m1 = _wait_msg(prov)
+                    prov.message_started(m1)
+                    prov.message_finished(m1, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 2)
+                    gen_kwargs = root_calls[1]
+                    for flag in expected_false_flags:
+                        self.assertIs(gen_kwargs.get(flag), False, f'{flag} must be False for generic_ui')
+                    self.assertIs(gen_kwargs.get('include_extra_contexts'), True)
+                    self.assertEqual(gen_kwargs.get('max_attempts'), 1)
+                    self.assertEqual(gen_kwargs.get('timeout_ms'), 600)
+                    self.assertIs(prov._last_ui_root_snapshot, root_snap_gen)
+                    self.assertEqual(prov._last_ui_root_class, 'CustomCarrierServicesApp')
+                    self.assertIs(prov._last_ui_root_is_full, False)
+                    self.assertIsNone(prov.latest_ui_root_snapshot(max_age_s=5.0, full_only=True))
+                    seq_after_gen = prov._ui_root_read_seq
+
+                    # 3. Arrowing inside the same generic_ui screen triggers zero extra UIRoot calls.
+                    cur_focus['snap'] = s_generic_2
+                    gate.event(ord('S'), True)
+                    gate.event(ord('S'), False)
+                    m2 = _wait_msg(prov)
+                    prov.message_started(m2)
+                    prov.message_finished(m2, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 2)
+                    self.assertEqual(prov._ui_root_read_seq, seq_after_gen)
+
+                    # 4. Cockpit and absent frames perform zero extra UIRoot reads.
+                    prov.set_gui_focus(1)
+                    cur_focus['snap'] = s_cockpit
+                    gate.event(ord('1'), True)
+                    gate.event(ord('1'), False)
+                    m3 = _wait_msg(prov)
+                    prov.message_started(m3)
+                    prov.message_finished(m3, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 2)
+
+                    prov.set_gui_focus(None)
+                    cur_focus['snap'] = None
+                    time.sleep(0.08)
+                    self.assertEqual(len(root_calls), 2)
+                finally:
+                    stop.set()
+                    self.assertTrue(prov.stop().complete)
+
+                # 5. Stub reader without kwargs triggers TypeError fallback cleanly.
+                stub_calls = [0]
+
+                class _PositionalOnlyRootReader:
+                    def read_focus(self, _ctx, *, gui_focus=None, should_abort=None):
+                        return s_generic_1, time.monotonic_ns()
+
+                    def read_ui_root_snapshot(self, _ctx):
+                        stub_calls[0] += 1
+                        return root_snap_gen, time.monotonic_ns()
+
+                    def close(self):
+                        return CLOSED
+
+                stop2 = threading.Event()
+                owned2 = object()
+                gate2 = InputEpochGate(CONTEXT, owned2)
+                gate2.bind()
+                gate2.foreground(True, neutral=True)
+                prov2 = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _PositionalOnlyRootReader(),
+                )
+                prov2.bind_input_gate(gate2)
+                prov2.set_gui_focus(5)
+                prov2.start(CONTEXT, owned_handle=owned2, stop=stop2)
+                try:
+                    m_stub = _wait_msg(prov2)
+                    prov2.message_started(m_stub)
+                    prov2.message_finished(m_stub, {'outcome': 'completed'}, True)
+                    self.assertEqual(stub_calls[0], 1)
+                    self.assertIs(prov2._last_ui_root_snapshot, root_snap_gen)
+                    self.assertIs(prov2._last_ui_root_is_full, False)
+                finally:
+                    stop2.set()
+                    self.assertTrue(prov2.stop().complete)
+
 
 if __name__ == '__main__':
     unittest.main()
