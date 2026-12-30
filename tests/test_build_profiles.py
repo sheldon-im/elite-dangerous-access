@@ -14,8 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT)]
 
 from native.core.build_profiles import (
+    BodyPhysicsOffsets,
     BuildProfileError,
     MAX_PROFILE_BYTES,
+    SystemRingOffsets,
     clear_build_profile_cache,
     compute_content_sha256,
     get_cached_build_profile,
@@ -23,9 +25,11 @@ from native.core.build_profiles import (
     load_build_profile,
     load_build_profile_from_file,
     parse_hex_int,
+    resolve_body_physics_offsets,
     resolve_cargo_bay_offsets,
     resolve_cockpit_hud_offsets,
     resolve_location_targeting_offsets,
+    resolve_system_ring_offsets,
     validate_profile_dict,
 )
 from native.hubs.ship_state.bridges.collision import KNOWN_COLLISION_WARNING_POOLS_BY_BUILD
@@ -516,6 +520,126 @@ class BuildProfilesTests(unittest.TestCase):
                 doc_bad['content_sha256'] = compute_content_sha256(doc_bad)
                 prof_bad = validate_profile_dict(doc_bad, expected_build_id=BUILD_4502)
                 self.assertIsNone(resolve_location_targeting_offsets(BUILD_4502, profile=prof_bad))
+
+    def test_body_physics_and_system_ring_offsets_resolve_4502_and_fail_closed(self) -> None:
+        from native.core import build_profiles
+        from native.hubs.ship_state.constants import _COMPONENT_SUBSPANS
+
+        bp = resolve_body_physics_offsets(BUILD_4502)
+        self.assertEqual(
+            bp,
+            BodyPhysicsOffsets(
+                cruise_body_off=0x4E0,
+                cruise_body_name_off=0x4E8,
+                cruise_body_distance_off=0x4F0,
+                cruise_read_size=0x500,
+                place_body_id_off=0x140,
+                place_axes_off=0x150,
+                place_read_size=0x1C8,
+                body_id_off=0x18,
+                body_id_shift=0x37,
+                planet_body_vt_rva=0x55F77B8,
+                planet_radius_off=0x710,
+                star_body_vt_rva=0x55F7738,
+                star_radius_off=0x428,
+            ),
+        )
+
+        sr = resolve_system_ring_offsets(BUILD_4502)
+        self.assertEqual(
+            sr,
+            SystemRingOffsets(
+                sensor_vtable_rva=0x55C8C00,
+                own_xform_off=0x3F0,
+                model_ptr_off=0xB40,
+                model_system_addr_off=0x258,
+                model_body_count_off=0x380,
+                places_off=0x388,
+                places_stride=0x180,
+                place_axes_off=0x100,
+                place_normal_off=0x120,
+                place_axes_size=0x38,
+                place_pos_off=0x160,
+                descriptions_count_off=0x3A0,
+                descriptions_off=0x3A8,
+                desc_entry_size=0x10,
+                desc_entry_ptr_off=0x8,
+                desc_read_size=0x30,
+                desc_body_id_off=0x18,
+                desc_kind_off=0x20,
+                desc_name_off=0x28,
+                ring_kind_code=0x3,
+                ring_inner_off=0x450,
+                ring_outer_off=0x470,
+                ring_read_limit=0x800,
+            ),
+        )
+
+        # Component subspan bounds match resolver contract
+        self.assertEqual(_COMPONENT_SUBSPANS['CruiseModeComponent'], (0x500, ((0x00, 0x40), (0x4E0, 0x18))))
+        self.assertEqual(_COMPONENT_SUBSPANS['SpaceLocationComponent'], (0x1C8, ((0x00, 0x40), (0x140, 0x88))))
+
+        # Legacy ed5a8f8c, unknown, and invalid build IDs fail closed
+        legacy_ed5a = 'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63'
+        for bad_bid in (legacy_ed5a, '0' * 64, '', None, BUILD_4502.upper()):
+            with self.subTest(bad_build=bad_bid):
+                self.assertIsNone(resolve_body_physics_offsets(bad_bid))  # type: ignore[arg-type]
+                self.assertIsNone(resolve_system_ring_offsets(bad_bid))  # type: ignore[arg-type]
+
+        # Tampered content_sha256 on disk fails closed across both resolvers
+        base = load_build_profile(BUILD_4502)
+        assert base is not None
+        base_dict = base.to_dict()
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            tampered_bid = '3' * 64
+            tampered_doc = copy.deepcopy(base_dict)
+            tampered_doc['build_id'] = tampered_bid
+            tampered_doc['content_sha256'] = compute_content_sha256(tampered_doc)
+            tampered_doc['struct_offsets']['body_physics']['planet_radius_off'] = '0x720'
+            (pdir / f'{tampered_bid}.json').write_text(json.dumps(tampered_doc), encoding='utf-8')
+            with patch.object(build_profiles, 'BUNDLED_PROFILES_DIR', pdir):
+                clear_build_profile_cache()
+                try:
+                    with self.assertLogs('native.core.build_profiles', level='WARNING'):
+                        self.assertIsNone(resolve_body_physics_offsets(tampered_bid))
+                    self.assertIsNone(resolve_system_ring_offsets(tampered_bid))
+                finally:
+                    clear_build_profile_cache()
+
+        # Non-hex leaves in body_physics / system_rings rejected by validate_profile_dict
+        for bad_val in ('<d', 0x710, True, None):
+            doc_bad_hex = copy.deepcopy(base_dict)
+            doc_bad_hex['struct_offsets']['body_physics']['planet_radius_off'] = bad_val
+            doc_bad_hex['content_sha256'] = compute_content_sha256(doc_bad_hex)
+            with self.assertRaisesRegex(BuildProfileError, 'invalid_hex'):
+                validate_profile_dict(doc_bad_hex, expected_build_id=BUILD_4502)
+
+        # Partial or out-of-bounds body_physics / system_rings fail closed
+        doc_no_bp = copy.deepcopy(base_dict)
+        del doc_no_bp['struct_offsets']['body_physics']
+        doc_no_bp['content_sha256'] = compute_content_sha256(doc_no_bp)
+        self.assertIsNone(resolve_body_physics_offsets(BUILD_4502, profile=validate_profile_dict(doc_no_bp)))
+
+        doc_oob_bp = copy.deepcopy(base_dict)
+        doc_oob_bp['struct_offsets']['body_physics']['cruise_body_distance_off'] = '0x4fc'
+        doc_oob_bp['content_sha256'] = compute_content_sha256(doc_oob_bp)
+        self.assertIsNone(resolve_body_physics_offsets(BUILD_4502, profile=validate_profile_dict(doc_oob_bp)))
+
+        doc_oob_place = copy.deepcopy(base_dict)
+        doc_oob_place['struct_offsets']['body_physics']['place_read_size'] = '0x1a0'
+        doc_oob_place['content_sha256'] = compute_content_sha256(doc_oob_place)
+        self.assertIsNone(resolve_body_physics_offsets(BUILD_4502, profile=validate_profile_dict(doc_oob_place)))
+
+        doc_no_sr = copy.deepcopy(base_dict)
+        del doc_no_sr['struct_offsets']['system_rings']
+        doc_no_sr['content_sha256'] = compute_content_sha256(doc_no_sr)
+        self.assertIsNone(resolve_system_ring_offsets(BUILD_4502, profile=validate_profile_dict(doc_no_sr)))
+
+        doc_oob_sr = copy.deepcopy(base_dict)
+        doc_oob_sr['struct_offsets']['system_rings']['ring_outer_off'] = '0x7fc'
+        doc_oob_sr['content_sha256'] = compute_content_sha256(doc_oob_sr)
+        self.assertIsNone(resolve_system_ring_offsets(BUILD_4502, profile=validate_profile_dict(doc_oob_sr)))
 
 
 if __name__ == '__main__':

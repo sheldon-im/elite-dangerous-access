@@ -742,8 +742,16 @@ def resolve_cockpit_hud_offsets(
     return _LEGACY_COCKPIT_HUD_OFFSETS_BY_BUILD.get(build_id) if isinstance(build_id, str) else None
 
 
+from native.core.body_profile_resolvers import (  # noqa: E402
+    BodyPhysicsOffsets,
+    SystemRingOffsets,
+    resolve_body_physics_offsets,
+    resolve_system_ring_offsets,
+)
+
 __all__ = [
     'BUNDLED_PROFILES_DIR',
+    'BodyPhysicsOffsets',
     'BuildProfile',
     'BuildProfileError',
     'CargoBayOffsets',
@@ -752,6 +760,7 @@ __all__ = [
     'MAX_PROFILE_BYTES',
     'PoolEntry',
     'SCHEMA_VERSION',
+    'SystemRingOffsets',
     'clear_build_profile_cache',
     'compute_content_sha256',
     'get_cached_build_profile',
@@ -759,8 +768,10 @@ __all__ = [
     'load_build_profile',
     'load_build_profile_from_file',
     'parse_hex_int',
+    'resolve_body_physics_offsets',
     'resolve_cargo_bay_offsets',
     'resolve_cockpit_hud_offsets',
     'resolve_location_targeting_offsets',
+    'resolve_system_ring_offsets',
     'validate_profile_dict',
 ]
