@@ -128,7 +128,7 @@ class PhysicsNavGrid:
         max_vert_m: float = 3.5,
     ) -> tuple[int, int, int] | None:
         """Snap a grid-local 3D position to the nearest walkable cell respecting elevation."""
-        if not self.cells:
+        if not self.cells or not all(math.isfinite(v) for v in local_pos):
             return None
         lx, ly, lz = local_pos
         inv_c = 1.0 / self.cell_m
@@ -194,8 +194,19 @@ def rasterize_triangles_to_physics_grid(
     ``sanctuary_points_local`` protects a ``sanctuary_radius_m`` (default 1.5m) disk around
     boarding rings from ship belly/landing-gear overhang occlusion.
     """
-    if not triangles or cell_m <= 0.1:
+    if (
+        not triangles
+        or not math.isfinite(cell_m)
+        or cell_m <= 0.1
+        or not (len(x_lim) == 2 and all(math.isfinite(v) for v in x_lim) and x_lim[0] < x_lim[1])
+        or not (len(z_lim) == 2 and all(math.isfinite(v) for v in z_lim) and z_lim[0] < z_lim[1])
+        or not (len(y_lim) == 2 and all(math.isfinite(v) for v in y_lim) and y_lim[0] < y_lim[1])
+        or not (len(seed_local) == 3 and all(math.isfinite(v) for v in seed_local))
+        or max(abs(x_lim[0]), abs(x_lim[1]), abs(z_lim[0]), abs(z_lim[1]), abs(y_lim[0]), abs(y_lim[1])) > 1e5
+    ):
         return None
+    if not math.isfinite(sanctuary_radius_m):
+        sanctuary_radius_m = BOARDING_SANCTUARY_RADIUS_M
     if cancel_check is not None and cancel_check():
         return None
 
@@ -204,6 +215,7 @@ def rasterize_triangles_to_physics_grid(
     ix_max = int(math.ceil(x_lim[1] * inv_c))
     iz_min = int(math.floor(z_lim[0] * inv_c))
     iz_max = int(math.ceil(z_lim[1] * inv_c))
+    max_edge_steps = max(16, (ix_max - ix_min + iz_max - iz_min + 4) * 4)
     min_y_band, max_y_band = y_lim[0], y_lim[1]
 
     walk_layers: dict[tuple[int, int], list[float]] = {}
@@ -216,6 +228,11 @@ def rasterize_triangles_to_physics_grid(
         x0, y0, z0 = p0
         x1, y1, z1 = p1
         x2, y2, z2 = p2
+        if (
+            not all(math.isfinite(v) for v in (x0, y0, z0, x1, y1, z1, x2, y2, z2))
+            or max(abs(x0), abs(y0), abs(z0), abs(x1), abs(y1), abs(z1), abs(x2), abs(y2), abs(z2)) > 1e5
+        ):
+            continue
         tmin_x = min(x0, x1, x2)
         tmax_x = max(x0, x1, x2)
         tmin_z = min(z0, z1, z2)
@@ -281,14 +298,49 @@ def rasterize_triangles_to_physics_grid(
                     solid_spans.setdefault((ix, iz), []).append((ymin, ymax))
         else:
             for (ax, ay, az), (bx, by, bz) in ((p0, p1), (p1, p2), (p2, p0)):
-                seg_d = math.hypot(bx - ax, bz - az)
-                n_st = max(1, int(math.ceil(seg_d / (cell_m * 0.5))))
-                sy_min = min(ay, by)
-                sy_max = max(ay, by)
+                dx, dz = bx - ax, bz - az
+                u_lo, u_hi = 0.0, 1.0
+                clipped = False
+                for p_val, q_val in (
+                    (-dx, ax - x_lim[0]),
+                    (dx, x_lim[1] - ax),
+                    (-dz, az - z_lim[0]),
+                    (dz, z_lim[1] - az),
+                ):
+                    if p_val == 0.0:
+                        if q_val < 0.0:
+                            clipped = True
+                            break
+                    else:
+                        t_val = q_val / p_val
+                        if p_val < 0.0:
+                            if t_val > u_hi:
+                                clipped = True
+                                break
+                            if t_val > u_lo:
+                                u_lo = t_val
+                        else:
+                            if t_val < u_lo:
+                                clipped = True
+                                break
+                            if t_val < u_hi:
+                                u_hi = t_val
+                if clipped or u_lo > u_hi:
+                    continue
+                ax_c = ax + dx * u_lo
+                az_c = az + dz * u_lo
+                bx_c = ax + dx * u_hi
+                bz_c = az + dz * u_hi
+                ay_c = ay + (by - ay) * u_lo
+                by_c = ay + (by - ay) * u_hi
+                seg_d = math.hypot(bx_c - ax_c, bz_c - az_c)
+                n_st = min(max_edge_steps, max(1, int(math.ceil(seg_d / (cell_m * 0.5)))))
+                sy_min = min(ay_c, by_c)
+                sy_max = max(ay_c, by_c)
                 for k in range(n_st + 1):
                     u = k / n_st
-                    px = ax + (bx - ax) * u
-                    pz = az + (bz - az) * u
+                    px = ax_c + (bx_c - ax_c) * u
+                    pz = az_c + (bz_c - az_c) * u
                     kx = int(math.floor(px * inv_c))
                     kz = int(math.floor(pz * inv_c))
                     if ix_min <= kx <= ix_max and iz_min <= kz <= iz_max:

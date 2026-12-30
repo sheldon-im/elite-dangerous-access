@@ -183,6 +183,7 @@ class PhysicsNavGridReader:
             if self._job_result is not None:
                 job_key, grid = self._job_result
                 self._job_result = None
+                self._job_key = None
                 if grid is not None and len(job_key) >= 3:
                     self._cached_grid = grid
                     self._cached_scene_ptr = job_key[1]
@@ -236,15 +237,20 @@ class PhysicsNavGridReader:
         return True, bid, mb, recipe
 
     @staticmethod
-    def _close_packet(session: Any) -> None:
+    def _discard_packet(session: Any) -> None:
         if getattr(session, 'packet_id', None) is not None:
             try:
-                session.end()
+                session.discard()
             except Exception:
-                try:
-                    session.discard()
-                except Exception:
-                    pass
+                pass
+
+    @staticmethod
+    def _end_and_validate_packet(session: Any) -> None:
+        end_fn = getattr(session, 'end_retry', None) or getattr(session, 'end', None)
+        if callable(end_fn):
+            end_res = end_fn()
+            if isinstance(end_res, dict) and end_res.get('validated') is not True:
+                raise PacketAnchorChanged('packet_validation_failed')
 
     @staticmethod
     def _read_scene_header(
@@ -371,13 +377,17 @@ class PhysicsNavGridReader:
         detected_sanctuaries: tuple[tuple[float, float, float], ...] = sanctuary_points_world
         try:
             session.begin(1200, 1200, fast=fast)
-            scene_info = self._read_scene_header(session, mb, recipe)
-            if scene_info is not None and zone == 'hangar' and not detected_sanctuaries:
-                detected_sanctuaries = self._read_boarding_sanctuaries_in_packet(session, mb, recipe)
+            raw_scene = self._read_scene_header(session, mb, recipe)
+            raw_sanctuaries = detected_sanctuaries
+            if raw_scene is not None and zone == 'hangar' and not raw_sanctuaries:
+                raw_sanctuaries = self._read_boarding_sanctuaries_in_packet(session, mb, recipe)
+            self._end_and_validate_packet(session)
+            scene_info = raw_scene
+            detected_sanctuaries = raw_sanctuaries
         except (PacketAnchorChanged, NativeReadError, struct.error, ValueError):
             scene_info = None
         finally:
-            self._close_packet(session)
+            self._discard_packet(session)
         if scene_info is None:
             return None
         scene_ptr, head, sentinel = scene_info
@@ -396,11 +406,14 @@ class PhysicsNavGridReader:
                 if self._job_result is not None:
                     res_key, res_grid = self._job_result
                     self._job_result = None
-                    if res_key == job_key and res_grid is not None:
-                        self._cached_grid = res_grid
-                        self._cached_zone = zone
-                        self._cached_scene_ptr = scene_ptr
-                        return res_grid
+                    if res_key == job_key:
+                        self._job_key = None
+                        if res_grid is not None:
+                            self._cached_grid = res_grid
+                            self._cached_zone = zone
+                            self._cached_scene_ptr = scene_ptr
+                            return res_grid
+                        return None
                 if self._job_in_flight and self._job_key == job_key:
                     return None
                 if self._job_key is not None and self._job_key != job_key:
@@ -453,13 +466,22 @@ class PhysicsNavGridReader:
             and len(seen) < _MAX_BODIES_WALK
             and retries < _MAX_BODY_RETRIES
         ):
+            chunk_bodies: list[tuple[int, bytes, int]] = []
+            chunk_seen: set[int] = set()
+            next_cur = cur
+            next_slot = slot_addr
             try:
                 session.begin(3500, 10000, fast=fast)
                 for _ in range(_MAX_BODY_CHUNK):
-                    if not (_is_plausible_user_ptr(cur) and cur != sentinel and cur not in seen):
+                    if not (
+                        _is_plausible_user_ptr(next_cur)
+                        and next_cur != sentinel
+                        and next_cur not in seen
+                        and next_cur not in chunk_seen
+                    ):
                         break
-                    braw = session.read(cur, 0xE0, slot_addr, cur, 0xE0)
-                    seen.add(cur)
+                    braw = session.read(next_cur, 0xE0, next_slot, next_cur, 0xE0)
+                    chunk_seen.add(next_cur)
                     nxt = struct.unpack_from('<Q', braw, 0x10)[0]
                     bvt = struct.unpack_from('<Q', braw, 0)[0] - mb
                     q80 = struct.unpack_from('<Q', braw, 0x80)[0]
@@ -485,13 +507,18 @@ class PhysicsNavGridReader:
                                 and max(p[1] for p in rufs) >= body_y_lo
                                 and min(p[1] for p in rufs) <= body_y_hi
                             ):
-                                bodies.append((cur, braw, q80))
-                    slot_addr = cur + 0x10
-                    cur = nxt
+                                chunk_bodies.append((next_cur, braw, q80))
+                    next_slot = next_cur + 0x10
+                    next_cur = nxt
+                self._end_and_validate_packet(session)
+                bodies.extend(chunk_bodies)
+                seen.update(chunk_seen)
+                cur = next_cur
+                slot_addr = next_slot
             except (PacketAnchorChanged, NativeReadError, struct.error, ValueError):
                 retries += 1
             finally:
-                self._close_packet(session)
+                self._discard_packet(session)
 
         if not bodies:
             return None
@@ -506,14 +533,16 @@ class PhysicsNavGridReader:
         last_err_bi = -1
         while bi < len(bodies) and len(mesh_jobs) < _MAX_MESH_JOBS and s3_retries < 12:
             chunk_end = min(len(bodies), bi + 24)
+            chunk_jobs: list[tuple[int, int, int, int, int, tuple[float, ...], tuple[float, ...] | None, int]] = []
+            next_bi = bi
             try:
                 session.begin(3800, 12000, fast=fast)
-                while bi < chunk_end and len(mesh_jobs) < _MAX_MESH_JOBS:
-                    bp, braw, q80 = bodies[bi]
+                while next_bi < chunk_end and (len(mesh_jobs) + len(chunk_jobs)) < _MAX_MESH_JOBS:
+                    bp, braw, q80 = bodies[next_bi]
                     bm = struct.unpack_from('<16f', braw, 0x90)
                     sh = struct.unpack_from('<Q', braw, 0x38)[0]
                     if not _is_plausible_user_ptr(sh):
-                        bi += 1
+                        next_bi += 1
                         continue
                     sraw = session.read(sh, 0x80, bp + 0x38, sh, 0x80)
                     svt = struct.unpack_from('<Q', sraw, 0)[0] - mb
@@ -525,14 +554,14 @@ class PhysicsNavGridReader:
                                 nv, nt = struct.unpack_from('<QQ', gr, 0)
                                 vp, ip = struct.unpack_from('<QQ', gr, 0x40)
                                 if 0 < nv < _MAX_MESH_VERTS and 0 < nt < _MAX_MESH_TRIS and _is_plausible_array_ptr(vp) and _is_plausible_array_ptr(ip):
-                                    mesh_jobs.append((g, vp, ip, nv, nt, bm, None, q80))
+                                    chunk_jobs.append((g, vp, ip, nv, nt, bm, None, q80))
                     elif svt == cmp_vt:
                         ch_cnt = struct.unpack_from('<I', sraw, 0x40)[0]
                         ch_arr = struct.unpack_from('<Q', sraw, 0x50)[0]
                         if 0 < ch_cnt <= _MAX_COMPOUND_CHILDREN and _is_plausible_user_ptr(ch_arr):
                             craw = _read_chunked(session, ch_arr, ch_cnt * 0x50, sh + 0x50, ch_arr, ch_cnt * 0x50)
                             for ci in range(ch_cnt):
-                                if len(mesh_jobs) >= _MAX_MESH_JOBS:
+                                if len(mesh_jobs) + len(chunk_jobs) >= _MAX_MESH_JOBS:
                                     break
                                 cshape = struct.unpack_from('<Q', craw, ci * 0x50)[0]
                                 cmask = struct.unpack_from('<Q', craw, ci * 0x50 + 8)[0]
@@ -549,8 +578,11 @@ class PhysicsNavGridReader:
                                 nv, nt = struct.unpack_from('<QQ', gr, 0)
                                 vp, ip = struct.unpack_from('<QQ', gr, 0x40)
                                 if 0 < nv < _MAX_MESH_VERTS and 0 < nt < _MAX_MESH_TRIS and _is_plausible_array_ptr(vp) and _is_plausible_array_ptr(ip):
-                                    mesh_jobs.append((cg, vp, ip, nv, nt, bm, cm, cmask))
-                    bi += 1
+                                    chunk_jobs.append((cg, vp, ip, nv, nt, bm, cm, cmask))
+                    next_bi += 1
+                self._end_and_validate_packet(session)
+                mesh_jobs.extend(chunk_jobs)
+                bi = next_bi
             except (PacketAnchorChanged, NativeReadError, struct.error, ValueError):
                 s3_retries += 1
                 if last_err_bi == bi or not _packet_invalidated(session):
@@ -559,7 +591,7 @@ class PhysicsNavGridReader:
                 else:
                     last_err_bi = bi
             finally:
-                self._close_packet(session)
+                self._discard_packet(session)
 
         if not mesh_jobs:
             return None
@@ -569,29 +601,49 @@ class PhysicsNavGridReader:
         for cg, vp, ip, nv, nt, bm, cm, cmask in mesh_jobs:
             if len(tris) >= _MAX_TOTAL_TRIS:
                 break
+            if not all(math.isfinite(v) and abs(v) <= 1e6 for v in bm):
+                continue
+            if cm is not None and not all(math.isfinite(v) and abs(v) <= 1e6 for v in cm):
+                continue
             vraw = iraw = b''
             try:
                 session.begin(3800, 12000, fast=fast)
-                vraw = _read_chunked(session, vp, nv * 12, cg + 0x40, vp, nv * 12)
-                iraw = _read_chunked(session, ip, nt * 6, cg + 0x48, ip, nt * 6)
+                raw_v = _read_chunked(session, vp, nv * 12, cg + 0x40, vp, nv * 12)
+                raw_i = _read_chunked(session, ip, nt * 6, cg + 0x48, ip, nt * 6)
+                self._end_and_validate_packet(session)
+                vraw = raw_v
+                iraw = raw_i
             except (PacketAnchorChanged, NativeReadError, struct.error, ValueError):
                 continue
             finally:
-                self._close_packet(session)
+                self._discard_packet(session)
             if len(vraw) < nv * 12 or len(iraw) < nt * 6:
                 continue
             allow_walk = not is_ship_hull_collision_mask(cmask)
-            verts_loc: list[tuple[float, float, float]] = []
+            verts_loc: list[tuple[float, float, float] | None] = []
             for vi in range(nv):
                 vx, vy, vz = struct.unpack_from('<3f', vraw, vi * 12)
+                if not all(math.isfinite(v) and abs(v) <= 1e6 for v in (vx, vy, vz)):
+                    verts_loc.append(None)
+                    continue
                 if cm is not None:
                     vx, vy, vz = mat4_mul_pt(cm, vx, vy, vz)
-                verts_loc.append(_world_to_local(mat4_mul_pt(bm, vx, vy, vz)))
+                wpt = mat4_mul_pt(bm, vx, vy, vz)
+                if not all(math.isfinite(v) and abs(v) <= 1e6 for v in wpt):
+                    verts_loc.append(None)
+                    continue
+                lpt = _world_to_local(wpt)
+                if not all(math.isfinite(v) and abs(v) <= 1e6 for v in lpt):
+                    verts_loc.append(None)
+                    continue
+                verts_loc.append(lpt)
             for ti in range(nt):
                 i0, i1, i2 = struct.unpack_from('<3H', iraw, ti * 6)
                 if i0 >= nv or i1 >= nv or i2 >= nv:
                     continue
                 p0, p1, p2 = verts_loc[i0], verts_loc[i1], verts_loc[i2]
+                if p0 is None or p1 is None or p2 is None:
+                    continue
                 if max(p0[1], p1[1], p2[1]) < body_y_lo or min(p0[1], p1[1], p2[1]) > body_y_hi:
                     continue
                 tris.append((p0, p1, p2, allow_walk))

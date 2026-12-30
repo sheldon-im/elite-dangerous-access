@@ -399,9 +399,14 @@ class NativeStatusBridge:
         session,
         game: dict[str, Any],
     ) -> tuple[int, int, StatusManagerBuildProfile, StatusManagerFieldOffsets] | None:
-        build_id = getattr(session, 'build_id', None) or game.get('build_id')
-        pid = game.get('pid')
-        creation = str(game.get('creation', ''))
+        s_bid = getattr(session, 'build_id', None)
+        g_bid = game.get('build_id') if isinstance(game, dict) else None
+        if isinstance(s_bid, str) and s_bid and isinstance(g_bid, str) and g_bid and s_bid != g_bid:
+            self.invalidate()
+            return None
+        build_id = s_bid or g_bid
+        pid = game.get('pid') if isinstance(game, dict) else None
+        creation = str(game.get('creation', '')) if isinstance(game, dict) else ''
         mb = getattr(session, 'module_base', None)
         if not isinstance(build_id, str) or type(pid) is not int or not creation or not isinstance(mb, int) or mb <= 0:
             return None
