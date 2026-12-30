@@ -267,6 +267,164 @@ _MM_IF_VT_BY_BUILD: dict[str, int] = {
 _MM_IF_VT_BASELINE = snapshot_baseline(_MM_IF_VT_BY_BUILD)
 
 
+_HUMANOID_RECIPE_ALLOWED_GROUPS: frozenset[str] = frozenset({
+    'core',
+    'turbolift_button_layout',
+    'xform_dyn_layout',
+    'navmesh_layout',
+    'physics_layout',
+})
+
+_HUMANOID_CORE_REQUIRED_KEYS: frozenset[str] = frozenset({
+    'humanoid_pool_rva',
+    'humanoid_vtable_rva',
+    'visor_pool_rva',
+    'visor_vtable_rva',
+    'eye_pool_rva',
+    'eye_vtable_rva',
+    'eye_ecs_type_id_rva',
+    'identity_pool_rva',
+    'identity_vtable_rva',
+    'conversation_pool_rva',
+    'conversation_vtable_rva',
+    'event_interactable_pool_rva',
+    'event_interactable_vtable_rva',
+    'turbolift_pool_rva',
+    'turbolift_vtable_rva',
+    'boardable_vessel_pool_rva',
+    'boardable_vessel_vtable_rva',
+    'ai_navmesh_pool_rva',
+    'ai_navmesh_vtable_rva',
+    'navmesh_locator_pool_rva',
+    'navmesh_locator_vtable_rva',
+    'entity_vtable_rva',
+    'entity_interface_to_base_offset',
+    'xform_type_id_rva',
+    'xform_dynamic_vtable_rva',
+    'xform_static_vtable_rva',
+    'xform_static_pos_offset',
+    'xform_dyn_vel_offset',
+    'humanoid_local_flag_offset',
+    'eye_matrix_offset',
+    'identity_name_offset',
+    'conversation_vendor_type_offset',
+    'event_primary_tag_offset',
+    'event_started_tag_offset',
+    'turbolift_name_offset',
+    'boardable_vessel_owned_offset',
+    'boardable_vessel_trigger_holder_offset',
+    'boardable_vessel_trigger_volume_offset',
+    'boardable_vessel_trigger_entity_offset',
+    'navmesh_owner_vtable_rva',
+})
+
+_HUMANOID_TURBOLIFT_BUTTON_KEYS: frozenset[str] = frozenset({
+    'pool_rva',
+    'vtable_rva',
+})
+
+_HUMANOID_XFORM_DYN_KEYS: frozenset[str] = frozenset({
+    'mat_off_primary',
+    'mat_off_alt',
+    'mat_flag_off',
+})
+
+_HUMANOID_NAVMESH_KEYS: frozenset[str] = frozenset({
+    'dt_mesh_tile_size',
+    'dt_mesh_header_size',
+    'dt_poly_size',
+    'dt_link_size',
+    'dt_poly_vc_off',
+    'dt_poly_type_off',
+    'locator_owner_off',
+    'hash_entry_count_off',
+    'hash_table_ptr_off',
+    'wrap_array_off',
+    'dt_navmesh_ptr_off',
+})
+
+_HUMANOID_PHYSICS_INT_KEYS: frozenset[str] = frozenset({
+    'physics_world_pool_rva',
+    'physics_world_vtable_rva',
+    'physics_scene_offset',
+    'physics_scene_vtable_rva',
+    'physics_scene_body_list_offset',
+    'physics_scene_body_sentinel_offset',
+    'physics_compound_shape_vtable_rva',
+    'physics_trimesh_shape_vtable_rva',
+    'prop_npc_obstacle_pool_rva',
+    'prop_npc_obstacle_vtable_rva',
+    'prop_npc_obstacle_radius_offset',
+})
+_HUMANOID_PHYSICS_ALL_KEYS: frozenset[str] = _HUMANOID_PHYSICS_INT_KEYS | {'physics_body_vtables'}
+
+
+def _parse_int_submap(raw: Any, required_keys: frozenset[str]) -> Mapping[str, int] | None:
+    if not isinstance(raw, Mapping) or not raw:
+        return None
+    if set(raw.keys()) != required_keys:
+        return None
+    out: dict[str, int] = {}
+    for k in sorted(required_keys):
+        v = raw.get(k)
+        if not _is_nonneg_int(v):
+            return None
+        out[k] = v
+    return MappingProxyType(out)
+
+
+def _parse_physics_submap(raw: Any) -> Mapping[str, Any] | None:
+    if not isinstance(raw, Mapping) or not raw:
+        return None
+    if set(raw.keys()) != _HUMANOID_PHYSICS_ALL_KEYS:
+        return None
+    out: dict[str, Any] = {}
+    for k in sorted(_HUMANOID_PHYSICS_INT_KEYS):
+        v = raw.get(k)
+        if not _is_nonneg_int(v):
+            return None
+        out[k] = v
+    vts = raw.get('physics_body_vtables')
+    if not isinstance(vts, (tuple, list)) or not vts:
+        return None
+    if not all(_is_nonneg_int(x) for x in vts):
+        return None
+    out['physics_body_vtables'] = tuple(vts)
+    return MappingProxyType(out)
+
+
+def resolve_humanoid_recipes(build_id: str | None) -> Mapping[str, Any] | None:
+    """Resolve Tier 3 ``bridges.humanoid_recipes`` strictly (fail-closed on invalid/empty sub-maps)."""
+    def _from_profile(profile: BuildProfile) -> Mapping[str, Any] | None:
+        raw = profile.bridges.get('humanoid_recipes')
+        if not isinstance(raw, Mapping) or not raw:
+            return None
+        if not set(raw.keys()).issubset(_HUMANOID_RECIPE_ALLOWED_GROUPS):
+            return None
+        core = _parse_int_submap(raw.get('core'), _HUMANOID_CORE_REQUIRED_KEYS)
+        if core is None:
+            return None
+        out: dict[str, Any] = {'core': core}
+        for opt_key, req_keys in (
+            ('turbolift_button_layout', _HUMANOID_TURBOLIFT_BUTTON_KEYS),
+            ('xform_dyn_layout', _HUMANOID_XFORM_DYN_KEYS),
+            ('navmesh_layout', _HUMANOID_NAVMESH_KEYS),
+        ):
+            if opt_key in raw:
+                parsed = _parse_int_submap(raw.get(opt_key), req_keys)
+                if parsed is None:
+                    return None
+                out[opt_key] = parsed
+        if 'physics_layout' in raw:
+            phys = _parse_physics_submap(raw.get('physics_layout'))
+            if phys is None:
+                return None
+            out['physics_layout'] = phys
+        return MappingProxyType(out)
+
+    return _resolve_table_entry(build_id, None, None, _from_profile)
+
+
 def resolve_mm_if_vt(build_id: str | None) -> int | None:
     return resolve_scalar(build_id, 'mm_if_vt', legacy_map=_MM_IF_VT_BY_BUILD, baseline_map=_MM_IF_VT_BASELINE)
 
@@ -277,6 +435,7 @@ __all__ = [
     '_MM_IF_VT_BY_BUILD',
     'resolve_collision_warning_pool',
     'resolve_datastore_profile',
+    'resolve_humanoid_recipes',
     'resolve_localisation_profile',
     'resolve_mm_if_vt',
     'resolve_pool_specs',

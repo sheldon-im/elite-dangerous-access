@@ -569,6 +569,44 @@ class PowerplayRootView:
 
 
 @dataclass(frozen=True)
+class HumanoidDialogueOptionView:
+    """One dialogue choice row inside ``/HumanoidDialogue``."""
+
+    index: int
+    label: str
+    selectable: bool = True
+    mission: str = ''
+    reward: str = ''
+
+
+@dataclass(frozen=True)
+class HumanoidDialogueRootView:
+    """Typed view over ``/HumanoidDialogue`` DataStore context."""
+
+    subtitle: str = ''
+    options: tuple[HumanoidDialogueOptionView, ...] = ()
+
+
+@dataclass(frozen=True)
+class HumanoidHudRootView:
+    """Bounded typed view over ``/HumanoidHUDDataStore`` safe subpaths (Compass, ToolStatus, CommanderData)."""
+
+    heading_deg: float | None = None
+    current_body_name: str = ''
+    current_system_name: str = ''
+    temperature_k: float | None = None
+    is_non_combat_environment: bool | None = None
+    ship_distance_m: float | None = None
+    ship_heading_deg: float | None = None
+    tool_progress: float | None = None
+    tool_progress_text: str = ''
+    suit_name: str = ''
+    suit_type: str = ''
+    suit_grade: int | None = None
+    loadout_name: str = ''
+
+
+@dataclass(frozen=True)
 class UIRootSnapshot:
     status: LiveStatusSnapshot | None
     active_contexts: tuple[str, ...]
@@ -587,6 +625,8 @@ class UIRootSnapshot:
     codex: CodexRootView | None = None
     main_menu: MainMenuRootView | None = None
     powerplay: PowerplayRootView | None = None
+    humanoid_hud: HumanoidHudRootView | None = None
+    humanoid_dialogue: HumanoidDialogueRootView | None = None
     extra_contexts: dict[str, dict[str, Any]] | None = None
 
     @property

@@ -590,6 +590,124 @@ class BuildProfilesTests(unittest.TestCase):
             doc_bad['content_sha256'] = compute_content_sha256(doc_bad)
             self.assertIsNone(resolve_status_manager_offsets(BUILD_4502, profile=validate_profile_dict(doc_bad)))
 
+    def test_humanoid_recipes_resolver_and_build_support_fail_closed(self) -> None:
+        from native.core import build_profiles, profile_resolvers as pr
+        from native.hubs import build_support
+        from native.hubs.humanoid_state.constants import KNOWN_HUMANOID_RECIPES_BY_BUILD, resolve_humanoid_recipe
+
+        # 4.5.0.2 remains strictly fail-closed for humanoid memory bridges in M0.
+        self.assertIsNone(pr.resolve_humanoid_recipes(BUILD_4502))
+        self.assertIsNone(resolve_humanoid_recipe(BUILD_4502))
+        self.assertEqual(build_support.humanoid_capabilities(BUILD_4502), frozenset())
+        self.assertFalse(build_support.is_humanoid_build_supported(BUILD_4502))
+
+        # Legacy acfbf3b2 continues resolving from KNOWN_HUMANOID_RECIPES_BY_BUILD without claiming BuildProfile support.
+        acf_bid = next(iter(KNOWN_HUMANOID_RECIPES_BY_BUILD))
+        self.assertIsNotNone(resolve_humanoid_recipe(acf_bid))
+        self.assertEqual(build_support.humanoid_capabilities(acf_bid), frozenset())
+
+        base = load_build_profile(BUILD_4502)
+        assert base is not None
+        synth_bid = '3' * 64
+        core_map = {
+            'humanoid_pool_rva': '0x6033bb0',
+            'humanoid_vtable_rva': '0x52ad000',
+            'visor_pool_rva': '0x6037000',
+            'visor_vtable_rva': '0x52c0000',
+            'eye_pool_rva': '0x60349c0',
+            'eye_vtable_rva': '0x52b0000',
+            'eye_ecs_type_id_rva': '0x6034a90',
+            'identity_pool_rva': '0x6035000',
+            'identity_vtable_rva': '0x52b4000',
+            'conversation_pool_rva': '0x6035800',
+            'conversation_vtable_rva': '0x52b4b00',
+            'event_interactable_pool_rva': '0x602a000',
+            'event_interactable_vtable_rva': '0x5278000',
+            'turbolift_pool_rva': '0x603ee00',
+            'turbolift_vtable_rva': '0x52c9000',
+            'boardable_vessel_pool_rva': '0x606ca00',
+            'boardable_vessel_vtable_rva': '0x53e7000',
+            'ai_navmesh_pool_rva': '0x6001f00',
+            'ai_navmesh_vtable_rva': '0x51f4000',
+            'navmesh_locator_pool_rva': '0x6002200',
+            'navmesh_locator_vtable_rva': '0x51f5000',
+            'entity_vtable_rva': '0x51d9000',
+            'entity_interface_to_base_offset': '0x30',
+            'xform_type_id_rva': '0x5fcb000',
+            'xform_dynamic_vtable_rva': '0x55f5000',
+            'xform_static_vtable_rva': '0x55f5b00',
+            'xform_static_pos_offset': '0x178',
+            'xform_dyn_vel_offset': '0x2b8',
+            'humanoid_local_flag_offset': '0x78',
+            'eye_matrix_offset': '0x200',
+            'identity_name_offset': '0x250',
+            'conversation_vendor_type_offset': '0x134',
+            'event_primary_tag_offset': '0x140',
+            'event_started_tag_offset': '0x150',
+            'turbolift_name_offset': '0x1a8',
+            'boardable_vessel_owned_offset': '0x2f8',
+            'boardable_vessel_trigger_holder_offset': '0x310',
+            'boardable_vessel_trigger_volume_offset': '0x0',
+            'boardable_vessel_trigger_entity_offset': '0xc8',
+            'navmesh_owner_vtable_rva': '0x51f6000',
+        }
+
+        doc = copy.deepcopy(base.to_dict())
+        doc['build_id'] = synth_bid
+        doc['bridges']['humanoid_recipes'] = {
+            'core': copy.deepcopy(core_map),
+            'xform_dyn_layout': {'mat_off_primary': '0x188', 'mat_off_alt': '0x278', 'mat_flag_off': '0x410'},
+        }
+        doc['content_sha256'] = compute_content_sha256(doc)
+        prof_pose_only = validate_profile_dict(doc, expected_build_id=synth_bid)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            pfile = pdir / f'{synth_bid}.json'
+            pfile.write_text(prof_pose_only.to_canonical_json(), encoding='utf-8')
+            with patch.object(build_profiles, 'BUNDLED_PROFILES_DIR', pdir):
+                clear_build_profile_cache()
+                try:
+                    rec = resolve_humanoid_recipe(synth_bid)
+                    assert rec is not None
+                    self.assertEqual(rec.eye_ecs_type_id_rva, 0x6034A90)
+                    self.assertIsNotNone(rec.xform_dyn_layout)
+                    self.assertIsNone(rec.turbolift_button_layout)
+                    self.assertIsNone(rec.navmesh_layout)
+                    self.assertIsNone(rec.physics_layout)
+                    self.assertEqual(build_support.humanoid_capabilities(synth_bid), frozenset({'pose', 'targets'}))
+                    self.assertTrue(build_support.is_humanoid_build_supported(synth_bid))
+
+                    # Core without xform_dyn_layout keeps pose/targets fail-closed.
+                    doc_no_xf = copy.deepcopy(doc)
+                    del doc_no_xf['bridges']['humanoid_recipes']['xform_dyn_layout']
+                    doc_no_xf['content_sha256'] = compute_content_sha256(doc_no_xf)
+                    pfile.write_text(
+                        validate_profile_dict(doc_no_xf, expected_build_id=synth_bid).to_canonical_json(),
+                        encoding='utf-8',
+                    )
+                    clear_build_profile_cache()
+                    rec_no_xf = resolve_humanoid_recipe(synth_bid)
+                    assert rec_no_xf is not None
+                    self.assertIsNone(rec_no_xf.xform_dyn_layout)
+                    self.assertEqual(build_support.humanoid_capabilities(synth_bid), frozenset())
+                    self.assertFalse(build_support.is_humanoid_build_supported(synth_bid))
+
+                    # Partial/invalid optional sub-map rejects humanoid_recipes cleanly.
+                    doc_bad_opt = copy.deepcopy(doc)
+                    doc_bad_opt['bridges']['humanoid_recipes']['navmesh_layout'] = {'dt_mesh_tile_size': '0x68'}
+                    doc_bad_opt['content_sha256'] = compute_content_sha256(doc_bad_opt)
+                    pfile.write_text(
+                        validate_profile_dict(doc_bad_opt, expected_build_id=synth_bid).to_canonical_json(),
+                        encoding='utf-8',
+                    )
+                    clear_build_profile_cache()
+                    self.assertIsNone(pr.resolve_humanoid_recipes(synth_bid))
+                    self.assertIsNone(resolve_humanoid_recipe(synth_bid))
+                    self.assertFalse(build_support.is_humanoid_build_supported(synth_bid))
+                finally:
+                    clear_build_profile_cache()
+
 
 if __name__ == '__main__':
     unittest.main()

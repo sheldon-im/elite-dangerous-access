@@ -399,6 +399,8 @@ import native.hubs.build_support
 assert callable(native.hubs.build_support.is_native_data_flow_build_supported)
 import native.hubs.universe
 assert native.hubs.universe.UniverseHub is not None
+import native.hubs.humanoid_state
+assert native.hubs.humanoid_state.HumanoidStateHub is not None
 root = Path(sys.argv[1]).resolve()
 from native.core.build_profiles import load_build_profile
 _profile_files = sorted((root / "native" / "core" / "profiles").glob("*.json"))

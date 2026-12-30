@@ -22,6 +22,7 @@ from .formatters import (
     map_ui_panel_match_mode,
 )
 from .hub import UIRootHub
+from .humanoid_builder import HumanoidViewBuilderMixin
 from .outfitting_builder import OutfittingViewBuilderMixin
 from .views import (
     AftermathView,
@@ -31,6 +32,9 @@ from .views import (
     CompleteMissionView,
     ExternalPanelRootView,
     GameStateRootView,
+    HumanoidDialogueOptionView,
+    HumanoidDialogueRootView,
+    HumanoidHudRootView,
     KNOWN_UI_COMPONENT_POOLS_BY_BUILD,
     MainMenuRootView,
     MapPowerplayInfoView,
@@ -67,6 +71,10 @@ __all__ = [
     'CompleteMissionView',
     'ExternalPanelRootView',
     'GameStateRootView',
+    'HumanoidDialogueOptionView',
+    'HumanoidDialogueRootView',
+    'HumanoidHudRootView',
+    'HumanoidViewBuilderMixin',
     'KNOWN_UI_COMPONENT_POOLS_BY_BUILD',
     'MainMenuRootView',
     'MapPowerplayInfoView',
