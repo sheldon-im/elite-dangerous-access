@@ -239,12 +239,14 @@ def apply_ring_detour_to_solution(
             detour_reason=('ring_away' if step.stage == 'away' else 'ring_approach'),
             ring_stage=step.stage,
             ring_name=step.ring_name,
+            slant_approach=bool(step.slant_approach),
         )
     return replace(
         solution,
         path_just_cleared=bool(solution.path_just_cleared or step.path_just_cleared),
         ring_stage='direct',
         ring_name=step.ring_name,
+        slant_approach=False,
     )
 
 

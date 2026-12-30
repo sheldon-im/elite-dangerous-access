@@ -227,6 +227,7 @@ class GuidedBeaconSolution:
     safety_reason: str | None = None
     ring_stage: str | None = None
     ring_name: str | None = None
+    slant_approach: bool = False
 
     def to_record(self) -> dict[str, Any]:
         return {
@@ -249,6 +250,7 @@ class GuidedBeaconSolution:
             'detour_reason': self.detour_reason,
             'ring_stage': self.ring_stage,
             'ring_name': self.ring_name,
+            'slant_approach': self.slant_approach,
         }
 
 

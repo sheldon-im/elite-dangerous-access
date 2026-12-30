@@ -571,6 +571,90 @@ class RingSpeechAndRouterPrecedenceTests(unittest.TestCase):
         )
         self.assertFalse(sol_attr.detour_active)
 
+    def test_slant_approach_propagates_through_router_to_ring_speech_ko_en(self) -> None:
+        ring_v = _mk_ring_view(
+            ring_id=12,
+            parent_body_id=5,
+            name='Borann A 2 A Ring',
+            inner_m=6_000_000.0,
+            outer_m=18_000_000.0,
+            normal_ruf=(0.0, 1.0, 0.0),
+            axis_ruf=(1.0, 0.0, 0.0),
+            center_distance_m=math.hypot(20_000.0, 15_000_000.0),
+            center_dir_ruf=_norm3((0.0, -20_000.0, 15_000_000.0)),
+        )
+        body_nb = NearbyBodyView(
+            body_id=5,
+            name='Borann A 2',
+            kind='planet',
+            radius_m=4_000_000.0,
+            distance_m=math.hypot(20_000.0, 15_000_000.0),
+            direction_ruf=_norm3((0.0, -20_000.0, 15_000_000.0)),
+        )
+        nav_res = ShipNavTargetView(
+            locked_target_id=40,
+            target_name='Resource Extraction Site',
+            target_type_code=LT_TYPE_RES_SITE,
+            distance_m=5_000_000.0,
+            compass_mode=8,
+        )
+        cmp_shallow = _mk_compass(0.0, -20_000.0, 5_000_000.0)
+        cmp_clear = _mk_compass(0.0, 1.0, 0.0)
+
+        for lang, slant_tok, generic_tok in (
+            ('ko', '경사 경로로 우회 안내', '길을 막음'),
+            ('en', 'for slanted entry', 'in the way'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                router = EnhancedBeaconRouter()
+                sol = router.evaluate(
+                    cmp_shallow,
+                    supercruise=True,
+                    speed_text='1.0 Mm/s',
+                    nav_target=nav_res,
+                    nearby_rings=(ring_v,),
+                    nearby_bodies=(body_nb,),
+                    now_mono=1.0,
+                )
+                self.assertTrue(sol.detour_active)
+                self.assertEqual(sol.detour_kind, 'ring_approach')
+                self.assertEqual(sol.ring_stage, 'around')
+                self.assertTrue(sol.slant_approach)
+                self.assertTrue(sol.to_record()['slant_approach'])
+
+                txt = format_ring_guidance_text(sol) or ''
+                self.assertIn('Borann A 2 A Ring', txt)
+                self.assertIn(slant_tok, txt)
+                self.assertNotIn(generic_tok, txt)
+
+                cue = RingSpeechMonitor().update(sol, now_mono=1.0)
+                self.assertIsNotNone(cue)
+                assert cue is not None
+                self.assertIn(slant_tok, cue[0])
+                self.assertNotIn(generic_tok, cue[0])
+
+                router.evaluate(
+                    cmp_clear,
+                    supercruise=True,
+                    speed_text='1.0 Mm/s',
+                    nav_target=nav_res,
+                    nearby_rings=(ring_v,),
+                    nearby_bodies=(body_nb,),
+                    now_mono=2.0,
+                )
+                sol_clear = router.evaluate(
+                    cmp_clear,
+                    supercruise=True,
+                    speed_text='1.0 Mm/s',
+                    nav_target=nav_res,
+                    nearby_rings=(ring_v,),
+                    nearby_bodies=(body_nb,),
+                    now_mono=2.0 + CLEAR_FOR_S + 0.2,
+                )
+                self.assertFalse(sol_clear.detour_active)
+                self.assertEqual(sol_clear.ring_stage, 'direct')
+                self.assertFalse(sol_clear.slant_approach)
+
     def test_cold_import_defers_scaleform_ko_en(self) -> None:
         probe = (
             'import sys, '

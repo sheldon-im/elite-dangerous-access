@@ -611,6 +611,8 @@ class EnhancedBeaconSyncMixin:
                 countdown = getattr(self, 'turn_countdown', None)
                 if countdown is not None:
                     countdown.reset()
+                if (rsm := getattr(self, 'ring_speech_monitor', None)) is not None:
+                    rsm.reset()
                 if fsd_jump_now:
                     eq = getattr(self, '_enhanced_speech_queue', None)
                     if eq is not None:
@@ -922,15 +924,24 @@ class EnhancedBeaconSyncMixin:
                 self._last_celestial_speech_key = None
 
             ring_mon = self.ring_speech_monitor = getattr(self, 'ring_speech_monitor', None) or RingSpeechMonitor()
-            ring_ok = bool(
-                enqueue_speech and cockpit_clear and beacon_live and not suppress_whispers
-                and not preserve_escape_vec and not auto_pilot_pauses_beacon and not post_jump_speech_quiet
-                and not safety_dec.planetary_monitor_owns_presentation and int(getattr(safety_dec, 'tier', 0) or 0) < 3
-                and not getattr(safety_dec, 'override_beacon_target', False) and not getattr(safety_dec, 'bypass_active', False)
-                and (solution.detour_kind == 'ring_approach' or (solution.detour_kind is None and getattr(solution, 'ring_stage', None) == 'direct' and solution.path_just_cleared))
+            ring_active = bool(
+                beacon_live
+                and not preserve_escape_vec
+                and not auto_pilot_pauses_beacon
+                and not safety_dec.planetary_monitor_owns_presentation
+                and int(getattr(safety_dec, 'tier', 0) or 0) < 3
+                and not getattr(safety_dec, 'override_beacon_target', False)
+                and not getattr(safety_dec, 'bypass_active', False)
+                and (
+                    solution.detour_kind == 'ring_approach'
+                    or (solution.detour_kind is None and getattr(solution, 'ring_stage', None) == 'direct' and solution.path_just_cleared)
+                )
             )
-            if not ring_ok: ring_mon.reset()
-            elif eq is not None and (ring_cue := ring_mon.update(solution, verbosity=verbosity, now_mono=now_m)) is not None: eq.put(ring_cue)
+            ring_can_speak = bool(enqueue_speech and cockpit_clear and not suppress_whispers and not post_jump_speech_quiet)
+            if not ring_active:
+                ring_mon.reset()
+            elif ring_can_speak and eq is not None and (ring_cue := ring_mon.update(solution, verbosity=verbosity, now_mono=now_m)) is not None:
+                eq.put(ring_cue)
 
             orbital_dive_horizontal_countdown = bool(
                 not glide_now

@@ -76,10 +76,6 @@ class FlightMonitorsMixin:
         self._last_generic_hud_message = getattr(snap, 'generic_message', None)
         docked_now = self._read_valid_state('vehicle.docked') is True
         verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
-        get_ship = getattr(self, '_latest_ship_state_snapshot', None)
-        ship_snap = get_ship() if callable(get_ship) else None
-        ship_body_physics = getattr(ship_snap, 'body_physics', None) if ship_snap is not None else None
-        ship_nav_target = getattr(ship_snap, 'nav_target', None) if ship_snap is not None else None
         alerts = self.ship_computer_monitor.update(
             snap, docked=docked_now, verbosity=verbosity, suppress_safe_disengage=True,
         )
@@ -112,10 +108,6 @@ class FlightMonitorsMixin:
         dash_open_now = bool(self.dashboard_gate is not None and self.dashboard_gate.is_open)
         is_fg_now = self._is_game_foreground()
         verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
-        get_ship = getattr(self, '_latest_ship_state_snapshot', None)
-        ship_snap = get_ship() if callable(get_ship) else None
-        ship_body_physics = getattr(ship_snap, 'body_physics', None) if ship_snap is not None else None
-        ship_nav_target = getattr(ship_snap, 'nav_target', None) if ship_snap is not None else None
 
         docking_comp_now = bool(getattr(self, '_docking_computer_active', False))
         prox_audio_want = bool(
@@ -416,10 +408,6 @@ class FlightMonitorsMixin:
             suppress_scoop_heat_alerts=(str(getattr(self, '_celestial_guard_mode', 'balanced') or 'balanced') != 'off'),
         )
         verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
-        get_ship = getattr(self, '_latest_ship_state_snapshot', None)
-        ship_snap = get_ship() if callable(get_ship) else None
-        ship_body_physics = getattr(ship_snap, 'body_physics', None) if ship_snap is not None else None
-        ship_nav_target = getattr(ship_snap, 'nav_target', None) if ship_snap is not None else None
         speed_ms = None
         raw_spd = getattr(latest, 'speed_text', None)
         if isinstance(raw_spd, str) and raw_spd.strip():
