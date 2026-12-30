@@ -56,6 +56,7 @@ class HotkeysMixin:
     def _handle_compass_angle_hotkey(self):
         if self._hotkey_out_of_game_blocked():
             return
+        if getattr(self, '_dss_active', False) and self._try_dss_hotkey('angle'): return
         try_ms_angle = getattr(self, '_try_mining_sonar_angle_readout', None)
         if callable(try_ms_angle) and try_ms_angle():
             return
@@ -154,6 +155,7 @@ class HotkeysMixin:
     def _handle_compass_beacon_toggle(self):
         if self._hotkey_out_of_game_blocked():
             return
+        if getattr(self, '_dss_active', False) and self._try_dss_hotkey('next_target'): return
         self._ensure_beacon_and_align()
 
         enabled = self.spatial_beacon.toggle()
@@ -748,6 +750,7 @@ class HotkeysMixin:
         if handler_name is not None:
             getattr(self, handler_name)()
             return
+        if topic == 'summary' and getattr(self, '_dss_active', False) and self._try_dss_hotkey('summary'): return
         from native.hubs.scaleform import format_hud_telemetry
 
         _recent_value = self._read_valid_state

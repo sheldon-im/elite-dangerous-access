@@ -92,6 +92,7 @@ class ExplorationSpeech:
         self.engine = engine
         self._spoken: set[tuple[Any, ...]] = set()
         self.last_body: tuple[str, float] | None = None  # full name of the body spoken last, and when
+        self.last_saa_body: tuple[str, float] | None = None  # full name of the body mapped last, and when
         self.body_count: int | None = None  # of this system, or None when all are known
         self.last_count: tuple[int, float] | None = None  # number of bodies spoken for a discovery scan, and when
         # Text, number of bodies and time of an 'all bodies found' in the scanner, where the screen mostly says it too.
@@ -153,6 +154,8 @@ class ExplorationSpeech:
                 self._spoken.add(body)
                 if event == 'Scan':
                     self.last_body = raw_body_name, time.monotonic()
+                elif event == 'SAAScanComplete':
+                    self.last_saa_body = raw_body_name, time.monotonic()
         return [self.engine.make_message(text, priority, key, scope='journal_event')] if text else []
 
     @staticmethod

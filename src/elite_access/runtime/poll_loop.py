@@ -482,6 +482,10 @@ class PollLoopMixin:
                         note_jdep = getattr(self, '_note_journal_prospected_depleted', None)
                         if callable(note_jdep):
                             note_jdep(ev_payload)
+                    elif ev_kind == 'SAAScanComplete':
+                        on_dss_complete = getattr(self, '_on_dss_journal_complete', None)
+                        if callable(on_dss_complete):
+                            on_dss_complete(ev_payload)
                     elif ev_kind == 'Interdicted':
                         self._deferred_post_jump_overview = None
                         self._native_sc_ready_for_pja = False
@@ -647,6 +651,9 @@ class PollLoopMixin:
         self._poll_attitude_monitor()
         self._poll_docking_monitor()
         self._poll_fss_speech()
+        poll_dss_speech = getattr(self, '_poll_dss_speech', None)
+        if callable(poll_dss_speech):
+            poll_dss_speech()
         self._poll_combat_survival_monitor()
         self._poll_combat_tactical_monitor()
         self._poll_escape_aligned()

@@ -583,6 +583,9 @@ class SpeechDeliveryMixin:
         close_fss = getattr(self, '_close_fss', None)
         if callable(close_fss):
             close_fss()
+        close_dss = getattr(self, '_close_dss', None)
+        if callable(close_dss):
+            close_dss()
         if self.docking_beacon is not None:
             try:
                 self.docking_beacon.close()
