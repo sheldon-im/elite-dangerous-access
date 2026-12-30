@@ -375,6 +375,7 @@ class CelestialSafetyArbiter:
             and situation.threat_present
             and situation.threat_in_front
             and not situation.docking_released
+            and not self._detour_active
             and situation.threat_body_class == 'star'
             and situation.threat_clearance_deg > 10.0
             and not situation.target_obscured
@@ -431,6 +432,10 @@ class CelestialSafetyArbiter:
         phase_allows_detour = phase in (FlightPhase.SUPERCRUISE_CRUISE, FlightPhase.POST_JUMP_ARRIVAL)
         intent_blocks_detour = bool(
             situation.is_intended_body
+            and not (
+                self._detour_active
+                and situation.target_intent in (TargetIntent.RING_OR_RES_DROP, TargetIntent.ORBITAL_STATION_APPROACH)
+            )
             and (situation.target_intent == TargetIntent.SURFACE_LANDING or thermal_tier < SafetyTier.EMERGENCY)
         )
         detour_eligible = bool(
@@ -454,7 +459,11 @@ class CelestialSafetyArbiter:
         detour_trigger = bool(
             situation.target_obscured
             or (is_star_or_danger and situation.threat_clearance_deg < entry_margin_deg)
-            or (thermal_tier == SafetyTier.EMERGENCY and is_star_or_danger and situation.threat_in_front)
+            or (
+                thermal_tier == SafetyTier.EMERGENCY
+                and situation.threat_in_front
+                and (is_star_or_danger or (situation.impact_warning and not situation.is_intended_body))
+            )
         )
 
         detour_entered = False

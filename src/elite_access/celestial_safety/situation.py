@@ -146,6 +146,8 @@ def _select_threat_sphere(
     target_local_ruf: tuple[float, float, float] | None,
     overheating: bool,
     heat_pct: float | None,
+    target_obscured: bool = False,
+    impact_warning: bool = False,
 ) -> dict[str, Any] | None:
     metrics = [m for m in (_extract_sphere_metrics(sp) for sp in spheres) if m is not None]
     if not metrics:
@@ -164,7 +166,7 @@ def _select_threat_sphere(
             prio = 0 if in_front else 1
         elif orbital_surface and not hot_now and bcls in ('planet', 'moon') and in_front:
             prio = 0
-        elif target_local_ruf is not None and in_front and (bcls == 'star' or is_danger):
+        elif target_local_ruf is not None and in_front and (bcls == 'star' or is_danger or target_obscured or impact_warning):
             sep = _angle_deg(target_local_ruf, m['local_ruf'])
             prio = 0 if sep <= (m['ang_rad_deg'] + 10.0) else (1 if is_danger else 2)
         elif in_front and (bcls == 'star' or is_danger):
@@ -204,6 +206,8 @@ class CelestialSituationBuilder:
         self._docking_released: bool = False
         self._docking_target_key: tuple[int | None, str] | None = None
         self._prev_system_address: int = 0
+        self._obscured_planet_active: bool = False
+        self._obscured_target_key: tuple[int, int | None, str, str] | None = None
 
     def _reset_thermal_filter(self) -> None:
         self._prev_heat_pct = None
@@ -255,6 +259,8 @@ class CelestialSituationBuilder:
             self._prev_scooping = False
             self._docking_released = False
             self._docking_target_key = None
+            self._obscured_planet_active = False
+            self._obscured_target_key = None
         if sys_addr > 0:
             self._prev_system_address = sys_addr
 
@@ -361,6 +367,22 @@ class CelestialSituationBuilder:
             else None
         )
 
+        cur_obscured_key = (sys_addr, locked_tid, target_name.casefold(), target_intent.value)
+        if cur_obscured_key != self._obscured_target_key:
+            self._obscured_planet_active = False
+            self._obscured_target_key = cur_obscured_key
+        obscured_phase_blocked = bool(
+            inp.docked
+            or inp.landed
+            or inp.hyperspace
+            or not inp.supercruise
+            or inp.sca_active
+            or self._docking_released
+            or phase in (FlightPhase.ORBITAL_CRUISE, FlightPhase.GLIDE_AND_SURFACE)
+        )
+        if obscured_phase_blocked:
+            self._obscured_planet_active = False
+
         target_local_ruf = _extract_target_local_ruf(inp.compass_snap)
         radar_visible = bool(inp.radar_snap is not None and getattr(inp.radar_snap, 'visible', False))
         spheres = tuple(getattr(inp.radar_snap, 'spheres', ()) or ()) if radar_visible else ()
@@ -371,6 +393,8 @@ class CelestialSituationBuilder:
             target_local_ruf=target_local_ruf,
             overheating=bool(inp.overheating),
             heat_pct=heat_val,
+            target_obscured=bool(inp.target_obscured or self._obscured_planet_active),
+            impact_warning=bool(inp.impact_warning),
         )
 
         threat_present = threat_m is not None
@@ -397,6 +421,22 @@ class CelestialSituationBuilder:
                 threat_clearance_deg = nose_clear
         else:
             threat_clearance_deg = 180.0
+
+        if not obscured_phase_blocked:
+            if inp.target_obscured and threat_present and threat_in_front and threat_body_class in ('planet', 'moon'):
+                self._obscured_planet_active = True
+            elif not inp.target_obscured and self._obscured_planet_active:
+                still_blocking_planet = bool(
+                    threat_present
+                    and threat_in_front
+                    and threat_body_class in ('planet', 'moon')
+                    and (
+                        (target_sep_deg is not None and target_sep_deg <= (threat_ang_rad_deg + 10.0))
+                        or threat_clearance_deg < 16.0
+                    )
+                )
+                if not still_blocking_planet:
+                    self._obscured_planet_active = False
 
         # Intended-body matching (never use truthy ``if body_id:``; body_id == 0 is primary star!).
         cone_deg = max(35.0, threat_ang_rad_deg + 18.0)
@@ -437,7 +477,14 @@ class CelestialSituationBuilder:
                 elif threat_body_class == 'unknown' and threat_is_hazard and in_cone and target_type_code == LT_TYPE_STAR:
                     is_intended_body = True
         elif target_intent in (TargetIntent.RING_OR_RES_DROP, TargetIntent.ORBITAL_STATION_APPROACH):
-            if threat_present and threat_body_class in ('planet', 'moon') and not threat_is_danger_rgba and in_cone:
+            if (
+                threat_present
+                and threat_body_class in ('planet', 'moon')
+                and not threat_is_danger_rgba
+                and in_cone
+                and not inp.target_obscured
+                and not inp.impact_warning
+            ):
                 is_intended_body = True
 
         geometric_obscured = bool(

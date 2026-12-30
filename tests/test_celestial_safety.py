@@ -20,6 +20,8 @@ from elite_access.celestial_safety import (
     SafetyTier,
     TargetIntent,
 )
+from elite_access.enhanced_beacon.geometry import build_solution_from_safety_decision
+from elite_access.enhanced_beacon.router import EnhancedBeaconRouter
 from elite_access.i18n import use_language
 from native.core.location_types import (
     LT_TYPE_CORIOLIS_STARPORT,
@@ -1388,6 +1390,364 @@ class CelestialSafetyTests(unittest.TestCase):
         self.assertTrue(dec_bp_close.bypass_active)
         self.assertEqual(dec_bp_close.tier, SafetyTier.EMERGENCY)
         self.assertEqual(dec_bp_close.reason, 'bypassed_emergency_alert')
+
+    def test_17_behind_planet_orbital_station_and_ring_drop_detours(self) -> None:
+        nav_coriolis = _mk_nav(
+            locked_id=101,
+            name='Obscured Coriolis',
+            type_code=LT_TYPE_CORIOLIS_STARPORT,
+            body_id=12,
+        )
+        nav_ring = _mk_nav(
+            locked_id=102,
+            name='Planetary Ring',
+            type_code=LT_TYPE_RING_OR_BELT,
+            body_id=13,
+        )
+        planet_ahead = _mk_sphere(0.0, 0.0, 1.0, radius=0.40, body_class='planet', is_danger_rgba=False)
+        off_axis_star = _mk_sphere(0.85, 0.0, 0.52, radius=0.15, body_class='star', is_danger_rgba=True, is_hazard=True)
+        planet_clear = _mk_sphere(0.82, 0.0, 0.57, radius=0.15, body_class='planet', is_danger_rgba=False)
+
+        # 1. Orbital station behind non-danger planet (target_obscured=True) -> planet_body detour.
+        for lang in ('ko', 'en'):
+            with self.subTest(case='station_behind_planet', lang=lang), use_language(lang):
+                sit, dec = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=1.0,
+                        supercruise=True,
+                        beacon_active=True,
+                        target_obscured=True,
+                        system_address=_SYS_A,
+                        nav_target=nav_coriolis,
+                        radar_snap=_mk_radar(planet_ahead),
+                        compass_snap=_mk_compass(0.0, 0.0, 1.0),
+                    )
+                )
+                self.assertEqual(sit.target_intent, TargetIntent.ORBITAL_STATION_APPROACH)
+                self.assertFalse(sit.is_intended_body)
+                self.assertTrue(sit.target_obscured)
+                self.assertEqual(dec.tier, SafetyTier.ADVISORY_DETOUR)
+                self.assertEqual(dec.reason, 'target_obscured')
+                self.assertTrue(dec.detour_active)
+                self.assertTrue(dec.override_beacon_target)
+                self.assertIsNotNone(dec.speech_text(lang))
+
+                router = EnhancedBeaconRouter()
+                sol = build_solution_from_safety_decision(
+                    router,
+                    compass_snap=_mk_compass(0.0, 0.0, 1.0),
+                    base_goal=(0.0, 1.0, 0.0),
+                    has_dest=True,
+                    colliders=[],
+                    safety_decision=dec,
+                    safety_situation=sit,
+                    lookahead_scale=1.0,
+                    has_native_tele=True,
+                    safe_disengage_now=False,
+                    speed_too_fast_now=False,
+                    nav_dist_now=120_000.0,
+                    nav_eta_now=15.0,
+                    heat_pct=45.0,
+                    recent_jump_arrival=False,
+                    now=1.0,
+                )
+                self.assertTrue(sol.detour_active)
+                self.assertEqual(sol.detour_kind, 'planet_body')
+
+        # 2. Blocking non-danger planet + off-axis front star with target_obscured=True -> picks planet, not star.
+        sit_pick, dec_pick = self._eval_one(
+            SafetySituationInput(
+                now_mono=2.0,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=True,
+                heat_pct=45.0,
+                system_address=_SYS_A,
+                nav_target=nav_coriolis,
+                radar_snap=_mk_radar(off_axis_star, planet_ahead),
+                compass_snap=_mk_compass(0.0, 0.0, 1.0),
+            )
+        )
+        self.assertEqual(sit_pick.threat_body_class, 'planet')
+        self.assertFalse(sit_pick.is_intended_body)
+        self.assertEqual(dec_pick.tier, SafetyTier.ADVISORY_DETOUR)
+        self.assertEqual(dec_pick.reason, 'target_obscured')
+
+        # 3. Mid-detour 12s TTL expiry (target_obscured turns False while threat_clearance_deg < exit_margin_deg)
+        #    holds detour until limb clearance >= exit_margin_deg for _OCCLUSION_EXIT_HOLD_S (1.5s).
+        b_ttl = CelestialSituationBuilder()
+        a_ttl = CelestialSafetyArbiter()
+        sit_enter, dec_enter = self._eval_one(
+            SafetySituationInput(
+                now_mono=0.0,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=True,
+                system_address=_SYS_A,
+                nav_target=nav_coriolis,
+                radar_snap=_mk_radar(planet_ahead),
+                compass_snap=_mk_compass(0.0, 0.0, 1.0),
+            ),
+            builder=b_ttl,
+            arbiter=a_ttl,
+        )
+        self.assertTrue(dec_enter.detour_active)
+        self.assertEqual(dec_enter.reason, 'target_obscured')
+
+        # At t=12.1s, TTL expires (target_obscured=False) while planet is still ahead (clearance < exit_margin_deg)
+        sit_ttl, dec_ttl = self._eval_one(
+            SafetySituationInput(
+                now_mono=12.1,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=False,
+                system_address=_SYS_A,
+                nav_target=nav_coriolis,
+                radar_snap=_mk_radar(planet_ahead),
+                compass_snap=_mk_compass(0.0, 0.0, 1.0),
+            ),
+            builder=b_ttl,
+            arbiter=a_ttl,
+        )
+        self.assertTrue(sit_ttl.is_intended_body)
+        self.assertLess(sit_ttl.threat_clearance_deg, 10.0)
+        self.assertTrue(dec_ttl.detour_active)
+        self.assertEqual(dec_ttl.tier, SafetyTier.ADVISORY_DETOUR)
+        self.assertFalse(dec_ttl.detour_exited)
+
+        # Limb clears (planet_clear: off_axis ~55 deg, ang_rad ~8.6 deg, clearance ~46 deg >= exit_margin_deg)
+        # Holds until >= 1.5s continuous clearance, then exits cleanly with path_clear.
+        _, dec_hold = self._eval_one(
+            SafetySituationInput(
+                now_mono=13.0,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=False,
+                system_address=_SYS_A,
+                nav_target=nav_coriolis,
+                radar_snap=_mk_radar(planet_clear),
+                compass_snap=_mk_compass(0.0, 0.0, 1.0),
+            ),
+            builder=b_ttl,
+            arbiter=a_ttl,
+        )
+        self.assertTrue(dec_hold.detour_active)
+
+        _, dec_still_hold = self._eval_one(
+            SafetySituationInput(
+                now_mono=14.0,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=False,
+                system_address=_SYS_A,
+                nav_target=nav_coriolis,
+                radar_snap=_mk_radar(planet_clear),
+                compass_snap=_mk_compass(0.0, 0.0, 1.0),
+            ),
+            builder=b_ttl,
+            arbiter=a_ttl,
+        )
+        self.assertTrue(dec_still_hold.detour_active)
+
+        _, dec_exit = self._eval_one(
+            SafetySituationInput(
+                now_mono=14.6,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=False,
+                system_address=_SYS_A,
+                nav_target=nav_coriolis,
+                radar_snap=_mk_radar(planet_clear),
+                compass_snap=_mk_compass(0.0, 0.0, 1.0),
+            ),
+            builder=b_ttl,
+            arbiter=a_ttl,
+        )
+        self.assertFalse(dec_exit.detour_active)
+        self.assertTrue(dec_exit.detour_exited)
+        self.assertEqual(dec_exit.speech_event, 'path_clear')
+
+        # 4. Orbital station in front of non-danger planet (target_obscured=False, impact_warning=False) -> CLEAR.
+        sit_front, dec_front = self._eval_one(
+            SafetySituationInput(
+                now_mono=5.0,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=False,
+                impact_warning=False,
+                system_address=_SYS_A,
+                nav_target=nav_coriolis,
+                radar_snap=_mk_radar(planet_ahead),
+                compass_snap=_mk_compass(0.0, 0.0, 1.0),
+            )
+        )
+        self.assertTrue(sit_front.is_intended_body)
+        self.assertFalse(sit_front.target_obscured)
+        self.assertEqual(dec_front.tier, SafetyTier.CLEAR)
+        self.assertFalse(dec_front.detour_active)
+
+        # 5. Orbital station and RING_OR_RES_DROP with impact_warning=True -> SafetyTier.EMERGENCY ('impact_warning').
+        for label, nav in (('coriolis', nav_coriolis), ('ring_drop', nav_ring)):
+            for lang in ('ko', 'en'):
+                with self.subTest(case=f'impact_{label}', lang=lang), use_language(lang):
+                    sit_imp, dec_imp = self._eval_one(
+                        SafetySituationInput(
+                            now_mono=6.0,
+                            supercruise=True,
+                            beacon_active=True,
+                            impact_warning=True,
+                            system_address=_SYS_A,
+                            nav_target=nav,
+                            radar_snap=_mk_radar(planet_ahead),
+                            compass_snap=_mk_compass(0.0, 0.0, 1.0),
+                        )
+                    )
+                    self.assertFalse(sit_imp.is_intended_body)
+                    self.assertEqual(dec_imp.tier, SafetyTier.EMERGENCY)
+                    self.assertEqual(dec_imp.reason, 'impact_warning')
+                    self.assertEqual(dec_imp.speech_event, 'emergency_impact')
+                    self.assertIsNotNone(dec_imp.speech_text(lang))
+
+        # 6. RING_OR_RES_DROP with target_obscured=True -> detour triggered (planet_body).
+        sit_ring, dec_ring = self._eval_one(
+            SafetySituationInput(
+                now_mono=7.0,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=True,
+                system_address=_SYS_A,
+                nav_target=nav_ring,
+                radar_snap=_mk_radar(planet_ahead),
+                compass_snap=_mk_compass(0.0, 0.0, 1.0),
+            )
+        )
+        self.assertEqual(sit_ring.target_intent, TargetIntent.RING_OR_RES_DROP)
+        self.assertFalse(sit_ring.is_intended_body)
+        self.assertEqual(dec_ring.tier, SafetyTier.ADVISORY_DETOUR)
+        self.assertEqual(dec_ring.reason, 'target_obscured')
+        self.assertTrue(dec_ring.detour_active)
+
+    def test_18_ttl_expiry_with_off_axis_star_preserves_planet_detour(self) -> None:
+        nav_coriolis = _mk_nav(
+            locked_id=111,
+            name='Obscured Coriolis',
+            type_code=LT_TYPE_CORIOLIS_STARPORT,
+            body_id=12,
+        )
+        planet_ahead = _mk_sphere(0.0, 0.0, 1.0, radius=0.40, body_class='planet', is_danger_rgba=False)
+        off_axis_star = _mk_sphere(0.85, 0.0, 0.52, radius=0.15, body_class='star', is_danger_rgba=True, is_hazard=True)
+        planet_clear = _mk_sphere(0.82, 0.0, 0.57, radius=0.15, body_class='planet', is_danger_rgba=False)
+
+        # Mid-detour 12s target_obscured TTL expiry with an off-axis front star MUST NOT
+        # flip threat selection from blocking planet to off_axis_star or abort via close_star_flanking.
+        b = CelestialSituationBuilder()
+        a = CelestialSafetyArbiter()
+        sit0, dec0 = self._eval_one(
+            SafetySituationInput(
+                now_mono=0.0,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=True,
+                heat_pct=45.0,
+                system_address=_SYS_A,
+                nav_target=nav_coriolis,
+                radar_snap=_mk_radar(off_axis_star, planet_ahead),
+                compass_snap=_mk_compass(0.0, 0.0, 1.0),
+            ),
+            builder=b,
+            arbiter=a,
+        )
+        self.assertEqual(sit0.threat_body_class, 'planet')
+        self.assertTrue(dec0.detour_active)
+
+        # At t=12.1s, TTL expires (target_obscured=False) while planet_ahead still blocks the Coriolis.
+        sit_ttl, dec_ttl = self._eval_one(
+            SafetySituationInput(
+                now_mono=12.1,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=False,
+                heat_pct=45.0,
+                system_address=_SYS_A,
+                nav_target=nav_coriolis,
+                radar_snap=_mk_radar(off_axis_star, planet_ahead),
+                compass_snap=_mk_compass(0.0, 0.0, 1.0),
+            ),
+            builder=b,
+            arbiter=a,
+        )
+        self.assertEqual(sit_ttl.threat_body_class, 'planet')
+        self.assertTrue(dec_ttl.detour_active)
+        self.assertFalse(dec_ttl.detour_exited)
+        self.assertNotEqual(dec_ttl.reason, 'close_star_flanking')
+
+        # Once planet limb clears for _OCCLUSION_EXIT_HOLD_S (1.5s), detour exits cleanly.
+        _, dec_hold = self._eval_one(
+            SafetySituationInput(
+                now_mono=13.0,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=False,
+                heat_pct=45.0,
+                system_address=_SYS_A,
+                nav_target=nav_coriolis,
+                radar_snap=_mk_radar(off_axis_star, planet_clear),
+                compass_snap=_mk_compass(0.0, 0.0, 1.0),
+            ),
+            builder=b,
+            arbiter=a,
+        )
+        self.assertTrue(dec_hold.detour_active)
+
+        _, dec_exit = self._eval_one(
+            SafetySituationInput(
+                now_mono=14.6,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=False,
+                heat_pct=45.0,
+                system_address=_SYS_A,
+                nav_target=nav_coriolis,
+                radar_snap=_mk_radar(off_axis_star, planet_clear),
+                compass_snap=_mk_compass(0.0, 0.0, 1.0),
+            ),
+            builder=b,
+            arbiter=a,
+        )
+        self.assertFalse(dec_exit.detour_active)
+        self.assertTrue(dec_exit.detour_exited)
+        self.assertEqual(dec_exit.speech_event, 'path_clear')
+
+    def test_19_impact_warning_non_danger_planet_activates_detour(self) -> None:
+        nav_coriolis = _mk_nav(
+            locked_id=111,
+            name='Obscured Coriolis',
+            type_code=LT_TYPE_CORIOLIS_STARPORT,
+            body_id=12,
+        )
+        planet_ahead = _mk_sphere(0.0, 0.0, 1.0, radius=0.40, body_class='planet', is_danger_rgba=False)
+
+        # impact_warning=True on non-danger planet during ORBITAL_STATION_APPROACH must activate
+        # detour_active & override_beacon_target so the 3D beacon deflects away from the planet.
+        sit_imp, dec_imp = self._eval_one(
+            SafetySituationInput(
+                now_mono=5.0,
+                supercruise=True,
+                beacon_active=True,
+                impact_warning=True,
+                target_obscured=False,
+                heat_pct=45.0,
+                system_address=_SYS_A,
+                nav_target=nav_coriolis,
+                radar_snap=_mk_radar(planet_ahead),
+                compass_snap=_mk_compass(0.0, 0.0, 1.0),
+            )
+        )
+        self.assertFalse(sit_imp.is_intended_body)
+        self.assertEqual(dec_imp.tier, SafetyTier.EMERGENCY)
+        self.assertEqual(dec_imp.reason, 'impact_warning')
+        self.assertTrue(dec_imp.detour_active)
+        self.assertTrue(dec_imp.override_beacon_target)
 
 
 if __name__ == '__main__':
