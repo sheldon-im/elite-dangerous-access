@@ -370,6 +370,9 @@ class TransitionsMixin:
                 return focus_changed and elapsed_since_poll >= 0.60
             return False
 
+        if snap_root_cls == 'HumanoidDialogueApp':
+            return focus_changed and elapsed_since_poll >= 0.40
+
         return False
 
     def _update_focus_flags_locked(self, snapshot) -> None:

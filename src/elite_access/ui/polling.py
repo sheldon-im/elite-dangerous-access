@@ -327,6 +327,7 @@ class PollingMixin:
                             'CodexApp',
                             'PowerplayPledgeApp',
                             'NewsApp',
+                            'HumanoidDialogueApp',
                         )
                         _POWERPLAY_UI_APPS = ('PowerplayPledgeApp',)
                         ran_pre_refresh = False
@@ -410,6 +411,7 @@ class PollingMixin:
                                             include_codex=(snap_root_cls == 'CodexApp'),
                                             include_main_menu=False,
                                             include_powerplay=want_pp,
+                                            include_humanoid=(snap_root_cls == 'HumanoidDialogueApp'),
                                             include_player_data=False,
                                             include_audio_player=(snap_root_cls == 'NewsApp'),
                                             include_extra_contexts=is_generic_ui,

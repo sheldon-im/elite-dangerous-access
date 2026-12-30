@@ -4166,6 +4166,223 @@ class CollectorResolutionTests(unittest.TestCase):
                     stop2.set()
                     self.assertTrue(prov2.stop().complete)
 
+    def test_humanoid_dialogue_datastore_pre_refresh_forwarding_and_refresh_gate_ko_en(self):
+        from elite_access.input_observation import InputEpochGate
+        from elite_access.ui.reader import _DefaultScaleformReader
+        from native.hubs.ui_root import (
+            HumanoidDialogueOptionView,
+            HumanoidDialogueRootView,
+            HumanoidHudRootView,
+            OutfittingRootView,
+            ScaleformRootGate,
+            UIRootSnapshot,
+        )
+
+        # 1. _DefaultScaleformReader.read_ui_root_snapshot forwards include_humanoid
+        #    (True by default, False when explicitly disabled) and read_outfitting_root passes False.
+        hub_calls: list[dict] = []
+
+        class _FakeSession:
+            supports_fast_packet = True
+            packet_id = None
+
+            def begin(self, *_args, **_kwargs):
+                self.packet_id = 1
+
+            def end_retry(self):
+                self.packet_id = None
+                return {'validated': True}
+
+            def discard(self):
+                self.packet_id = None
+
+        class _FakeHub:
+            def read_snapshot(self, _sess, _game, **kwargs):
+                hub_calls.append(dict(kwargs))
+                return UIRootSnapshot(
+                    status=None,
+                    active_contexts=(),
+                    game_state={},
+                    gate=ScaleformRootGate(),
+                    outfitting=OutfittingRootView(
+                        ship_name='Sidewinder',
+                        credits_balance=1000,
+                        insurance_cost=50,
+                        stored_modules_count=0,
+                        max_stored_modules=200,
+                        ship_is_hot=False,
+                        invalid_slot_reason='',
+                        groups=(),
+                        items_by_category={},
+                    ),
+                )
+
+        default_reader = _DefaultScaleformReader(Path('C:/synthetic'))
+        fake_sess = _FakeSession()
+        fake_hub = _FakeHub()
+        default_reader._ensure_session = lambda _ctx: (fake_sess, None)
+        default_reader._ensure_root_hub = lambda: fake_hub
+
+        default_reader.read_ui_root_snapshot(CONTEXT)
+        self.assertIs(hub_calls[-1].get('include_humanoid'), True)
+
+        default_reader.read_ui_root_snapshot(CONTEXT, include_humanoid=False)
+        self.assertIs(hub_calls[-1].get('include_humanoid'), False)
+
+        default_reader.read_outfitting_root(CONTEXT)
+        self.assertIs(hub_calls[-1].get('include_humanoid'), False)
+
+        # 2. _needs_intra_screen_ui_root_refresh gates HumanoidDialogueApp cleanly.
+        dlg_opt_1 = UIFocusSnapshot(
+            screen_kind='humanoid_ui',
+            root_class='HumanoidDialogueApp',
+            screen_label='Dialogue',
+            section_name=None,
+            section_label=None,
+            popup_label=None,
+            control_name='opt1',
+            control_class='DialogueOptionBtn',
+            texts=('Accept mission',),
+            focused_index=0,
+            enabled=True,
+        )
+        dlg_opt_2 = UIFocusSnapshot(
+            screen_kind='humanoid_ui',
+            root_class='HumanoidDialogueApp',
+            screen_label='Dialogue',
+            section_name=None,
+            section_label=None,
+            popup_label=None,
+            control_name='opt2',
+            control_class='DialogueOptionBtn',
+            texts=('Decline',),
+            focused_index=1,
+            enabled=True,
+        )
+        dlg_root_snap = UIRootSnapshot(
+            status=None,
+            active_contexts=('HumanoidDialogue',),
+            game_state={},
+            gate=ScaleformRootGate(),
+            humanoid_hud=HumanoidHudRootView(suit_name='Maverick Suit'),
+            humanoid_dialogue=HumanoidDialogueRootView(
+                subtitle='Need a courier.',
+                options=(HumanoidDialogueOptionView(0, 'Accept mission'),),
+            ),
+        )
+        self.assertFalse(UIProvider._needs_intra_screen_ui_root_refresh(
+            'HumanoidDialogueApp', dlg_opt_1, dlg_opt_1, dlg_root_snap, elapsed_since_poll=1.0,
+        ))
+        self.assertFalse(UIProvider._needs_intra_screen_ui_root_refresh(
+            'HumanoidDialogueApp', dlg_opt_2, dlg_opt_1, dlg_root_snap, elapsed_since_poll=0.25,
+        ))
+        self.assertTrue(UIProvider._needs_intra_screen_ui_root_refresh(
+            'HumanoidDialogueApp', dlg_opt_2, dlg_opt_1, dlg_root_snap, elapsed_since_poll=0.40,
+        ))
+
+        # 3. Live polling: HumanoidDialogueApp uses include_humanoid=True and include_extra_contexts=False,
+        #    while MissionBoardApp and generic_ui keep include_humanoid=False.
+        mb_snap = UIFocusSnapshot(
+            screen_kind='station_service',
+            root_class='MissionBoardApp',
+            screen_label='Mission Board',
+            section_name=None,
+            section_label=None,
+            popup_label=None,
+            control_name='cat0',
+            control_class='MissionCategoryButton',
+            texts=('Transport',),
+            enabled=True,
+        )
+        gen_snap = UIFocusSnapshot(
+            screen_kind='generic_ui',
+            root_class='CustomTerminalApp',
+            screen_label='Custom Terminal',
+            section_name=None,
+            section_label=None,
+            popup_label=None,
+            control_name='btn0',
+            control_class='Button',
+            texts=('Open',),
+            enabled=True,
+        )
+        plain_root_snap = UIRootSnapshot(
+            status=None, active_contexts=(), game_state={}, gate=ScaleformRootGate(),
+        )
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                cur_focus = {'snap': dlg_opt_1}
+                root_calls: list[dict] = []
+
+                class _DialogueReader:
+                    def read_focus(self, _ctx, *, gui_focus=None, should_abort=None):
+                        return cur_focus['snap'], time.monotonic_ns()
+
+                    def read_ui_root_snapshot(self, _ctx, **kwargs):
+                        root_calls.append(dict(kwargs))
+                        snap = dlg_root_snap if kwargs.get('include_humanoid') else plain_root_snap
+                        return snap, time.monotonic_ns()
+
+                    def close(self):
+                        return CLOSED
+
+                def _wait_msg(provider):
+                    deadline = time.monotonic() + 1.5
+                    while time.monotonic() < deadline:
+                        msgs = provider.poll_messages(verified_only=True)
+                        if msgs:
+                            return msgs[0]
+                        time.sleep(0.005)
+                    self.fail('Timed out waiting for UIProvider message')
+
+                stop = threading.Event()
+                owned = object()
+                gate = InputEpochGate(CONTEXT, owned)
+                gate.bind()
+                gate.foreground(True, neutral=True)
+                prov = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _DialogueReader(),
+                )
+                prov.bind_input_gate(gate)
+                prov.set_gui_focus(None)
+                prov.start(CONTEXT, owned_handle=owned, stop=stop)
+                try:
+                    m_dlg = _wait_msg(prov)
+                    prov.message_started(m_dlg)
+                    prov.message_finished(m_dlg, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 1)
+                    self.assertIs(root_calls[0].get('include_humanoid'), True)
+                    self.assertIs(root_calls[0].get('include_extra_contexts'), False)
+                    self.assertIsNotNone(prov._last_ui_root_snapshot.humanoid_dialogue)
+                    self.assertIsNotNone(prov._last_ui_root_snapshot.humanoid_hud)
+
+                    cur_focus['snap'] = mb_snap
+                    prov.set_gui_focus(5)
+                    gate.event(ord(' '), True)
+                    gate.event(ord(' '), False)
+                    m_mb = _wait_msg(prov)
+                    prov.message_started(m_mb)
+                    prov.message_finished(m_mb, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 2)
+                    self.assertIs(root_calls[1].get('include_humanoid'), False)
+                    self.assertIs(root_calls[1].get('include_mission_board'), True)
+
+                    cur_focus['snap'] = gen_snap
+                    gate.event(ord('S'), True)
+                    gate.event(ord('S'), False)
+                    m_gen = _wait_msg(prov)
+                    prov.message_started(m_gen)
+                    prov.message_finished(m_gen, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 3)
+                    self.assertIs(root_calls[2].get('include_humanoid'), False)
+                    self.assertIs(root_calls[2].get('include_extra_contexts'), True)
+                finally:
+                    stop.set()
+                    self.assertTrue(prov.stop().complete)
+
 
 if __name__ == '__main__':
     unittest.main()

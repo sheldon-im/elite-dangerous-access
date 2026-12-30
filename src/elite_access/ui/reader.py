@@ -601,6 +601,7 @@ class _DefaultScaleformReader(HumanoidReaderMixin):
             include_map_ui=False,
             include_codex=False,
             include_main_menu=False,
+            include_humanoid=False,
             include_extra_contexts=False,
             include_components=False,
         )
@@ -624,6 +625,7 @@ class _DefaultScaleformReader(HumanoidReaderMixin):
         include_codex: bool = True,
         include_main_menu: bool = True,
         include_powerplay: bool = False,
+        include_humanoid: bool = True,
         include_extra_contexts: bool = True,
         include_components: bool = False,
         max_attempts: int = 2,
@@ -663,6 +665,7 @@ class _DefaultScaleformReader(HumanoidReaderMixin):
                     include_codex=include_codex,
                     include_main_menu=include_main_menu,
                     include_powerplay=include_powerplay,
+                    include_humanoid=include_humanoid,
                     include_extra_contexts=include_extra_contexts,
                     include_components=include_components,
                 )
