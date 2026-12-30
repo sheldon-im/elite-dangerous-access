@@ -14,11 +14,19 @@ from native.hubs.scaleform.screens.map_focus_zones import (
 
 
 class _FakeMenu:
-    def __init__(self, children_map: dict[int, list[dict]]) -> None:
+    def __init__(
+        self,
+        children_map: dict[int, list[dict]],
+        texts_map: dict[int, str] | None = None,
+    ) -> None:
         self._children = children_map
+        self._texts = texts_map or {}
 
     def children(self, node: dict) -> list[dict]:
         return list(self._children.get(node['address'], ()))
+
+    def text(self, node: dict) -> str:
+        return self._texts.get(node['address'], '')
 
 
 class _FakeGraph:
@@ -29,10 +37,11 @@ class _FakeGraph:
         children_map: dict[int, list[dict]],
         *,
         sprite_addrs: set[int] | None = None,
+        texts_map: dict[int, str] | None = None,
     ) -> None:
         self.nodes = nodes
         self._objs = objs
-        self.menu = _FakeMenu(children_map)
+        self.menu = _FakeMenu(children_map, texts_map)
         self._sprite_addrs = sprite_addrs or set()
 
     def from_display(self, addr: int, _owner_slot: int) -> dict:
@@ -1345,6 +1354,115 @@ class MapFocusZonesTest(unittest.TestCase):
             'leftHandPanel', None, 'row0', 0, None, None,
         )
         self.assertFalse(m_leaf['container_reentry_needed'])
+
+    def test_bookmark_folder_rows_inside_item_renderer_container_not_wait_ko_en(self) -> None:
+        from elite_access.i18n import use_language
+        from native.hubs.scaleform.screens.map_ui import (
+            _count_visible_bookmark_rows,
+            _peek_map_bookmark_panel_state,
+        )
+
+        def _build_folder_graph(*, wrap_content: bool, folder_names: tuple[str, ...]):
+            content = _node(1, 'content')
+            lhp = _node(10, 'leftHandPanel')
+            dlp = _node(12, 'defaultLeftPanel')
+            lvl1 = _node(13, 'menuBtnsLevel1')
+            mbpl = _node(14, None)
+            vs = _node(15, 'panelsViewStack')
+            bm_panel = _node(16, 'bmPanel')
+            bm_list = _node(18, 'bookmarkList')
+            empty_state = _node(19, 'emptyState', visible=False)
+            content_wrap = _node(20, '_content')
+            irc = _node(21, '_itemRendererContainer')
+
+            vs_obj = _obj(15, 'core.components::ViewStack', _visibleIndex=0)
+            bm_panel_obj = _obj(16, 'components.leftHandPanels::BookmarkListPanelComponent')
+            bm_list_obj = _obj(18, 'core.components::VMenu', _focusable=True, _enabled=True)
+
+            nodes = {n['address']: n for n in (
+                content, lhp, dlp, lvl1, mbpl, vs, bm_panel, bm_list, empty_state, irc,
+            )}
+            objs = {
+                1: _obj(1, 'components::Content'),
+                10: _obj(10, 'components::LeftHandPanel'),
+                12: _obj(12, 'core.components::HBox'),
+                13: _obj(13, 'core.components::VDataPane'),
+                14: _obj(14, 'components::MenuButtonsAndPanelListComponent', panelsViewStack=vs_obj),
+                15: vs_obj,
+                16: bm_panel_obj,
+                18: bm_list_obj,
+                19: _obj(19, 'core.components::VBox'),
+                21: _obj(21, 'flash.display::Sprite'),
+            }
+            cmap = {
+                1: [lhp],
+                10: [dlp],
+                12: [lvl1],
+                13: [mbpl],
+                14: [vs],
+                15: [bm_panel],
+                16: [bm_list, empty_state],
+            }
+            if wrap_content:
+                nodes[20] = content_wrap
+                objs[20] = _obj(20, 'flash.display::Sprite')
+                cmap[18] = [content_wrap]
+                cmap[20] = [irc]
+            else:
+                cmap[18] = [irc]
+
+            row_nodes: list[dict] = []
+            texts_map: dict[int, str] = {}
+            for idx, title in enumerate(folder_names):
+                row_addr = 30 + idx * 2
+                txt_addr = row_addr + 1
+                row_node = _node(row_addr, f'folderRow{idx}')
+                txt_node = _node(txt_addr, 'labelField', kind='text')
+                nodes[row_addr] = row_node
+                nodes[txt_addr] = txt_node
+                objs[row_addr] = _obj(row_addr, 'components.itemRenderers::BookmarkFolderButton')
+                cmap[row_addr] = [txt_node]
+                texts_map[txt_addr] = title
+                row_nodes.append(row_node)
+            cmap[21] = row_nodes
+
+            g = _FakeGraph(nodes, objs, cmap, texts_map=texts_map)
+            anc = (
+                (content, objs[1]['class']),
+                (lhp, objs[10]['class']),
+                (dlp, objs[12]['class']),
+                (lvl1, objs[13]['class']),
+                (mbpl, objs[14]['class']),
+                (vs, objs[15]['class']),
+            )
+            return g, bm_panel, bm_panel_obj, bm_list, anc
+
+        cases = (
+            (False, ('Systems', 'Stations', 'Planets'), '북마크 3개, 아래 키로 선택', '3 bookmarks, press Down to select'),
+            (True, ('Systems', 'Stations'), '북마크 2개, 아래 키로 선택', '2 bookmarks, press Down to select'),
+        )
+        for wrap_content, folder_names, exp_ko, exp_en in cases:
+            g, bm_panel, bm_panel_obj, bm_list, anc = _build_folder_graph(
+                wrap_content=wrap_content, folder_names=folder_names,
+            )
+            row_count, truncated = _count_visible_bookmark_rows(g, bm_list, None)
+            self.assertEqual((row_count, truncated), (len(folder_names), False))
+
+            for lang, exp_txt in (('ko', exp_ko), ('en', exp_en)):
+                with self.subTest(wrap_content=wrap_content, lang=lang), use_language(lang):
+                    _sec, texts, _desc, is_wait = _peek_map_bookmark_panel_state(
+                        g, bm_panel, bm_panel_obj, 'BookmarkListPanelComponent',
+                        anc, None, (), None, None,
+                    )
+                    self.assertFalse(is_wait)
+                    self.assertEqual(texts, (exp_txt,))
+
+        # Guard against wrapper cycles (_content -> _itemRendererContainer -> _content).
+        g_cyc, _bp, _bpo, bm_list_cyc, _anc_cyc = _build_folder_graph(
+            wrap_content=True, folder_names=(),
+        )
+        g_cyc.menu._children[21] = [g_cyc.nodes[20]]
+        self.assertEqual(_count_visible_bookmark_rows(g_cyc, bm_list_cyc, None), (0, False))
 
 
 if __name__ == '__main__':

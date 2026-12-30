@@ -306,8 +306,19 @@ def _count_visible_bookmark_rows(
     per_child = 4
     max_rows = max(1, max_nodes // per_child)
     top_children = _visible_row_children(graph, list_node)
-    if len(top_children) == 1 and (top_children[0].get('name') or '') in ('_content', 'content'):
-        top_children = _visible_row_children(graph, top_children[0])
+    seen_wrappers: set[int] = {list_node['address']}
+    for _ in range(3):
+        if (
+            len(top_children) == 1
+            and (top_children[0].get('name') or '') in ('_content', 'content', '_itemRendererContainer')
+        ):
+            wrap_addr = top_children[0].get('address')
+            if wrap_addr is None or wrap_addr in seen_wrappers:
+                break
+            seen_wrappers.add(wrap_addr)
+            top_children = _visible_row_children(graph, top_children[0])
+        else:
+            break
     fb_count = sum(1 for ch in top_children[:max_rows] if _collect_named_texts(graph, ch, max_nodes=per_child))
     fb_truncated = len(top_children) > max_rows
     return fb_count, fb_truncated
