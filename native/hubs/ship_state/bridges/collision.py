@@ -413,7 +413,7 @@ def _read_single_cw_bundle(
     """Read CollisionWarning + outer_proximity_body -> p_xform -> 64B matrix in 1 bundle IPC."""
     req_fields = (*CW_FIELDS, (_CW_ENTITY_OFFSET, 8)) if preferred_entity else CW_FIELDS
     outer_byte_off = sum(sz for _off, sz in CW_FIELDS[:-1])
-    matrix_op = 'read_single' if getattr(session, 'supports_read_single', False) is True else 'read'
+    matrix_op = 'read'
     res = session.bundle(
         8,
         500,

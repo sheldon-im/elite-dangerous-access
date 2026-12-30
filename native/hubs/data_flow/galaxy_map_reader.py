@@ -313,7 +313,9 @@ class NativeGalaxyMapReader:
         try:
             raw = session.read(ptr, 48, slot, anchor, 0x60)
             return raw.split(b'\x00', 1)[0].decode('utf-8', 'replace')
-        except (NativeReadError, PacketAnchorChanged, ValueError):
+        except PacketAnchorChanged:
+            raise
+        except (NativeReadError, ValueError):
             return ''
 
     def _load_phoneme_tables(self, session, p_b0: int, gfn: int) -> dict[str, Any] | None:

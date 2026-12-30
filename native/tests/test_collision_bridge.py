@@ -481,7 +481,7 @@ class CollisionBridgeTests(unittest.TestCase):
         self.assertEqual(snap.impact_state, 1)
         self.assertEqual(snap.escape_direction_code, 'left')
         self.assertEqual(len(sess_single.bundle_calls), 1)
-        self.assertEqual([o['op'] for o in sess_single.bundle_calls[0]], ['object', 'read', 'read_single'])
+        self.assertEqual([o['op'] for o in sess_single.bundle_calls[0]], ['object', 'read', 'read'])
         self.assertEqual(sess_single.begin_calls, 0)
 
         sess_double = _BundleCwSession(supports_read_single=False)

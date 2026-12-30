@@ -99,24 +99,75 @@ def _read_registered_resources_fast(io, module_base: int, component: dict) -> di
     seen_resources: set[int] = set()
     entries: list[tuple[int, int, int]] = []
     raw_list_nodes: list[tuple[int, int, int, int, int]] = []
-    while node != sentinel:
-        if len(entries) >= MAX_BUTTON_NODES:
+    session = getattr(io, 'session', None) or io
+    if getattr(session, 'supports_walk_list', False) is True and callable(getattr(session, 'walk_list', None)):
+        _valid_ptr(first, 'button_node')
+        wl_spec = {
+            'head_addr': first,
+            'owner_slot': sentinel,
+            'expected_owner': first,
+            'span': 24,
+            'sentinel': sentinel,
+            'next_off': 0,
+            'prev_off': 8,
+            'node_read_size': 24,
+            'node_span': 24,
+            'max_nodes': MAX_BUTTON_NODES,
+            'anchor_mode': 'all',
+        }
+        call_fn = getattr(io, 'call', None)
+        wl = (
+            call_fn('walk_list', [MAX_BUTTON_NODES], lambda: session.walk_list(wl_spec))
+            if callable(call_fn)
+            else session.walk_list(wl_spec)
+        )
+        for wnode in wl.get('nodes') or ():
+            node_addr = number(wnode['addr'])
+            node_slot = number(wnode['owner_slot'])
+            _valid_ptr(node_addr, 'button_node')
+            if node_addr in seen_nodes:
+                raise ValueError('button_node_cycle')
+            seen_nodes.add(node_addr)
+            following, prior, item = struct.unpack_from('<3Q', wnode['bytes'], 0)
+            if prior != previous:
+                raise ValueError('button_node_previous_mismatch')
+            _valid_ptr(item, 'list_resource')
+            if item in seen_resources:
+                raise ValueError('duplicate_list_resource')
+            seen_resources.add(item)
+            entries.append((node_addr, item, node_addr + 16))
+            raw_list_nodes.append((node_addr, node_slot, following, prior, item))
+            previous = node_addr
+        stop_reason = wl.get('stop_reason')
+        if stop_reason == 'max_nodes':
             raise ValueError('button_node_limit')
-        _valid_ptr(node, 'button_node')
-        if node in seen_nodes:
+        if stop_reason == 'cycle':
             raise ValueError('button_node_cycle')
-        seen_nodes.add(node)
-        node_raw = io.read(node, 24, slot, node, 24)
-        following, prior, item = struct.unpack_from('<3Q', node_raw, 0)
-        if prior != previous:
+        if stop_reason == 'backlink_mismatch':
             raise ValueError('button_node_previous_mismatch')
-        _valid_ptr(item, 'list_resource')
-        if item in seen_resources:
-            raise ValueError('duplicate_list_resource')
-        seen_resources.add(item)
-        entries.append((node, item, node + 16))
-        raw_list_nodes.append((node, slot, following, prior, item))
-        previous, slot, node = node, node, following
+        if stop_reason == 'invalid_pointer':
+            raise ValueError('registered_ui_invalid_button_node')
+        if stop_reason not in ('sentinel', 'completed'):
+            raise ValueError('registered_ui_invalid_button_node')
+    else:
+        while node != sentinel:
+            if len(entries) >= MAX_BUTTON_NODES:
+                raise ValueError('button_node_limit')
+            _valid_ptr(node, 'button_node')
+            if node in seen_nodes:
+                raise ValueError('button_node_cycle')
+            seen_nodes.add(node)
+            node_raw = io.read(node, 24, slot, node, 24)
+            following, prior, item = struct.unpack_from('<3Q', node_raw, 0)
+            if prior != previous:
+                raise ValueError('button_node_previous_mismatch')
+            _valid_ptr(item, 'list_resource')
+            if item in seen_resources:
+                raise ValueError('duplicate_list_resource')
+            seen_resources.add(item)
+            entries.append((node, item, node + 16))
+            raw_list_nodes.append((node, slot, following, prior, item))
+            previous, slot, node = node, node, following
     if previous != last:
         raise ValueError('button_list_tail_mismatch')
 

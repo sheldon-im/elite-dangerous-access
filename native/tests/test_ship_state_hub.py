@@ -1803,6 +1803,184 @@ class TestShipStateHub(unittest.TestCase):
         self.assertEqual(len(sess2.bundle_calls), 1)
         self.assertEqual(sess2.begin_calls, 1)
 
+    def test_sensor_transforms_steps_b_to_e2_use_chunked_read_batch_soft(self) -> None:
+        from native.collector.packet_session import PacketAnchorChanged
+        from native.hubs.ship_state.bridges.sensor_transforms import _enrich_contacts_transforms
+
+        ent_vt = 0x111100
+        dyn_vt = 0x222200
+        static_vt = 0x333300
+        tid_xform = 2
+        sm_off = tid_xform * 16
+        static_pos_off = 0x60
+        dyn_vel_off = 0x1E0
+
+        class _SoftTransformSession:
+            module_base = MOD_BASE
+            closed = False
+            connection_failed = False
+            packet_id: int | None = None
+            supports_read_batch = True
+            supports_object_batch_soft = True
+            supports_read_batch_soft = True
+            max_read_batch_items = 64
+            max_read_batch_bytes = 262144
+            max_read_batch_line_chars = 3960
+
+            def __init__(self) -> None:
+                self.heap: dict[int, bytearray] = {}
+                self.soft_chunks: list[int] = []
+                self.hard_batch_calls = 0
+                self.fail_addrs: set[int] = set()
+                self.packet_anchor_at: int | None = None
+
+            def put(self, addr: int, buf: bytes | bytearray) -> None:
+                self.heap[addr] = bytearray(buf)
+
+            def _read_mem(self, addr: int, size: int) -> bytes:
+                for base, buf in self.heap.items():
+                    if base <= addr and addr + size <= base + len(buf):
+                        off = addr - base
+                        return bytes(buf[off:off + size])
+                raise KeyError(hex(addr))
+
+            def begin(self, *_a, **_k) -> dict:
+                self.packet_id = 1
+                return {'packet_id': 1}
+
+            def end_retry(self) -> dict:
+                self.packet_id = None
+                return {'validated': True}
+
+            def discard(self) -> None:
+                self.packet_id = None
+
+            def object_batch(self, reqs, *, soft: bool = False):
+                assert soft is True
+                out = []
+                for addr, vt, fields in reqs:
+                    if struct.unpack('<Q', self._read_mem(addr, 8))[0] != MOD_BASE + vt:
+                        out.append((False, 'object_vtable_mismatch'))
+                    else:
+                        out.append((True, {(o, s): self._read_mem(addr + o, s) for o, s in fields}))
+                return tuple(out)
+
+            def read_batch(self, _reqs):
+                self.hard_batch_calls += 1
+                raise AssertionError('must use read_batch_soft when supported')
+
+            def object_fields(self, address, vtable_rva, fields):
+                if struct.unpack('<Q', self._read_mem(address, 8))[0] != MOD_BASE + vtable_rva:
+                    raise ValueError('object_vtable_mismatch')
+                return {(o, s): self._read_mem(address + o, s) for o, s in fields}
+
+            def read(self, addr, sz, _slot, _exp, _sp):
+                return self._read_mem(addr, sz)
+
+            def read_batch_soft(self, reqs):
+                assert len(reqs) <= 64
+                self.soft_chunks.append(len(reqs))
+                out = []
+                for addr, sz, _slot, _exp, _sp in reqs:
+                    if self.packet_anchor_at is not None and addr == self.packet_anchor_at:
+                        self.packet_anchor_at = None
+                        self.packet_id = None
+                        raise PacketAnchorChanged(1, 'packet_anchor_changed')
+                    if addr in self.fail_addrs:
+                        out.append((False, 'owner_anchor_mismatch'))
+                    else:
+                        out.append((True, self._read_mem(addr, sz)))
+                return tuple(out)
+
+        sess = _SoftTransformSession()
+        raw_contacts = []
+        # Create 70 valid entities so Steps B-E2 exceed 64 and require chunking (64 + 6)
+        for i in range(70):
+            base = 0x20000000000 + i * 0x1000
+            schema = base + 0x200
+            comp_arr = base + 0x300
+            slot_map = base + 0x400
+            xf_ptr = base + 0x500
+
+            ebuf = bytearray(0x40)
+            struct.pack_into('<QQQ', ebuf, 0x00, MOD_BASE + ent_vt, 0, schema)
+            struct.pack_into('<Q', ebuf, 0x18, comp_arr)
+            sess.put(base, ebuf)
+
+            scbuf = bytearray(0x40)
+            struct.pack_into('<Q', scbuf, 0x30, slot_map)
+            sess.put(schema, scbuf)
+
+            smbuf = bytearray(sm_off + 8)
+            struct.pack_into('<Q', smbuf, sm_off, 1)
+            sess.put(slot_map, smbuf)
+
+            cabuf = bytearray(0x20)
+            struct.pack_into('<Q', cabuf, 8, xf_ptr)
+            sess.put(comp_arr, cabuf)
+
+            xfbuf = bytearray(0x80)
+            struct.pack_into('<Q', xfbuf, 0, MOD_BASE + static_vt)
+            struct.pack_into('<3f', xfbuf, static_pos_off, 100.0 + i, 0.0, 200.0)
+            sess.put(xf_ptr, xfbuf)
+
+            raw_contacts.append((i, 0, 200.0, False, base))
+
+        # Inject a soft failure on contact #1 in Step B and contact #2 in Step E2
+        sess.fail_addrs.add((0x20000000000 + 1 * 0x1000 + 0x200) + 0x30)
+        sess.fail_addrs.add(0x20000000000 + 2 * 0x1000 + 0x500)
+
+        cache = type('_C', (), {'pid': 1, 'creation': 1, 'radar_sys_addr': 1})()
+        res = _enrich_contacts_transforms(
+            sess,
+            raw_contacts,
+            module_base=MOD_BASE,
+            tid_xform=tid_xform,
+            ent_vt=ent_vt,
+            dyn_vt=dyn_vt,
+            static_vt=static_vt,
+            static_pos_off=static_pos_off,
+            dyn_vel_off=dyn_vel_off,
+            own_pos=(0.0, 0.0, 0.0),
+            own_vel=(0.0, 0.0, 0.0),
+            our_right=(1.0, 0.0, 0.0),
+            our_up=(0.0, 1.0, 0.0),
+            our_fwd=(0.0, 0.0, 1.0),
+            cache=cache,
+            now_mono=10.0,
+        )
+        self.assertEqual(sess.hard_batch_calls, 0)
+        self.assertTrue(all(n <= 64 for n in sess.soft_chunks))
+        self.assertIn(64, sess.soft_chunks)
+        self.assertEqual(len(res), 68)
+        self.assertNotIn(1, res)
+        self.assertNotIn(2, res)
+        # Soft transient failures must NOT poison the permanent non-entity cache
+        self.assertEqual(getattr(cache, '_non_entity_xform_ptrs', {}), {})
+
+        # Packet-level PacketAnchorChanged propagates to outer retry loop and recovers
+        sess.fail_addrs.clear()
+        sess.packet_anchor_at = (0x20000000000 + 0x200) + 0x30
+        res_retry = _enrich_contacts_transforms(
+            sess,
+            raw_contacts[:4],
+            module_base=MOD_BASE,
+            tid_xform=tid_xform,
+            ent_vt=ent_vt,
+            dyn_vt=dyn_vt,
+            static_vt=static_vt,
+            static_pos_off=static_pos_off,
+            dyn_vel_off=dyn_vel_off,
+            own_pos=(0.0, 0.0, 0.0),
+            own_vel=(0.0, 0.0, 0.0),
+            our_right=(1.0, 0.0, 0.0),
+            our_up=(0.0, 1.0, 0.0),
+            our_fwd=(0.0, 0.0, 1.0),
+            cache=cache,
+            now_mono=11.0,
+        )
+        self.assertEqual(len(res_retry), 4)
+
 
 if __name__ == '__main__':
     unittest.main()

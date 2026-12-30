@@ -680,6 +680,47 @@ class NativeGalaxyMapReaderIntegrationTests(unittest.TestCase):
         _res_err, ok_err = reader._scan_region_octree(s_wl, gfn, gfn_buf, (0.0, 0.0, 0.0))
         self.assertFalse(ok_err)
 
+    def test_read_cstr_safe_repropagates_packet_anchor_changed(self) -> None:
+        from native.collector.packet_session import PacketAnchorChanged
+
+        class _AnchorFailSess:
+            def read(self, *_a):
+                raise PacketAnchorChanged(1, 'owner_anchor_mismatch')
+
+        with self.assertRaises(PacketAnchorChanged):
+            NativeGalaxyMapReader._read_cstr_safe(_AnchorFailSess(), 0x20000, 0x30000, 0x30000)
+
+        class _NonAnchorFailSess:
+            def read(self, *_a):
+                raise NativeReadError('range_not_readable')
+
+        self.assertEqual(
+            NativeGalaxyMapReader._read_cstr_safe(_NonAnchorFailSess(), 0x20000, 0x30000, 0x30000),
+            '',
+        )
+
+        # End-to-end: PacketAnchorChanged in _read_cstr_safe aborts attempt 1 cleanly and retries attempt 2
+        mem, _ = self._build_synthetic_galaxy_map()
+        sess = _FakeGalMapSession(mem)
+        orig_read = sess.read
+        seen_cstr = [0]
+
+        def flaky_read(addr, size, slot, expected, span):
+            if size == 48 and addr == 0x1771115092F:
+                seen_cstr[0] += 1
+                if seen_cstr[0] == 1:
+                    sess.packet_id = None
+                    raise PacketAnchorChanged(1, 'owner_anchor_mismatch')
+            return orig_read(addr, size, slot, expected, span)
+
+        sess.read = flaky_read
+        reader = NativeGalaxyMapReader()
+        snap = reader.read_galaxy_map(sess, {'pid': 100, 'creation': '1', 'build_id': BUILD_ID}, max_attempts=2)
+        self.assertIsNotNone(snap)
+        assert snap is not None
+        self.assertEqual(seen_cstr[0], 2)
+        self.assertEqual(snap.selected_star.star_system, 'WISE J004945')
+
 
 if __name__ == '__main__':
     unittest.main()

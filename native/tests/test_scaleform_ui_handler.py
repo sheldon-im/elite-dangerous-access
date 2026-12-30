@@ -5442,6 +5442,96 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
             self.assertEqual(len(s_ch.chase_specs), 1)
             self.assertEqual(s_ch.chase_specs[0]['soft'], not with_stage_node)
 
+    def test_walk_list_fast_path_for_registered_resources(self):
+        import struct
+        from native.collector.packet_session import Limits, WatchReads
+        from native.hubs.scaleform.resources import _read_registered_resources_fast
+        from native.tests.fixtures_scaleform import GroupMemory
+
+        def _make_walk_session(gm, *, override_stop: str | None = None, corrupt_node0_prior: bool = False):
+            class _WalkGroupSession:
+                module_base = gm.module_base
+                supports_read_batch = True
+                supports_walk_list = True
+                max_read_batch_items = 64
+                max_read_batch_bytes = 32768
+                max_read_batch_line_chars = 3960
+                command_id = 0
+
+                def __init__(self) -> None:
+                    self.node_reads = 0
+                    self.walk_specs: list[dict] = []
+
+                def read(self, *req):
+                    if req[0] in gm.nodes:
+                        self.node_reads += 1
+                    return gm.read(*req)
+
+                def read_batch(self, reqs):
+                    return tuple(self.read(*req) for req in reqs)
+
+                def walk_list(self, spec: dict):
+                    self.walk_specs.append(spec)
+                    cur = spec['head_addr']
+                    slot = spec['owner_slot']
+                    nodes = []
+                    while cur != spec['sentinel'] and len(nodes) < spec['max_nodes']:
+                        raw = gm.raw(cur, 24)
+                        if corrupt_node0_prior and len(nodes) == 0:
+                            nxt, _pr, itm = struct.unpack_from('<3Q', raw, 0)
+                            raw = struct.pack('<3Q', nxt, 0x12340, itm)
+                        nxt = struct.unpack_from('<Q', raw, 0)[0]
+                        nodes.append({'addr': cur, 'owner_slot': slot, 'next': nxt, 'bytes': raw})
+                        slot = cur
+                        cur = nxt
+                    stop = override_stop or ('completed' if (len(nodes) >= spec['max_nodes'] and cur == spec['sentinel']) else ('max_nodes' if cur != spec['sentinel'] else 'sentinel'))
+                    return {'stop_reason': stop, 'nodes': tuple(nodes)}
+
+            return _WalkGroupSession()
+
+        # 1. Exact parity with sequential walk + _button_group_meta populated + 0 node reads
+        gm = GroupMemory(count=3)
+        s_wl = _make_walk_session(gm)
+        io_wl = WatchReads(s_wl, Limits(max_requests=200, max_seconds=5.0), emit=None)
+        res_wl = _read_registered_resources_fast(io_wl, gm.module_base, gm.descriptor)
+
+        gm_ser = GroupMemory(count=3)
+        gm_ser.supports_walk_list = False
+        io_ser = WatchReads(gm_ser, Limits(max_requests=200, max_seconds=5.0), emit=None)
+        res_ser = _read_registered_resources_fast(io_ser, gm_ser.module_base, gm_ser.descriptor)
+
+        self.assertEqual(res_wl, res_ser)
+        self.assertEqual(s_wl.node_reads, 0)
+        self.assertEqual(len(s_wl.walk_specs), 1)
+        self.assertEqual(io_wl._button_group_meta[gm.manager], io_ser._button_group_meta[gm_ser.manager])
+
+        # 2. Exact 32-node boundary returning stop_reason='completed' succeeds
+        gm32 = GroupMemory(count=32)
+        s_32 = _make_walk_session(gm32)
+        io_32 = WatchReads(s_32, Limits(max_requests=200, max_seconds=5.0), emit=None)
+        res_32 = _read_registered_resources_fast(io_32, gm32.module_base, gm32.descriptor)
+        self.assertEqual(len(res_32['resources']), 32)
+        self.assertEqual(len(io_32._button_group_meta[gm32.manager]['list_nodes']), 32)
+
+        # 3. Node 0 prior != sentinel raises button_node_previous_mismatch
+        s_bad_p0 = _make_walk_session(gm, corrupt_node0_prior=True)
+        io_bad_p0 = WatchReads(s_bad_p0, Limits(max_requests=200, max_seconds=5.0), emit=None)
+        with self.assertRaisesRegex(ValueError, '^button_node_previous_mismatch$'):
+            _read_registered_resources_fast(io_bad_p0, gm.module_base, gm.descriptor)
+
+        # 4. Stop reason error mappings match sequential walk strings
+        for stop_reason, expected_err in (
+            ('max_nodes', 'button_node_limit'),
+            ('cycle', 'button_node_cycle'),
+            ('backlink_mismatch', 'button_node_previous_mismatch'),
+            ('invalid_pointer', 'registered_ui_invalid_button_node'),
+        ):
+            with self.subTest(stop_reason=stop_reason):
+                s_err = _make_walk_session(gm, override_stop=stop_reason)
+                io_err = WatchReads(s_err, Limits(max_requests=200, max_seconds=5.0), emit=None)
+                with self.assertRaisesRegex(ValueError, f'^{expected_err}$'):
+                    _read_registered_resources_fast(io_err, gm.module_base, gm.descriptor)
+
 
 if __name__ == '__main__':
     unittest.main()
