@@ -2299,7 +2299,6 @@ ChaseResult executeChase(HANDLE process, const ChaseDesc& d, uint64_t base, uint
             uint64_t rawNext = 0;
             std::memcpy(&rawNext, nextBuf.data(), 8);
             const uint64_t nextPtr = (rawNext & st.ptrMask) >> st.ptrShift;
-            packet.anchor(process, slotAddr, rawNext);
             if (nextPtr == d.stopAddr && d.stopAddr != 0) {
                 res.stopReason = "stop_addr";
                 break;
@@ -2312,6 +2311,7 @@ ChaseResult executeChase(HANDLE process, const ChaseDesc& d, uint64_t base, uint
                 if (d.soft) { res.stopReason = "read_error"; break; }
                 throw Error("chase_invalid_pointer");
             }
+            packet.anchor(process, slotAddr, rawNext);
             prevNode = cur;
             cur = nextPtr;
             curOwnerSlot = slotAddr;
@@ -2800,7 +2800,10 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
             || reason == "packet_anchor_changed"
             || reason == "read_failed_or_partial"
             || reason == "bundle_binding_invalid_pointer"
+            || reason == "bundle_binding_overflow"
             || reason == "chase_invalid_pointer"
+            || reason == "chase_backlink_mismatch"
+            || reason == "chase_index_out_of_bounds"
             || (cmdRecvd && reason == "packet_time_limit_exceeded");
     };
 

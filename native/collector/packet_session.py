@@ -296,7 +296,9 @@ _FAST_DISCARD_REASONS = (
     'owner_anchor_mismatch', 'object_vtable_mismatch',
     'unstable_double_read', 'packet_anchor_changed',
     'read_failed_or_partial', 'packet_time_limit_exceeded',
-    'bundle_binding_invalid_pointer', 'chase_invalid_pointer',
+    'bundle_binding_invalid_pointer', 'bundle_binding_overflow',
+    'chase_invalid_pointer', 'chase_backlink_mismatch',
+    'chase_index_out_of_bounds',
 )
 
 
@@ -664,7 +666,7 @@ class BatchWatchSession(NativeReadSession):
             raise NativeReadError('collector_pending_identity_mismatch')
         self.pending_commands += 1
 
-    def _read_line(self, address, size, owner_slot, expected_owner, span):
+    def _validate_read_args(self, address, size, owner_slot, expected_owner, span):
         values = (address, size, owner_slot, expected_owner, span)
         if (self.packet_id is None or any(type(value) is not int for value in values) or
                 min(address, owner_slot, expected_owner) <= 0 or
@@ -673,11 +675,15 @@ class BatchWatchSession(NativeReadSession):
                 address < expected_owner or address + size > expected_owner + span or
                 max(address + size, owner_slot + 8, expected_owner + span) >= 2**64):
             raise ValueError('watch_read_invalid')
+        return values
+
+    def _read_line(self, address, size, owner_slot, expected_owner, span):
+        values = self._validate_read_args(address, size, owner_slot, expected_owner, span)
         return 'read ' + ' '.join(map(str, values))
 
     def read(self, address, size, owner_slot, expected_owner, span):
-        line = self._read_line(address, size, owner_slot, expected_owner, span)
         if getattr(self, '_binary_active', False):
+            self._validate_read_args(address, size, owner_slot, expected_owner, span)
             p = self._exchange_binary(
                 OP_READ,
                 0,
@@ -685,6 +691,7 @@ class BatchWatchSession(NativeReadSession):
                 'native_pending_sample',
             )
         else:
+            line = self._read_line(address, size, owner_slot, expected_owner, span)
             p = self._exchange(line, 'native_pending_sample')
         try:
             self._pending(p)
@@ -709,8 +716,8 @@ class BatchWatchSession(NativeReadSession):
             raise ValueError('single_read_unavailable')
         if type(size) is int and size > 64:
             raise ValueError('single_read_size_exceeds_64')
-        read_line = self._read_line(address, size, owner_slot, expected_owner, span)
         if getattr(self, '_binary_active', False):
+            self._validate_read_args(address, size, owner_slot, expected_owner, span)
             p = self._exchange_binary(
                 OP_READ,
                 FLAG_SINGLE_READ,
@@ -718,6 +725,7 @@ class BatchWatchSession(NativeReadSession):
                 'native_pending_sample',
             )
         else:
+            read_line = self._read_line(address, size, owner_slot, expected_owner, span)
             p = self._exchange('read_single ' + read_line[5:], 'native_pending_sample')
         try:
             self._pending(p)
@@ -738,14 +746,7 @@ class BatchWatchSession(NativeReadSession):
             raise NativeReadError('collector_pending_sample_mismatch') from error
 
     def _read_batch_token(self, address, size, owner_slot, expected_owner, span):
-        values = (address, size, owner_slot, expected_owner, span)
-        if (self.packet_id is None or any(type(value) is not int for value in values) or
-                min(address, owner_slot, expected_owner) <= 0 or
-                not 1 <= size <= self.effective_max_read_size or
-                not 1 <= span <= self.effective_max_owner_span or
-                address < expected_owner or address + size > expected_owner + span or
-                max(address + size, owner_slot + 8, expected_owner + span) >= 2**64):
-            raise ValueError('watch_read_invalid')
+        self._validate_read_args(address, size, owner_slot, expected_owner, span)
         return f'{address:#x}:{size}:{owner_slot:#x}:{expected_owner:#x}:{span:#x}'
 
     def read_batch(self, requests, *, single_read: bool = False):
@@ -756,18 +757,22 @@ class BatchWatchSession(NativeReadSession):
             raise ValueError('single_read_unavailable')
         if not requests or len(requests) > self.max_read_batch_items:
             raise ValueError('watch_read_batch_size_invalid')
-        tokens = []
+        binary_active = bool(getattr(self, '_binary_active', False))
+        tokens = None if binary_active else []
         total_bytes = 0
         for req in requests:
             if type(req) is not tuple or len(req) != 5:
                 raise ValueError('watch_read_invalid')
             if single_read and type(req[1]) is int and req[1] > 64:
                 raise ValueError('single_read_size_exceeds_64')
-            tokens.append(self._read_batch_token(*req))
+            if binary_active:
+                self._validate_read_args(*req)
+            else:
+                tokens.append(self._read_batch_token(*req))
             total_bytes += req[1]
         if total_bytes > self.effective_max_batch_bytes:
             raise ValueError('watch_read_batch_bytes_invalid')
-        if getattr(self, '_binary_active', False):
+        if binary_active:
             body = struct.pack('<H', len(requests)) + b''.join(
                 BIN_READ_REQ_STRUCT.pack(*req) for req in requests
             )
@@ -832,17 +837,23 @@ class BatchWatchSession(NativeReadSession):
         for req in requests:
             if type(req) is not tuple or len(req) != 5:
                 raise ValueError('watch_read_invalid')
-            tok = self._read_batch_token(*req)
-            if req[1] > max_bytes or (not binary_active and 15 + 1 + len(tok) > max_chars):
-                raise ValueError('watch_read_batch_line_too_long')
-            validated.append((req, tok))
+            if binary_active:
+                self._validate_read_args(*req)
+                if req[1] > max_bytes:
+                    raise ValueError('watch_read_batch_line_too_long')
+                validated.append((req, None))
+            else:
+                tok = self._read_batch_token(*req)
+                if req[1] > max_bytes or 15 + 1 + len(tok) > max_chars:
+                    raise ValueError('watch_read_batch_line_too_long')
+                validated.append((req, tok))
 
         chunks = []
         chunk = []
         chunk_bytes = 0
         line_chars = 15  # len('read_batch_soft')
         for req, tok in validated:
-            tok_len = 1 + len(tok)
+            tok_len = 0 if binary_active else (1 + len(tok))
             if chunk and (
                 len(chunk) >= max_items
                 or chunk_bytes + req[1] > max_bytes
@@ -913,7 +924,7 @@ class BatchWatchSession(NativeReadSession):
                 raise NativeReadError('collector_pending_batch_soft_sample_mismatch') from error
         return tuple(results)
 
-    def _object_line(self, address, vtable_rva, fields):
+    def _validate_object_args(self, address, vtable_rva, fields):
         if (self.packet_id is None or not 0 < address < 2**64 or not 0 <= vtable_rva < 2**64 or
                 not 1 <= len(fields) <= 64 or len(set(fields)) != len(fields) or
                 sum(size for _, size in fields) > 4096 or any(
@@ -921,6 +932,9 @@ class BatchWatchSession(NativeReadSession):
                     offset + size > 1048576 or address + offset + size >= 2**64
                     for offset, size in fields)):
             raise ValueError('watch_object_invalid')
+
+    def _object_line(self, address, vtable_rva, fields):
+        self._validate_object_args(address, vtable_rva, fields)
         return f'object {address} {vtable_rva} ' + ' '.join(f'{offset}:{size}' for offset, size in fields)
 
     def object_batch(self, requests, *, soft: bool = False):
@@ -949,9 +963,12 @@ class BatchWatchSession(NativeReadSession):
                         offset + size > 1048576 or address + offset + size >= 2**64
                         for offset, size in fields)):
                 raise ValueError('watch_object_invalid')
-            tok = f'{address:#x}:{vtable_rva:#x}:' + ','.join(f'{offset:#x}:{size}' for offset, size in fields)
-            if not binary_active and prefix_len + 1 + len(tok) > max_chars:
-                raise ValueError('watch_object_batch_line_too_long')
+            if binary_active:
+                tok = None
+            else:
+                tok = f'{address:#x}:{vtable_rva:#x}:' + ','.join(f'{offset:#x}:{size}' for offset, size in fields)
+                if prefix_len + 1 + len(tok) > max_chars:
+                    raise ValueError('watch_object_batch_line_too_long')
             normalized.append((address, vtable_rva, fields, obj_bytes, tok))
 
         chunks = []
@@ -961,7 +978,7 @@ class BatchWatchSession(NativeReadSession):
         line_chars = prefix_len
         for entry in normalized:
             _addr, _vt, fields, obj_bytes, tok = entry
-            tok_len = 1 + len(tok)
+            tok_len = 0 if binary_active else (1 + len(tok))
             if chunk and (
                 len(chunk) >= max_items
                 or chunk_fields + len(fields) > 64
@@ -1049,13 +1066,14 @@ class BatchWatchSession(NativeReadSession):
 
     def object_fields(self, address, vtable_rva, fields):
         fields = tuple((number(offset), number(size)) for offset, size in fields)
-        line = self._object_line(address, vtable_rva, fields)
         if getattr(self, '_binary_active', False):
+            self._validate_object_args(address, vtable_rva, fields)
             parts = [struct.pack('<HQQH', 1, address, vtable_rva, len(fields))]
             for off, sz in fields:
                 parts.append(struct.pack('<II', off, sz))
             p = self._exchange_binary(OP_OBJECT_BATCH, 0, b''.join(parts), 'native_pending_object_snapshot')
         else:
+            line = self._object_line(address, vtable_rva, fields)
             p = self._exchange(line, 'native_pending_object_snapshot')
         try:
             self._pending(p)

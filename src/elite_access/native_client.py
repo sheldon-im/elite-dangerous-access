@@ -869,7 +869,7 @@ class NativeReadSession:
             if want_binary:
                 self.child = subprocess.Popen(
                     command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr_target,
-                    text=False, bufsize=0,
+                    text=False, bufsize=65536,
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                 )
             else:

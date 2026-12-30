@@ -498,7 +498,7 @@ class NativeClientPipeBufferingTests(unittest.TestCase):
                     self.assertTrue(session.binary_active)
                     self.assertEqual(stdin_raw.getvalue(), b'binary 1\n')
             self.assertIs(popen.call_args.kwargs['text'], False)
-            self.assertEqual(popen.call_args.kwargs['bufsize'], 0)
+            self.assertEqual(popen.call_args.kwargs['bufsize'], 65536)
 
     def test_real_windows_pipe_64k_buffered_io_and_crlf_stdout_decoding(self) -> None:
         child_code = (

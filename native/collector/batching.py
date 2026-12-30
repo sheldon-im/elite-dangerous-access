@@ -139,9 +139,17 @@ def exec_read_batch_optional(
         return []
     from .packet_session import PacketAnchorChanged
 
+    use_batch_soft = (
+        getattr(session, 'supports_read_batch_soft', False) is True
+        and getattr(session, '_packet_fast_mode', False) is True
+        and callable(getattr(session, 'read_batch_soft', None))
+    )
     use_batch = (
-        bool(getattr(session, 'supports_read_batch', False))
-        and callable(getattr(session, 'read_batch', None))
+        use_batch_soft
+        or (
+            bool(getattr(session, 'supports_read_batch', False))
+            and callable(getattr(session, 'read_batch', None))
+        )
     )
     if not use_batch or len(reqs) == 1:
         return [_read_one_optional(session, req, PacketAnchorChanged) for req in reqs]
@@ -157,6 +165,23 @@ def exec_read_batch_optional(
         if len(group) == 1:
             out.append(_read_one_optional(session, group[0], PacketAnchorChanged))
             continue
+        if use_batch_soft:
+            try:
+                soft_res = session.read_batch_soft(group)
+                if len(soft_res) != len(group):
+                    raise ValueError('batch_read_count_mismatch')
+                out.extend(raw if ok else None for ok, raw in soft_res)
+                continue
+            except PacketAnchorChanged:
+                if _packet_invalidated(session):
+                    raise
+                out.extend(_read_one_optional(session, req, PacketAnchorChanged) for req in group)
+                continue
+            except (NativeReadError, ValueError):
+                if getattr(session, 'connection_failed', False):
+                    raise
+                out.extend(_read_one_optional(session, req, PacketAnchorChanged) for req in group)
+                continue
         try:
             raws = session.read_batch(group)
             if len(raws) != len(group):

@@ -359,6 +359,150 @@ class PacketSessionPrimitiveTests(unittest.TestCase):
                 steps=[{'next_off': 0xFFFFFFFF, 'span': 64, 'captures': [(0, 8)]}],
             )
 
+    def test_fast_discard_reasons_include_chase_and_bundle_overflow(self):
+        from native.collector.packet_session import _FAST_DISCARD_REASONS
+
+        for reason in (
+            'chase_backlink_mismatch',
+            'chase_index_out_of_bounds',
+            'bundle_binding_overflow',
+        ):
+            self.assertIn(reason, _FAST_DISCARD_REASONS)
+
+    def test_binary_mode_skips_text_formatting_and_preserves_validation(self):
+        sess = object.__new__(BatchWatchSession)
+        sess.packet_id = 5
+        sess.pending_commands = 0
+        sess.command_id = 5
+        sess._packet_fast_mode = True
+        sess._binary_active = True
+        sess.game = {'pid': 1, 'creation': 2}
+        sess._game_creation_str = '2'
+        sess.build_id = 'b' * 64
+        sess.connection_failed = False
+        sess.module_greeting = {
+            'binary_protocol': 1,
+            'read_batch_protocol': 1,
+            'read_batch_soft_protocol': 1,
+            'read_single_protocol': 1,
+            'max_read_size': 65536,
+            'max_owner_span': 67108864,
+            'max_batch_bytes': 262144,
+        }
+        sess._read_line = Mock(side_effect=AssertionError('must not format text read line'))
+        sess._read_batch_token = Mock(side_effect=AssertionError('must not format text batch token'))
+        sess._object_line = Mock(side_effect=AssertionError('must not format text object line'))
+
+        common_id = {'pid': 1, 'creation_filetime': '2', 'build_id': 'b' * 64, 'packet_id': 5,
+                     'pending': True, 'validated': False, 'mapping_validation': 'packet_rpm_anchors_fast_v1'}
+
+        def fake_exchange(opcode, flags, body, kind, **_kw):
+            if kind == 'native_pending_sample':
+                return {**common_id, 'address': '0x1000', 'size': 4, 'owner_address': '0x900',
+                        'expected_owner': '0x1000', 'double_read_equal': not bool(flags & 4),
+                        'single_read': bool(flags & 4), 'torn_read_possible': bool(flags & 4),
+                        'owner_anchor_checked': True, 'bytes': b'ABCD'}
+            if kind == 'native_pending_batch_sample':
+                cnt = struct.unpack_from('<H', body, 0)[0]
+                return {**common_id, 'count': cnt, 'items_bytes': [b'ABCD'] * cnt,
+                        'double_read_equal': True, 'owner_anchor_checked': True,
+                        'object_lifetime': 'unproven', 'runtime_semantics': None, 'atomic_snapshot': False}
+            if kind == 'native_pending_batch_soft_sample':
+                cnt = struct.unpack_from('<H', body, 0)[0]
+                return {**common_id, 'count': cnt, 'items': [(True, b'ABCD')] * cnt,
+                        'double_read_equal': True, 'owner_anchor_checked': True,
+                        'object_lifetime': 'unproven', 'runtime_semantics': None, 'atomic_snapshot': False}
+            if kind == 'native_pending_object_snapshot':
+                return {**common_id, 'object_address': '0x1000', 'vtable_rva': '0x10',
+                        'vtable_checked_per_field': True, 'atomic_snapshot': False,
+                        'owner_proven': False, 'runtime_semantics': None,
+                        'fields': [{'offset': '0x0', 'size': 4, 'first_bytes': b'ABCD', 'stable': True, 'error': None}]}
+            if kind == 'native_pending_object_batch':
+                cnt = struct.unpack_from('<H', body, 0)[0]
+                return {**common_id, 'soft': bool(flags & 2), 'count': cnt,
+                        'vtable_checked_per_field': True, 'atomic_snapshot': False,
+                        'owner_proven': False, 'runtime_semantics': None,
+                        'items': [{'ok': True, 'error': None, 'object_address': hex(0x1000 + i * 64),
+                                   'vtable_rva': '0x10',
+                                   'fields': [{'offset': '0x0', 'size': 4, 'first_bytes': b'ABCD',
+                                               'stable': True, 'error': None}]} for i in range(cnt)]}
+            raise AssertionError(kind)
+
+        sess._exchange_binary = fake_exchange
+        self.assertEqual(sess.read(0x1000, 4, 0x900, 0x1000, 64), b'ABCD')
+        self.assertEqual(sess.read_single(0x1000, 4, 0x900, 0x1000, 64, single_read=True), b'ABCD')
+        # 64 large-address requests would exceed 3960 text chars but succeed in binary mode
+        big_reqs = [(0x1000000000000000 + i * 64, 4, 0x2000000000000000, 0x1000000000000000, 0x10000) for i in range(64)]
+        self.assertEqual(len(sess.read_batch(big_reqs)), 64)
+        self.assertEqual(len(sess.read_batch_soft(big_reqs)), 64)
+        self.assertEqual(sess.object_fields(0x1000, 0x10, ((0, 4),)), {(0, 4): b'ABCD'})
+        obj_res = sess.object_batch([(0x1000 + i * 64, 0x10, ((0, 4),)) for i in range(2)], soft=True)
+        self.assertEqual(len(obj_res), 2)
+        with self.assertRaisesRegex(ValueError, 'watch_read_invalid'):
+            sess.read(0x1000, 0, 0x900, 0x1000, 64)
+        with self.assertRaisesRegex(ValueError, 'watch_object_invalid'):
+            sess.object_fields(0, 0x10, ((0, 4),))
+
+    def test_exec_read_batch_optional_uses_read_batch_soft_when_fast(self):
+        k1 = (0x1000, 4, 0x900, 0x1000, 64)
+        k2 = (0x1004, 4, 0x900, 0x1000, 64)
+        k3 = (0x1008, 4, 0x900, 0x1000, 64)
+
+        class _SoftSess:
+            supports_read_batch = True
+            supports_read_batch_soft = True
+            _packet_fast_mode = True
+            packet_id = 1
+            connection_failed = False
+
+            def __init__(self, fail_mode: str | None = None) -> None:
+                self.fail_mode = fail_mode
+                self.soft_calls: list[tuple] = []
+                self.reads: list[tuple] = []
+
+            def read_batch(self, _reqs):
+                raise AssertionError('must prefer read_batch_soft')
+
+            def read_batch_soft(self, reqs):
+                self.soft_calls.append(tuple(reqs))
+                if self.fail_mode == 'fatal_anchor':
+                    self.packet_id = None
+                    raise PacketAnchorChanged(1, 'owner_anchor_mismatch')
+                if self.fail_mode == 'fatal_conn':
+                    self.connection_failed = True
+                    raise NativeReadError('collector_connection_failed')
+                if self.fail_mode == 'soft_anchor':
+                    raise PacketAnchorChanged(1, 'soft_retry')
+                if self.fail_mode == 'soft_err':
+                    raise NativeReadError('range_not_readable')
+                return ((True, b'ABCD'), (False, 'owner_anchor_mismatch'), (True, b'EFGH'))
+
+            def read(self, *req):
+                self.reads.append(req)
+                if req == k2:
+                    raise NativeReadError('range_not_readable')
+                return b'ABCD'
+
+        ok_sess = _SoftSess()
+        self.assertEqual(exec_read_batch_optional(ok_sess, [k1, k2, k3]), [b'ABCD', None, b'EFGH'])
+        self.assertEqual(len(ok_sess.soft_calls), 1)
+        self.assertEqual(ok_sess.reads, [])
+
+        for mode in ('soft_anchor', 'soft_err'):
+            fb_sess = _SoftSess(mode)
+            self.assertEqual(exec_read_batch_optional(fb_sess, [k1, k2, k3]), [b'ABCD', None, b'ABCD'])
+            self.assertEqual(fb_sess.reads, [k1, k2, k3])
+
+        fatal_anchor = _SoftSess('fatal_anchor')
+        with self.assertRaises(PacketAnchorChanged):
+            exec_read_batch_optional(fatal_anchor, [k1, k2, k3])
+        self.assertEqual(fatal_anchor.reads, [])
+
+        fatal_conn = _SoftSess('fatal_conn')
+        with self.assertRaises(NativeReadError):
+            exec_read_batch_optional(fatal_conn, [k1, k2, k3])
+        self.assertEqual(fatal_conn.reads, [])
+
 
 if __name__ == '__main__':
     unittest.main()

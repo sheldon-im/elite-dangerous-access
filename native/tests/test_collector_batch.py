@@ -631,6 +631,117 @@ class CollectorBatchProtocolTests(unittest.TestCase):
             self.assertFalse(sess.connection_failed)
             self.assertIsNone(sess.packet_id)
 
+            # Fast-mode recovery for chase_backlink_mismatch, chase_index_out_of_bounds, bundle_binding_overflow
+            sess.begin(4, 5000, fast=True)
+            with self.assertRaises(PacketAnchorChanged) as ctx_bl:
+                sess.chase(
+                    start_kind='heap',
+                    start_addr=graph['chase_head'],
+                    owner_slot=graph['chase_slot'],
+                    expected_owner=graph['chase_head'],
+                    span=64,
+                    max_hops=1,
+                    soft=False,
+                    steps=[{
+                        'next_off': 0xFFFFFFFF,
+                        'span': 64,
+                        'backlink_off': 0x18,
+                        'backlink_mode': 'explicit_addr',
+                        'backlink_addr': 0x1234,
+                        'captures': [],
+                    }],
+                )
+            self.assertEqual(ctx_bl.exception.reason, 'chase_backlink_mismatch')
+            self.assertFalse(sess.connection_failed)
+            self.assertIsNone(sess.packet_id)
+
+            sess.begin(4, 5000, fast=True)
+            with self.assertRaises(PacketAnchorChanged) as ctx_idx:
+                sess.chase(
+                    start_kind='heap',
+                    start_addr=graph['chase_head'],
+                    owner_slot=graph['chase_slot'],
+                    expected_owner=graph['chase_head'],
+                    span=64,
+                    max_hops=2,
+                    soft=False,
+                    steps=[
+                        {'next_off': 0x10, 'span': 64, 'captures': [(0x28, 8)]},
+                        {'next_off': 0x0, 'span': 16, 'index_scale': 8, 'captures': []},
+                    ],
+                )
+            self.assertEqual(ctx_idx.exception.reason, 'chase_index_out_of_bounds')
+            self.assertFalse(sess.connection_failed)
+            self.assertIsNone(sess.packet_id)
+
+            with self.assertRaises(PacketAnchorChanged) as ctx_ovf:
+                sess.bundle(
+                    4,
+                    5000,
+                    [
+                        {'op': 'read', 'address': graph['chase_head'] + 0x20, 'size': 8,
+                         'owner_slot': graph['chase_slot'], 'expected_owner': graph['chase_head'], 'span': 64},
+                        {'op': 'read',
+                         'address': {'ref_op': 0, 'ref_item': 0, 'byte_off': 0, 'add': -1},
+                         'size': 4,
+                         'owner_slot': graph['chase_slot'], 'expected_owner': graph['chase_head'], 'span': 64},
+                    ],
+                    fast=True,
+                )
+            self.assertEqual(ctx_ovf.exception.reason, 'bundle_binding_overflow')
+            self.assertFalse(sess.connection_failed)
+            self.assertIsNone(sess.packet_id)
+
+            # Soft chase ending on null_ptr / stop_addr / unvalidated pointer must NOT anchor the terminal next slot
+            sess.begin(4, 5000, fast=True)
+            ch_null = sess.chase(
+                start_kind='heap',
+                start_addr=graph['chase_head'] + 11 * 64,
+                owner_slot=graph['chase_slot'],
+                expected_owner=graph['chase_head'],
+                span=12 * 64,
+                max_hops=2,
+                soft=True,
+                steps=[{'next_off': 0x10, 'span': 64, 'captures': []}],
+            )
+            self.assertEqual(ch_null['stop_reason'], 'null_ptr')
+            end_null = sess.end_retry()
+            self.assertTrue(end_null['validated'])
+            self.assertEqual(end_null['anchors'], 1)
+
+            sess.begin(4, 5000, fast=True)
+            ch_stop = sess.chase(
+                start_kind='heap',
+                start_addr=graph['chase_head'],
+                owner_slot=graph['chase_slot'],
+                expected_owner=graph['chase_head'],
+                span=64,
+                max_hops=2,
+                stop_addr=graph['chase_head'] + 64,
+                soft=True,
+                steps=[{'next_off': 0x10, 'span': 64, 'captures': []}],
+            )
+            self.assertEqual(ch_stop['stop_reason'], 'stop_addr')
+            end_stop = sess.end_retry()
+            self.assertTrue(end_stop['validated'])
+            self.assertEqual(end_stop['anchors'], 1)
+
+            sess.begin(4, 5000, fast=True)
+            ch_bad = sess.chase(
+                start_kind='heap',
+                start_addr=graph['chase_head'] + 64,
+                owner_slot=graph['chase_slot'],
+                expected_owner=graph['chase_head'],
+                span=128,
+                max_hops=2,
+                soft=True,
+                steps=[{'next_off': 0x20, 'span': 64, 'captures': []}],
+            )
+            self.assertEqual(ch_bad['stop_reason'], 'read_error')
+            end_bad = sess.end_retry()
+            self.assertTrue(end_bad['validated'])
+            self.assertEqual(end_bad['anchors'], 1)
+
 
 class ModuleWatchReadsBatchRegressionTests(unittest.TestCase):
     def test_read_heap_values_and_recheck_preserve_batch_order(self):
