@@ -59,9 +59,8 @@ DIVE_WINDOW_PRIORITY = 100
 OC_HOLD_LEVEL_MAX_ALT_M = OC_BAND_FALLBACK_MAX_ALT_M
 DRP_OVERSPEED_MIN_ALT_M = 25_000.0
 DRP_OVERSPEED_MAX_ALT_M = 45_000.0
-DRP_OVERSPEED_HIGH_KMS = 3.2
-DRP_OVERSPEED_LOW_ALT_M = 36_000.0
-DRP_OVERSPEED_LOW_KMS = 2.6
+DRP_OVERSPEED_LOW_ALT_KMS = 3.2
+DRP_OVERSPEED_HIGH_ALT_KMS = 5.5
 LOCK_RATIO_NEAR_THRESHOLD = 0.75
 LOCK_RATIO_AXIS_THRESHOLD = 0.80
 LOCK_RATIO_AXIS_LOW = 0.65
@@ -79,6 +78,18 @@ class PlanetaryCueResult:
     hold_level: bool = False
     target_pitch_deg: float = 0.0
     pitch_band: tuple[float, float] | None = None
+
+
+def drp_overspeed_limit_kms(altitude_m: float) -> float:
+    """Return the continuous linear Orbital Cruise DRP overspeed cap (km/s) at ``altitude_m``."""
+    alt_m = float(altitude_m)
+    if not math.isfinite(alt_m):
+        return DRP_OVERSPEED_HIGH_ALT_KMS
+    span_m = DRP_OVERSPEED_MAX_ALT_M - DRP_OVERSPEED_MIN_ALT_M
+    if span_m <= 0.0:
+        return DRP_OVERSPEED_HIGH_ALT_KMS
+    frac = max(0.0, min(1.0, (alt_m - DRP_OVERSPEED_MIN_ALT_M) / span_m))
+    return DRP_OVERSPEED_LOW_ALT_KMS + frac * (DRP_OVERSPEED_HIGH_ALT_KMS - DRP_OVERSPEED_LOW_ALT_KMS)
 
 
 def parse_normal_speed_ms(speed_text: str | None) -> float | None:
@@ -745,10 +756,9 @@ class PlanetaryFlightMonitor:
             # DRP overspeed guard before dropping out of Orbital Cruise
             sc_speed_kms = parse_speed_kms(getattr(hud_snap, 'speed_text', None)) if hud_snap is not None else None
             if (sc_speed_kms is not None and alt_m is not None
-                    and DRP_OVERSPEED_MIN_ALT_M <= alt_m <= DRP_OVERSPEED_MAX_ALT_M
+                    and 0.0 < alt_m <= DRP_OVERSPEED_MAX_ALT_M
                     and pitch_deg is not None and pitch_deg <= -10.0
-                    and (sc_speed_kms > DRP_OVERSPEED_HIGH_KMS
-                         or (alt_m <= DRP_OVERSPEED_LOW_ALT_M and sc_speed_kms > DRP_OVERSPEED_LOW_KMS))
+                    and sc_speed_kms > drp_overspeed_limit_kms(alt_m)
                     and (now - self._last_drp_overspeed_at) >= 8.0):
                 self._last_drp_overspeed_at = now
                 alerts.append((

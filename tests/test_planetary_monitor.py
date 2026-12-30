@@ -1154,51 +1154,84 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
                 )
                 self.assertTrue(any(k == 'planet:glide_prep' for _, _, k in r_rearm.alerts))
 
-                # DRP overspeed guard: high speed in 25..45km nose-down Orbital Cruise
+                # DRP overspeed guard: continuous linear envelope across 25..45km nose-down Orbital Cruise
+                from elite_access.planetary_monitor import drp_overspeed_limit_kms
+
+                self.assertAlmostEqual(drp_overspeed_limit_kms(20_000.0), 3.2)
+                self.assertAlmostEqual(drp_overspeed_limit_kms(25_000.0), 3.2)
+                self.assertAlmostEqual(drp_overspeed_limit_kms(31_000.0), 3.89)
+                self.assertAlmostEqual(drp_overspeed_limit_kms(36_000.0), 4.465)
+                self.assertAlmostEqual(drp_overspeed_limit_kms(45_000.0), 5.5)
+                self.assertAlmostEqual(drp_overspeed_limit_kms(55_000.0), 5.5)
+
                 r_hi_alt = mon.update(
                     _orb(pitch=-35.0), body_name='EQ Pegasi B 2', altitude_m=55_000.0,
-                    supercruise=True, hud_snap=_hud(cruise_dist='100km', speed='3.60km/s'),
+                    supercruise=True, hud_snap=_hud(cruise_dist='100km', speed='5.80km/s'),
                     compass_snap=_cmp(in_front=True, el=-35.0), now_mono=30.0,
                 )
                 self.assertFalse(any(k == 'planet:drp_overspeed' for _, _, k in r_hi_alt.alerts))
 
                 r_lvl = mon.update(
                     _orb(pitch=0.0), body_name='EQ Pegasi B 2', altitude_m=38_000.0,
-                    supercruise=True, hud_snap=_hud(cruise_dist='70km', speed='3.60km/s'),
+                    supercruise=True, hud_snap=_hud(cruise_dist='70km', speed='5.20km/s'),
                     compass_snap=_cmp(in_front=True, el=-35.0), now_mono=31.0,
                 )
                 self.assertFalse(any(k == 'planet:drp_overspeed' for _, _, k in r_lvl.alerts))
 
-                r_safe_spd = mon.update(
-                    _orb(pitch=-35.0), body_name='EQ Pegasi B 2', altitude_m=38_000.0,
-                    supercruise=True, hud_snap=_hud(cruise_dist='70km', speed='2.40km/s'),
-                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=32.0,
-                )
-                self.assertFalse(any(k == 'planet:drp_overspeed' for _, _, k in r_safe_spd.alerts))
+                # Real flight-log normal glide entries must NOT trigger false alarms
+                for t_off, alt_m, spd_s in (
+                    (32.0, 45_000.0, '3.46km/s'),
+                    (33.0, 36_000.0, '2.71km/s'),
+                    (34.0, 31_000.0, '2.72km/s'),
+                ):
+                    r_safe = mon.update(
+                        _orb(pitch=-35.0), body_name='EQ Pegasi B 2', altitude_m=alt_m,
+                        supercruise=True, hud_snap=_hud(cruise_dist='70km', speed=spd_s),
+                        compass_snap=_cmp(in_front=True, el=-35.0), now_mono=t_off,
+                    )
+                    self.assertFalse(
+                        any(k == 'planet:drp_overspeed' for _, _, k in r_safe.alerts),
+                        msg=f'Unexpected drp_overspeed at alt={alt_m} speed={spd_s}',
+                    )
 
+                # Genuine overspeed at 38km @ 5.20km/s (> 4.695km/s) fires CRITICAL alert
                 r_fast = mon.update(
                     _orb(pitch=-35.0), body_name='EQ Pegasi B 2', altitude_m=38_000.0,
-                    supercruise=True, hud_snap=_hud(cruise_dist='70km', speed='3.60km/s'),
-                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=33.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='70km', speed='5.20km/s'),
+                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=35.0,
                 )
                 ov_alerts = [(t, p, k) for t, p, k in r_fast.alerts if k == 'planet:drp_overspeed']
                 self.assertEqual(len(ov_alerts), 1)
                 self.assertEqual(ov_alerts[0][0], over_phrase)
                 self.assertEqual(ov_alerts[0][1], CRITICAL)
 
-                # Lower band (<= 36km, > 2.6km/s) after cooldown
+                # Genuine overspeed at 28km @ 3.80km/s (> 3.545km/s) after 8.0s cooldown
                 r_low_fast = mon.update(
-                    _orb(pitch=-35.0), body_name='EQ Pegasi B 2', altitude_m=34_000.0,
-                    supercruise=True, hud_snap=_hud(cruise_dist='60km', speed='2.80km/s'),
-                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=42.0,
+                    _orb(pitch=-35.0), body_name='EQ Pegasi B 2', altitude_m=28_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='60km', speed='3.80km/s'),
+                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=44.0,
                 )
-                self.assertTrue(any(k == 'planet:drp_overspeed' for _, _, k in r_low_fast.alerts))
+                low_alerts = [(t, p, k) for t, p, k in r_low_fast.alerts if k == 'planet:drp_overspeed']
+                self.assertEqual(len(low_alerts), 1)
+                self.assertEqual(low_alerts[0][0], over_phrase)
+                self.assertEqual(low_alerts[0][1], CRITICAL)
+
+                # Genuine overspeed on small-body low-altitude DRP: 20km @ 3.25km/s (> 3.20km/s)
+                r_sub25_fast = mon.update(
+                    _orb(pitch=-35.0), body_name='EQ Pegasi B 2', altitude_m=20_000.0,
+                    supercruise=True, hud_snap=_hud(cruise_dist='45km', speed='3.25km/s'),
+                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=53.0,
+                )
+                sub25_alerts = [(t, p, k) for t, p, k in r_sub25_fast.alerts if k == 'planet:drp_overspeed']
+                self.assertEqual(len(sub25_alerts), 1)
+                self.assertEqual(sub25_alerts[0][0], over_phrase)
+                self.assertEqual(sub25_alerts[0][1], CRITICAL)
 
                 # Must NOT fire in Glide mode
                 r_glide = mon.update(
                     _orb(pitch=-35.0), body_name='EQ Pegasi B 2', altitude_m=30_000.0,
-                    supercruise=False, glide_mode=True, hud_snap=_hud(cruise_dist='50km', speed='3.60km/s'),
-                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=52.0,
+                    supercruise=False, glide_mode=True, hud_snap=_hud(cruise_dist='50km', speed='5.20km/s'),
+                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=62.0,
                 )
                 self.assertFalse(any(k == 'planet:drp_overspeed' for _, _, k in r_glide.alerts))
 
