@@ -924,7 +924,7 @@ class EnhancedBeaconSyncMixin:
                 self._last_celestial_speech_key = None
 
             ring_mon = self.ring_speech_monitor = getattr(self, 'ring_speech_monitor', None) or RingSpeechMonitor()
-            ring_active = bool(
+            ring_nav_allowed = bool(
                 beacon_live
                 and not preserve_escape_vec
                 and not auto_pilot_pauses_beacon
@@ -932,16 +932,23 @@ class EnhancedBeaconSyncMixin:
                 and int(getattr(safety_dec, 'tier', 0) or 0) < 3
                 and not getattr(safety_dec, 'override_beacon_target', False)
                 and not getattr(safety_dec, 'bypass_active', False)
+            )
+            ring_active = bool(
+                ring_nav_allowed
                 and (
                     solution.detour_kind == 'ring_approach'
                     or (solution.detour_kind is None and getattr(solution, 'ring_stage', None) == 'direct' and solution.path_just_cleared)
+                    or ring_mon.has_pending_transition
                 )
             )
             ring_can_speak = bool(enqueue_speech and cockpit_clear and not suppress_whispers and not post_jump_speech_quiet)
             if not ring_active:
                 ring_mon.reset()
-            elif ring_can_speak and eq is not None and (ring_cue := ring_mon.update(solution, verbosity=verbosity, now_mono=now_m)) is not None:
-                eq.put(ring_cue)
+            elif ring_can_speak and eq is not None:
+                if (ring_cue := ring_mon.update(solution, verbosity=verbosity, now_mono=now_m, can_speak=True)) is not None:
+                    eq.put(ring_cue)
+            else:
+                ring_mon.update(solution, verbosity=verbosity, now_mono=now_m, can_speak=False)
 
             orbital_dive_horizontal_countdown = bool(
                 not glide_now

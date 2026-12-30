@@ -2095,6 +2095,25 @@ class ShipStateHubEnhancedBeaconTests(unittest.TestCase):
                     w_bp._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=False)
                     self.assertFalse(w_bp.ring_speech_monitor._was_leading)
 
+                    # Regression: if path_just_cleared=True occurs on a non-speaking tick
+                    # (enqueue_speech=False, e.g. hotkey or suppress_speech), the next
+                    # speaking tick must still deliver ring:path_clear instead of swallowing it.
+                    w_qc = _make_worker(fake_now)
+                    w_qc._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    self.assertTrue(any(str(i[2]) == 'ring:around' for i in w_qc._drain()))
+                    fake_now[0] += 0.2
+                    w_qc._evaluate_enhanced_beacon(compass_snap=clear_cmp, enqueue_speech=True)
+                    w_qc._drain()
+                    fake_now[0] += 1.2
+                    sol_qc = w_qc._evaluate_enhanced_beacon(compass_snap=clear_cmp, enqueue_speech=False)
+                    self.assertTrue(sol_qc.path_just_cleared)
+                    fake_now[0] += 0.1
+                    w_qc._evaluate_enhanced_beacon(compass_snap=clear_cmp, enqueue_speech=True)
+                    clr_after = [i for i in w_qc._drain() if str(i[2]) == 'ring:path_clear']
+                    self.assertEqual(len(clr_after), 1)
+                    self.assertIn(clear_kw, clr_after[0][0])
+                    self.assertFalse(w_qc.ring_speech_monitor._was_leading)
+
 
 if __name__ == '__main__':
     unittest.main()

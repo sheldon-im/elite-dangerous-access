@@ -112,6 +112,13 @@ class RingSpeechMonitor:
         self._last_stage: str | None = None
         self._last_ring_key: str = ''
         self._last_spoke_mono: float = -1e9
+        self._pending_detour_entered: bool = False
+        self._pending_path_clear: bool = False
+        self._pending_clear_ring_name: str | None = None
+
+    @property
+    def has_pending_transition(self) -> bool:
+        return bool(self._pending_detour_entered or self._pending_path_clear)
 
     def update(
         self,
@@ -120,6 +127,7 @@ class RingSpeechMonitor:
         verbosity: str = 'normal',
         now_mono: float | None = None,
         lang: str | None = None,
+        can_speak: bool = True,
     ) -> tuple[str, int, str] | None:
         """Process one ring-guidance tick; return throttled ``(text, priority, key)`` or ``None``."""
         now = time.monotonic() if now_mono is None else float(now_mono)
@@ -133,49 +141,77 @@ class RingSpeechMonitor:
         path_cleared = bool(getattr(step_or_solution, 'path_just_cleared', False))
         detour_entered = bool(getattr(step_or_solution, 'detour_entered', False))
 
-        if stage == 'direct' or path_cleared:
-            if path_cleared and self._was_leading:
+        if stage in ('around', 'away') and not path_cleared:
+            self._pending_path_clear = False
+            self._pending_clear_ring_name = None
+            if not can_speak:
+                if detour_entered:
+                    self._pending_detour_entered = True
+                return None
+
+            effective_detour_entered = detour_entered or self._pending_detour_entered
+            self._pending_detour_entered = False
+            same_state = self._was_leading and self._last_stage == stage and self._last_ring_key == ring_key
+            if same_state:
+                return None
+
+            elapsed = now - self._last_spoke_mono
+            if self._was_leading:
+                if stage == 'away':
+                    if elapsed < self._transition_gap_s:
+                        return None
+                elif elapsed < self._cooldown_s:
+                    return None
+            elif not effective_detour_entered and elapsed < self._transition_gap_s:
+                return None
+
+            if verbosity == 'quiet' and stage == 'around' and not effective_detour_entered:
+                return None
+
+            txt = format_ring_guidance_text(step_or_solution, concise=(verbosity == 'quiet'), lang=lang)
+            if not txt:
+                return None
+
+            self._was_leading = True
+            self._last_stage = stage
+            self._last_ring_key = ring_key
+            self._last_spoke_mono = now
+            prio = 70 if stage == 'away' else 66
+            return (txt, prio, f'ring:{stage}')
+
+        if stage == 'direct' or path_cleared or self._pending_path_clear:
+            self._pending_detour_entered = False
+            if not can_speak:
+                if path_cleared and self._was_leading:
+                    self._pending_path_clear = True
+                    self._pending_clear_ring_name = ring_name
+                elif not self._pending_path_clear:
+                    self._was_leading = False
+                    self._last_stage = stage
+                return None
+
+            effective_path_cleared = path_cleared or self._pending_path_clear
+            use_ring_name = ring_name or self._pending_clear_ring_name
+            self._pending_path_clear = False
+            self._pending_clear_ring_name = None
+            if effective_path_cleared and self._was_leading:
                 self._was_leading = False
                 self._last_stage = 'direct'
-                self._last_ring_key = ring_key
+                self._last_ring_key = (use_ring_name or '').strip().casefold()
                 self._last_spoke_mono = now
-                txt = format_ring_guidance_text(step_or_solution, concise=True, lang=lang)
+                txt = format_ring_guidance_cue('path_clear', ring_name=use_ring_name, lang=lang)
                 if txt:
                     return (txt, 60, 'ring:path_clear')
             self._was_leading = False
             self._last_stage = stage
             return None
 
-        if stage not in ('around', 'away'):
+        self._pending_detour_entered = False
+        if not can_speak:
             return None
-
-        same_state = self._was_leading and self._last_stage == stage and self._last_ring_key == ring_key
-        if same_state:
-            return None
-
-        elapsed = now - self._last_spoke_mono
-        if self._was_leading:
-            if stage == 'away':
-                if elapsed < self._transition_gap_s:
-                    return None
-            elif elapsed < self._cooldown_s:
-                return None
-        elif not detour_entered and elapsed < self._transition_gap_s:
-            return None
-
-        if verbosity == 'quiet' and stage == 'around' and not detour_entered:
-            return None
-
-        txt = format_ring_guidance_text(step_or_solution, concise=(verbosity == 'quiet'), lang=lang)
-        if not txt:
-            return None
-
-        self._was_leading = True
+        self._was_leading = False
         self._last_stage = stage
-        self._last_ring_key = ring_key
-        self._last_spoke_mono = now
-        prio = 70 if stage == 'away' else 66
-        return (txt, prio, f'ring:{stage}')
+        return None
 
 
 def apply_ring_detour_to_solution(

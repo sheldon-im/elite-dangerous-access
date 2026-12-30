@@ -682,6 +682,71 @@ class RingSpeechAndRouterPrecedenceTests(unittest.TestCase):
                 )
                 self.assertEqual(proc.stdout.strip(), 'LOADED=', proc.stdout + proc.stderr)
 
+    def test_ring_speech_monitor_latches_detour_entered_and_path_clear_across_quiet_ticks_ko_en(self) -> None:
+        from elite_access.enhanced_beacon.ring_guide import RingStep
+
+        for lang, around_tok, clear_tok in (
+            ('ko', '길을 막음', '경로 개방'),
+            ('en', 'in the way', 'Path clear'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                mon = RingSpeechMonitor(cooldown_s=4.0, transition_gap_s=1.0)
+                s_enter = RingStep(
+                    stage='around',
+                    vector_ruf=_norm3((0.4, 0.5, 0.76)),
+                    ring_name='Dromi 1 A Ring',
+                    ring_id=4,
+                    detour_entered=True,
+                )
+                s_hold = RingStep(
+                    stage='around',
+                    vector_ruf=_norm3((0.4, 0.5, 0.76)),
+                    ring_name='Dromi 1 A Ring',
+                    ring_id=4,
+                    detour_entered=False,
+                )
+                s_clear = RingStep(
+                    stage='direct',
+                    vector_ruf=(0.0, 0.0, 1.0),
+                    ring_name='Dromi 1 A Ring',
+                    ring_id=4,
+                    path_just_cleared=True,
+                )
+                s_direct = RingStep(
+                    stage='direct',
+                    vector_ruf=(0.0, 0.0, 1.0),
+                    ring_name='Dromi 1 A Ring',
+                    ring_id=4,
+                    path_just_cleared=False,
+                )
+
+                # 1. detour_entered=True on quiet tick latches through multiple quiet ticks and
+                #    delivers in quiet verbosity once can_speak becomes True.
+                self.assertIsNone(mon.update(s_enter, verbosity='quiet', now_mono=1.0, can_speak=False))
+                self.assertTrue(mon.has_pending_transition)
+                self.assertIsNone(mon.update(s_hold, verbosity='quiet', now_mono=1.2, can_speak=False))
+                self.assertTrue(mon.has_pending_transition)
+                c_enter = mon.update(s_hold, verbosity='quiet', now_mono=1.4, can_speak=True)
+                self.assertIsNotNone(c_enter)
+                assert c_enter is not None
+                self.assertEqual(c_enter[2], 'ring:around')
+                self.assertIn(around_tok, c_enter[0])
+                self.assertFalse(mon.has_pending_transition)
+
+                # 2. path_just_cleared=True on quiet tick latches across subsequent quiet direct ticks
+                #    and delivers ring:path_clear once can_speak becomes True.
+                self.assertIsNone(mon.update(s_clear, verbosity='quiet', now_mono=2.0, can_speak=False))
+                self.assertTrue(mon.has_pending_transition)
+                self.assertIsNone(mon.update(s_direct, verbosity='quiet', now_mono=2.2, can_speak=False))
+                self.assertTrue(mon.has_pending_transition)
+                c_clear = mon.update(s_direct, verbosity='quiet', now_mono=2.4, can_speak=True)
+                self.assertIsNotNone(c_clear)
+                assert c_clear is not None
+                self.assertEqual(c_clear[2], 'ring:path_clear')
+                self.assertIn(clear_tok, c_clear[0])
+                self.assertFalse(mon.has_pending_transition)
+                self.assertFalse(mon._was_leading)
+
 
 if __name__ == '__main__':
     unittest.main()
