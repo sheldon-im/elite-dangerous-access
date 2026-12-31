@@ -63,7 +63,10 @@ class HumanoidScaleformTests(unittest.TestCase):
     def test_odyssey_apps_registered_in_root_priority_and_non_ui_hud(self) -> None:
         self.assertIn('HumanoidBoardingPanelApp', ROOT_PRIORITY)
         self.assertIn('HumanoidDialogueApp', ROOT_PRIORITY)
-        for hud_app in ('HumanoidHUDApp', 'HumanoidMarkersApp', 'HumanoidARApp', 'HumanoidSubtitlesApp'):
+        self.assertIn('HumanoidHUDApp', ROOT_PRIORITY)
+        self.assertEqual(ROOT_PRIORITY['HumanoidHUDApp'][1], 'humanoid_hud_overlay')
+        self.assertNotIn('HumanoidHUDApp', NON_UI_HUD_APPS)
+        for hud_app in ('HumanoidMarkersApp', 'HumanoidARApp', 'HumanoidSubtitlesApp'):
             self.assertIn(hud_app, NON_UI_HUD_APPS)
 
     def test_extract_humanoid_markers_interaction_and_vendor(self) -> None:

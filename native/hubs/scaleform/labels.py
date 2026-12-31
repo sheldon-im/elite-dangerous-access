@@ -98,6 +98,7 @@ ROOT_PRIORITY: Mapping[str, tuple[int, str, str]] = MappingProxyType({
     'ChatWindow2App': (3, 'chat_overlay', 'Chat Window'),
     'RolePanel3App': (3, 'cockpit_panel', 'Role Panel'),
     'Elite4CockpitServicesPanelApp': (4, 'station_menu', 'Station Menu'),
+    'HumanoidHUDApp': (4, 'humanoid_hud_overlay', 'Insight Hub'),
 })
 
 # Verified non-interactive HUD, background, loading, and ambient overlays from harvested ABCs.
@@ -138,7 +139,6 @@ NON_UI_HUD_APPS: frozenset[str] = frozenset({
     'ProvingGroundsIntroApp',
     'ProvingGroundsLoadingScreenApp',
     'ProvingGroundsSplashApp',
-    'HumanoidHUDApp',
     'HumanoidMarkersApp',
     'HumanoidARApp',
     'HumanoidSubtitlesApp',

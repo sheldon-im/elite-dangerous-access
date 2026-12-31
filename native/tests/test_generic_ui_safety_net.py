@@ -44,7 +44,6 @@ _NEW_NON_UI_HUD_APPS: tuple[str, ...] = (
     'ProvingGroundsIntroApp',
     'ProvingGroundsLoadingScreenApp',
     'ProvingGroundsSplashApp',
-    'HumanoidHUDApp',
     'HumanoidMarkersApp',
     'HumanoidARApp',
     'HumanoidSubtitlesApp',
@@ -217,12 +216,15 @@ def _make_graph(sess: _SyntheticSession) -> DiscoveryPacket:
 
 
 class TestLabelsNonUiHudAppsAndLegacyContracts(unittest.TestCase):
-    def test_18_new_non_ui_hud_apps_added_and_legacy_maps_preserved(self) -> None:
-        self.assertGreaterEqual(len(NON_UI_HUD_APPS), 40)
+    def test_17_new_non_ui_hud_apps_added_and_legacy_maps_preserved(self) -> None:
+        self.assertGreaterEqual(len(NON_UI_HUD_APPS), 39)
         for cls in _NEW_NON_UI_HUD_APPS:
             with self.subTest(cls=cls):
                 self.assertIn(cls, NON_UI_HUD_APPS)
                 self.assertNotIn(cls, ROOT_PRIORITY)
+
+        self.assertEqual(ROOT_PRIORITY['HumanoidHUDApp'], (4, 'humanoid_hud_overlay', 'Insight Hub'))
+        self.assertNotIn('HumanoidHUDApp', NON_UI_HUD_APPS)
 
         self.assertEqual(set(GUI_FOCUS_TO_ROOT.keys()), {1, 2, 3, 4, 5, 6, 7, 8, 11})
         self.assertNotIn(9, GUI_FOCUS_TO_ROOT)
@@ -493,6 +495,17 @@ class TestConditionalGenericUiRootSelect(unittest.TestCase):
                         {0x1000: (hud_cls, True, False, True)},
                         gui_focus=gf,
                         live_focus_by_cls={hud_cls: hit},
+                    )
+                    self.assertIsNone(chosen)
+
+        # HumanoidHUDApp with no visible wheel fails closed across all gui_focus values.
+        with patch('native.hubs.scaleform.root_select.extract_humanoid_wheel_focus', return_value=None):
+            for gf in (None, 0, 1, 2, 5, 6, 9, 10, 11):
+                with self.subTest(humanoid_hud_closed_gf=gf):
+                    chosen, _io, _p = self._run_root_select(
+                        {0x1000: ('HumanoidHUDApp', True, False, True)},
+                        gui_focus=gf,
+                        live_focus_by_cls={'HumanoidHUDApp': hit},
                     )
                     self.assertIsNone(chosen)
 
