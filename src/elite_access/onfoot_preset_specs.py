@@ -282,6 +282,21 @@ def build_onfoot_preset_specs(spec_cls):
             label_en='On-Foot Aim / Zoom',
         ),
         spec_cls(
+            'HumanoidUtilityWheelCycleMode', 'Key_K', '도보 아이템 휠 모드 전환 (마우스2 대체)', 'K',
+            preserve_primary_as_secondary=True, context='on_foot',
+            label_en='On-Foot Utility Wheel Cycle Mode',
+        ),
+        spec_cls(
+            'HumanoidSelectPreviousWeaponButton', 'Key_LeftBracket', '도보 이전 무기 선택 (마우스 휠 대체)', '[',
+            preserve_primary_as_secondary=True, context='on_foot',
+            label_en='On-Foot Previous Weapon',
+        ),
+        spec_cls(
+            'HumanoidSelectNextWeaponButton', 'Key_RightBracket', '도보 다음 무기 선택 (마우스 휠 대체)', ']',
+            preserve_primary_as_secondary=True, context='on_foot',
+            label_en='On-Foot Next Weapon',
+        ),
+        spec_cls(
             'HumanoidToggleShieldBoosterModuleButton', 'Key_4', '도보 실드 부스터 (보조 화살표 해제)', '4',
             clear_secondary=True, context='on_foot',
             label_en='On-Foot Shield Booster (clears Left Arrow secondary)',

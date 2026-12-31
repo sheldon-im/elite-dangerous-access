@@ -1,6 +1,6 @@
 """Proactive clearance-weighted A* + Pure Pursuit router over live fPhysics 2.5D heightfields.
 
-Routes blind players down the dead center of Hangar staircases, doorways, crates, ship
+Routes players down the dead center of Hangar staircases, doorways, crates, ship
 bellies, and landing-gear aisles for any ship and any hangar without hardcoded geometry,
 and supplies slope-following forward/left/right clearance probes for the 1D Lead-Guide beacon.
 """

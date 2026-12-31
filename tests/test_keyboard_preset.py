@@ -160,6 +160,18 @@ SAMPLE_BASE_BINDS = """\ufeff<?xml version="1.0" encoding="utf-8"?>
     <Primary Device="Mouse" Key="Mouse_2" />
     <Secondary Device="{NoDevice}" Key="" />
   </HumanoidZoomButton>
+  <HumanoidUtilityWheelCycleMode>
+    <Primary Device="Mouse" Key="Mouse_2" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </HumanoidUtilityWheelCycleMode>
+  <HumanoidSelectNextWeaponButton>
+    <Primary Device="Mouse" Key="Neg_Mouse_ZAxis" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </HumanoidSelectNextWeaponButton>
+  <HumanoidSelectPreviousWeaponButton>
+    <Primary Device="Mouse" Key="Pos_Mouse_ZAxis" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </HumanoidSelectPreviousWeaponButton>
   <HumanoidToggleShieldBoosterModuleButton>
     <Primary Device="Keyboard" Key="Key_4" />
     <Secondary Device="Keyboard" Key="Key_LeftArrow" />
@@ -627,6 +639,8 @@ class KeyboardPresetTests(unittest.TestCase):
             self.assertNotIn('Ctrl + Home', txt)
             self.assertIn('Vernier', txt)
             self.assertIn('60 Hz', txt)
+            self.assertIn('모드 전환 K' if lang == 'ko' else 'cycle mode K', txt)
+            self.assertIn('[ / ]', txt)
 
     def test_read_bindings_extracts_on_foot_mouse_look_metadata(self) -> None:
         from elite_access.environment import read_bindings
@@ -658,6 +672,12 @@ class KeyboardPresetTests(unittest.TestCase):
         self.assertEqual(on_foot['HumanoidItemWheelButton'][0]['key'], 'Key_I')
         self.assertEqual(len(on_foot['HumanoidItemWheelButton']), 1)
         self.assertEqual(on_foot['HumanoidZoomButton'][0]['key'], 'Key_O')
+        self.assertEqual(on_foot['HumanoidUtilityWheelCycleMode'][0]['key'], 'Key_K')
+        self.assertEqual(on_foot['HumanoidSelectPreviousWeaponButton'][0]['key'], 'Key_LeftBracket')
+        self.assertEqual(on_foot['HumanoidSelectNextWeaponButton'][0]['key'], 'Key_RightBracket')
+        self.assertEqual(self._slots(xml_root, 'HumanoidUtilityWheelCycleMode')[1][:2], ('Mouse', 'Mouse_2'))
+        self.assertEqual(self._slots(xml_root, 'HumanoidSelectPreviousWeaponButton')[1][:2], ('Mouse', 'Pos_Mouse_ZAxis'))
+        self.assertEqual(self._slots(xml_root, 'HumanoidSelectNextWeaponButton')[1][:2], ('Mouse', 'Neg_Mouse_ZAxis'))
         self.assertEqual(on_foot['HumanoidPrimaryFireButton'][0]['key'], 'Key_RightControl')
         self.assertEqual(len(on_foot['HumanoidToggleJumpAssistModuleButton']), 1)
 

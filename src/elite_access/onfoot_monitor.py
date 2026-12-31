@@ -367,7 +367,7 @@ class OnFootMonitor:
         cam_yaw_dps: float = 0.0,
         lang: str | None = None,
     ) -> str:
-        """Guide final 4.5m horizontal/vertical alignment so blind players lock onto [E] quickly."""
+        """Guide final 4.5m horizontal/vertical alignment so players lock onto [E] quickly."""
         if abs(float(cam_yaw_dps)) > 15.0:
             return ''
         if tracked_target is None or snapshot.pose is None:

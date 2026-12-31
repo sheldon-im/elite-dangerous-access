@@ -1,7 +1,7 @@
 """Automatic forward-facing elevator exit guide and lead-guide clearance helper.
 
 After riding an Express Lift / Turbolift (Hangar <-> Concourse, Fleet Carrier, or
-same-zone multi-deck lift), blind players often arrive facing the elevator side
+same-zone multi-deck lift), players often arrive facing the elevator side
 or back wall. ``ElevatorExitGuide`` detects the arrival, locates the open doorway
 using live 3D geometry (Detour NavMesh -> HangarFrame -> PhysicsNavGrid -> interior
 targets), temporarily guides the 1D Lead-Guide beacon ~3.8m straight outside the
