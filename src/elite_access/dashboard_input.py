@@ -131,6 +131,7 @@ class DashboardKeyGate:
         self._map_focus_block_up: bool = False
         self._map_focus_block_down: bool = False
         self._map_focus_block_right: bool = False
+        self._map_focus_reenter_down: bool = False
         self._map_focus_up_vks: frozenset[int] = frozenset({VK_UP})
         self._map_focus_down_vks: frozenset[int] = frozenset({VK_DOWN})
         self._map_focus_left_vks: frozenset[int] = frozenset({VK_LEFT})
@@ -224,6 +225,7 @@ class DashboardKeyGate:
                 self._map_focus_block_up = False
                 self._map_focus_block_down = False
                 self._map_focus_block_right = False
+                self._map_focus_reenter_down = False
                 self._map_focus_guard_until_mono = 0.0
                 self._boost_override_until = 0.0
             if text_input_blocked is not None:
@@ -277,6 +279,7 @@ class DashboardKeyGate:
         block_up: bool = False,
         block_down: bool = False,
         block_right: bool = False,
+        reenter_down: bool = False,
         up_vks: Iterable[int] | None = None,
         down_vks: Iterable[int] | None = None,
         left_vks: Iterable[int] | None = None,
@@ -302,11 +305,13 @@ class DashboardKeyGate:
                 self._map_focus_block_up = bool(block_up)
                 self._map_focus_block_down = bool(block_down)
                 self._map_focus_block_right = bool(block_right)
+                self._map_focus_reenter_down = bool(reenter_down)
                 self._map_focus_guard_until_mono = float(self._clock()) + max(0.05, float(ttl_s))
             else:
                 self._map_focus_block_up = False
                 self._map_focus_block_down = False
                 self._map_focus_block_right = False
+                self._map_focus_reenter_down = False
                 self._map_focus_guard_until_mono = 0.0
 
     def configure_boost_guard(
@@ -384,6 +389,7 @@ class DashboardKeyGate:
             self._map_focus_block_up = False
             self._map_focus_block_down = False
             self._map_focus_block_right = False
+            self._map_focus_reenter_down = False
             self._map_focus_guard_until_mono = 0.0
             self._held_flight_repeat_vks.clear()
             self._flight_repeat_active = False
@@ -534,6 +540,7 @@ class DashboardKeyGate:
                     self._map_focus_block_up = False
                     self._map_focus_block_down = False
                     self._map_focus_block_right = False
+                    self._map_focus_reenter_down = False
                     self._enqueue('map_zone_prev' if shift_down else 'map_zone_next')
                     return True
                 # MapUIApp edge boundary guard (fail-open after TTL or on opposite/panel-exit keys).
@@ -547,7 +554,16 @@ class DashboardKeyGate:
                                 self._enqueue('map_edge_up')
                                 return True
                             self._map_focus_block_down = False
+                            self._map_focus_reenter_down = False
                         elif vk in self._map_focus_down_vks:
+                            if self._map_focus_reenter_down:
+                                self._suppressed_vks.add(vk)
+                                self._map_focus_reenter_down = False
+                                self._map_focus_block_up = False
+                                self._map_focus_block_down = False
+                                self._map_focus_block_right = False
+                                self._enqueue('map_subpanel_enter')
+                                return True
                             if self._map_focus_block_down:
                                 self._suppressed_vks.add(vk)
                                 self._enqueue('map_edge_down')
@@ -561,15 +577,18 @@ class DashboardKeyGate:
                             self._map_focus_block_up = False
                             self._map_focus_block_down = False
                             self._map_focus_block_right = False
+                            self._map_focus_reenter_down = False
                         elif vk in self._map_focus_left_vks or vk in self._map_focus_back_vks or vk in (VK_SPACE, VK_RETURN):
                             self._map_focus_block_up = False
                             self._map_focus_block_down = False
                             self._map_focus_block_right = False
+                            self._map_focus_reenter_down = False
                     else:
                         self._map_focus_guard_active = False
                         self._map_focus_block_up = False
                         self._map_focus_block_down = False
                         self._map_focus_block_right = False
+                        self._map_focus_reenter_down = False
                 # Galaxy Map 3D keyboard navigator: 0ms disarm when player moves focus into panels/popups.
                 if (
                     self._galaxy_map_active

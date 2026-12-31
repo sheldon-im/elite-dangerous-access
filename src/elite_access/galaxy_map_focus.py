@@ -19,6 +19,7 @@ from .galaxy_map_focus_helpers import (
     format_map_zone_cue,
     format_zone_switch_result,
     resolve_map_ui_nav_bindings,
+    should_reenter_map_subpanel_on_down,
 )
 
 __all__ = (
@@ -30,6 +31,7 @@ __all__ = (
     'format_map_zone_cue',
     'format_zone_switch_result',
     'resolve_map_ui_nav_bindings',
+    'should_reenter_map_subpanel_on_down',
 )
 
 
@@ -75,6 +77,7 @@ class GalaxyMapFocusController:
         self._suppressed_delivered = False
         self._gen = 0
         self._req_seq = 0
+        self._req_mode: str = 'zone_switch'
         self._desired_target: str | None = None
         self._req_initial_zone: str | None = None
         self._req_meta: dict[str, Any] | None = None
@@ -129,6 +132,7 @@ class GalaxyMapFocusController:
                     return
                 gen = self._gen
                 req_seq = self._req_seq
+                req_mode = self._req_mode
                 init_zone = self._req_initial_zone
                 target = self._desired_target
                 meta = dict(self._req_meta) if isinstance(self._req_meta, dict) else {}
@@ -138,13 +142,17 @@ class GalaxyMapFocusController:
             if target is None:
                 continue
             try:
-                self._execute_switch(gen, req_seq, init_zone, target, meta, send_map, start_human_ns, started_ns)
+                if req_mode == 'subpanel_reentry':
+                    self._execute_subpanel_reentry(gen, meta, send_map, start_human_ns, started_ns)
+                else:
+                    self._execute_switch(gen, req_seq, init_zone, target, meta, send_map, start_human_ns, started_ns)
             except Exception:
                 deliver_err = False
                 with self._cond:
                     if gen == self._gen:
                         self._active = False
                         self._desired_target = None
+                        self._req_mode = 'zone_switch'
                         self._suppressed = False
                         self._last_status = {
                             'active': False,
@@ -172,6 +180,7 @@ class GalaxyMapFocusController:
             self._cancel.set()
             self._active = False
             self._desired_target = None
+            self._req_mode = 'zone_switch'
             self._suppressed = False
             self._last_status = {**self._last_status, 'active': False, 'last_status': 'cancelled'}
             self._cond.notify_all()
@@ -190,6 +199,7 @@ class GalaxyMapFocusController:
             self._cancel.set()
             self._active = False
             self._desired_target = None
+            self._req_mode = 'zone_switch'
             self._suppressed = False
             th = self._thread
             self._cond.notify_all()
@@ -332,7 +342,7 @@ class GalaxyMapFocusController:
         with self._cond:
             if self._closed:
                 return False
-            if self._active and self._desired_target is not None:
+            if self._active and self._desired_target is not None and self._req_mode == 'zone_switch':
                 retarget_attempted = True
                 eff_meta = meta if isinstance(meta, dict) else (self._req_meta if isinstance(self._req_meta, dict) else {})
                 top_vis = bool(eff_meta.get('top_search_visible', True))
@@ -390,7 +400,7 @@ class GalaxyMapFocusController:
         with self._cond:
             if self._closed:
                 return False
-            if self._active and self._desired_target is not None:
+            if self._active and self._desired_target is not None and self._req_mode == 'zone_switch':
                 base_zone = self._desired_target
                 target = compute_next_map_zone(
                     base_zone,
@@ -425,6 +435,7 @@ class GalaxyMapFocusController:
                     self._active = True
                     self._suppressed = True
                     self._req_seq += 1
+                    self._req_mode = 'zone_switch'
                     self._desired_target = target
                     self._req_initial_zone = cur_zone
                     self._req_meta = dict(meta)
@@ -441,6 +452,188 @@ class GalaxyMapFocusController:
             return False
         self._sync_speech_suppressed()
         return True
+
+    def start_subpanel_reentry(
+        self,
+        *,
+        snapshot: Any | None = None,
+        bindings: dict | None = None,
+    ) -> bool:
+        """Perform a verified one-shot UI_Left -> UI_Right re-entry into a MapUIApp subpanel."""
+        if not self._context_ok():
+            return False
+        if snapshot is None:
+            snapshot, _ = self._safe_read_snapshot()
+        if not should_reenter_map_subpanel_on_down(snapshot):
+            return False
+        meta = snapshot.map_focus_meta
+        nav = resolve_map_ui_nav_bindings(bindings)
+        send_map: dict[str, tuple[str, tuple[str, ...]] | None] = nav['send']
+        if not send_map.get('UI_Left') or not send_map.get('UI_Right'):
+            return False
+        start_human_ns = 0
+        if self._human_input_probe is not None:
+            try:
+                _held, start_human_ns = self._human_input_probe()
+            except Exception:
+                start_human_ns = 0
+        now_ns = int(self._clock_ns())
+        with self._cond:
+            if self._closed or self._active:
+                return False
+            self._gen += 1
+            self._cancel = threading.Event()
+            self._active = True
+            self._suppressed = True
+            self._req_seq += 1
+            self._req_mode = 'subpanel_reentry'
+            self._desired_target = 'subpanel_reentry'
+            self._req_initial_zone = 'left_menu'
+            self._req_meta = dict(meta)
+            self._req_send_map = send_map
+            self._req_start_human_ns = start_human_ns
+            self._req_started_ns = now_ns
+            self._last_status = {'active': True, 'last_target': 'subpanel_reentry', 'last_status': 'running'}
+            self._ensure_worker_locked()
+            self._cond.notify_all()
+        self._sync_speech_suppressed()
+        return True
+
+    def _execute_subpanel_reentry(
+        self,
+        gen: int,
+        meta: dict[str, Any],
+        send_map: dict[str, tuple[str, tuple[str, ...]] | None],
+        start_human_ns: int,
+        started_ns: int = 0,
+    ) -> None:
+        if started_ns <= 0:
+            started_ns = int(self._clock_ns())
+        pulses = 0
+        trace_steps: list[str] = []
+        result: MapZoneSwitchResult | None = None
+        deliver_result = False
+        init_snap, last_ts = self._safe_read_snapshot()
+        cur_ident = self._focus_identity(init_snap, meta)
+
+        def _elapsed_ms() -> int:
+            return max(0, (int(self._clock_ns()) - started_ns) // 1_000_000)
+
+        def _pulse(action: str) -> tuple[dict[str, Any] | None, Any | None, int | None, bool, bool, bool, bool]:
+            nonlocal pulses, last_ts, cur_ident
+            spec = send_map.get(action)
+            if not spec or self._is_aborted(gen, start_human_ns):
+                return None, None, last_ts, False, False, True, False
+            key, mods = spec
+            try:
+                sent = bool(self._key_sender(key, mods, self.PULSE_HOLD_S))
+            except Exception:
+                return None, None, last_ts, False, False, False, False
+            if not sent:
+                return None, None, last_ts, False, False, False, False
+            pulses += 1
+            cur_z, cur_s = meta.get('zone'), meta.get('subzone')
+            new_meta, new_snap, new_ts, saw_fresh, changed, aborted = self._wait_fresh_meta(
+                last_ts, cur_ident, gen, start_human_ns,
+            )
+            landed_z = new_meta.get('zone') if new_meta is not None else cur_z
+            landed_s = new_meta.get('subzone') if new_meta is not None else cur_s
+            trace_steps.append(f'{cur_z}/{cur_s}:{action}->{landed_z}/{landed_s}(f={int(saw_fresh)},c={int(changed)})')
+            last_ts = new_ts
+            if new_snap is not None:
+                cur_ident = self._focus_identity(new_snap, new_meta if new_meta is not None else meta)
+            return new_meta, new_snap, new_ts, saw_fresh, changed, aborted, True
+
+        with self._lock:
+            if gen == self._gen and not self._closed and not self._suppressed:
+                self._suppressed = True
+        self._sync_speech_suppressed()
+        try:
+            new_meta, _new_snap, _new_ts, saw_fresh, changed, aborted, sent_ok = _pulse('UI_Left')
+            if aborted:
+                result = MapZoneSwitchResult(
+                    'cancelled', 'subpanel_reentry', meta.get('zone'), pulses, 'aborted',
+                    silent=True, trace=tuple(trace_steps), elapsed_ms=_elapsed_ms(),
+                )
+            elif not sent_ok:
+                result = MapZoneSwitchResult(
+                    'failed', 'subpanel_reentry', meta.get('zone'), pulses, 'key_send_failed',
+                    trace=tuple(trace_steps), elapsed_ms=_elapsed_ms(),
+                )
+            elif not (
+                saw_fresh
+                and changed
+                and isinstance(new_meta, dict)
+                and new_meta.get('zone') == 'left_menu'
+                and new_meta.get('subzone') in ('left_level1', 'left_level0')
+            ):
+                landed = new_meta.get('zone') if isinstance(new_meta, dict) else meta.get('zone')
+                result = MapZoneSwitchResult(
+                    'failed', 'subpanel_reentry', landed, pulses, 'reentry_left_unconfirmed',
+                    trace=tuple(trace_steps), elapsed_ms=_elapsed_ms(),
+                )
+            else:
+                meta = new_meta
+                with self._lock:
+                    if gen == self._gen:
+                        self._req_meta = dict(new_meta)
+                new_meta2, _new_snap2, _new_ts2, _fresh2, _chg2, aborted2, sent_ok2 = _pulse('UI_Right')
+                if aborted2:
+                    result = MapZoneSwitchResult(
+                        'cancelled', 'subpanel_reentry', meta.get('zone'), pulses, 'aborted',
+                        silent=True, trace=tuple(trace_steps), elapsed_ms=_elapsed_ms(),
+                    )
+                elif not sent_ok2:
+                    result = MapZoneSwitchResult(
+                        'failed', 'subpanel_reentry', meta.get('zone'), pulses, 'key_send_failed',
+                        trace=tuple(trace_steps), elapsed_ms=_elapsed_ms(),
+                    )
+                elif (
+                    isinstance(new_meta2, dict)
+                    and new_meta2.get('zone') == 'left_menu'
+                    and new_meta2.get('subzone') == 'left_subpanel'
+                    and not new_meta2.get('container_reentry_needed')
+                ):
+                    result = MapZoneSwitchResult(
+                        'arrived', 'subpanel_reentry', new_meta2.get('zone'), pulses, 'ok',
+                        trace=tuple(trace_steps), elapsed_ms=_elapsed_ms(),
+                    )
+                else:
+                    landed = new_meta2.get('zone') if isinstance(new_meta2, dict) else meta.get('zone')
+                    result = MapZoneSwitchResult(
+                        'failed', 'subpanel_reentry', landed, pulses, 'reentry_stayed_on_container',
+                        trace=tuple(trace_steps), elapsed_ms=_elapsed_ms(),
+                    )
+
+            with self._cond:
+                if gen == self._gen:
+                    self._active = False
+                    self._desired_target = None
+                    self._req_mode = 'zone_switch'
+                    self._suppressed = False
+                    self._last_status = {
+                        'active': False,
+                        'last_target': result.target_zone,
+                        'last_status': result.status,
+                        'landed_zone': result.landed_zone,
+                        'pulses': result.pulses,
+                        'reason': result.reason,
+                        'elapsed_ms': result.elapsed_ms,
+                    }
+                    deliver_result = True
+                self._cond.notify_all()
+        finally:
+            if not deliver_result:
+                with self._cond:
+                    if gen == self._gen:
+                        self._active = False
+                        self._desired_target = None
+                        self._req_mode = 'zone_switch'
+                        self._suppressed = False
+                        self._cond.notify_all()
+            self._sync_speech_suppressed()
+        if deliver_result and result is not None:
+            self._on_complete(result)
 
     def _run_switch(
         self,
@@ -745,6 +938,7 @@ class GalaxyMapFocusController:
                     if gen == self._gen:
                         self._active = False
                         self._desired_target = None
+                        self._req_mode = 'zone_switch'
                         self._suppressed = False
                         self._last_status = {
                             'active': False,
@@ -764,6 +958,7 @@ class GalaxyMapFocusController:
                     if gen == self._gen:
                         self._active = False
                         self._desired_target = None
+                        self._req_mode = 'zone_switch'
                         self._suppressed = False
                         self._cond.notify_all()
             self._sync_speech_suppressed()

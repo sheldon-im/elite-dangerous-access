@@ -707,7 +707,7 @@ class DashboardHelpersMixin:
                 reason = self.state.get('dashboard_gate', {}).get('boost_guard_reason')
                 self.record('system', 'boost_guard_override', {'reason': reason})
                 continue
-            if cmd in ('map_zone_next', 'map_zone_prev', 'map_edge_up', 'map_edge_down', 'map_edge_right'):
+            if cmd in ('map_zone_next', 'map_zone_prev', 'map_subpanel_enter', 'map_edge_up', 'map_edge_down', 'map_edge_right'):
                 mf_fn = getattr(self, '_handle_map_focus_command', None)
                 if callable(mf_fn):
                     mf_fn(cmd)

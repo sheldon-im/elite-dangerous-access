@@ -180,7 +180,10 @@ def _peek_map_ui_context(
                 anc_obj = _safe_from_display(graph, anc_node)
                 hdr = _read_lhs_header_texts(graph, anc_obj, anc_node, cache, prefer_main=False)
                 if hdr:
-                    section_label = hdr[0]
+                    if anc_short == 'BookmarkListPanelComponent' and len(hdr) >= 2:
+                        section_label = f'{hdr[0]}, {hdr[1]}'
+                    else:
+                        section_label = hdr[0]
                 break
 
     # 4. GMRouteSettingsComponent: label Cargo Mass / FSD Boost NavSliders and local/destination buttons.
@@ -303,8 +306,19 @@ def _count_visible_bookmark_rows(
     per_child = 4
     max_rows = max(1, max_nodes // per_child)
     top_children = _visible_row_children(graph, list_node)
-    if len(top_children) == 1 and (top_children[0].get('name') or '') in ('_content', 'content'):
-        top_children = _visible_row_children(graph, top_children[0])
+    seen_wrappers: set[int] = {list_node['address']}
+    for _ in range(3):
+        if (
+            len(top_children) == 1
+            and (top_children[0].get('name') or '') in ('_content', 'content', '_itemRendererContainer')
+        ):
+            wrap_addr = top_children[0].get('address')
+            if wrap_addr is None or wrap_addr in seen_wrappers:
+                break
+            seen_wrappers.add(wrap_addr)
+            top_children = _visible_row_children(graph, top_children[0])
+        else:
+            break
     fb_count = sum(1 for ch in top_children[:max_rows] if _collect_named_texts(graph, ch, max_nodes=per_child))
     fb_truncated = len(top_children) > max_rows
     return fb_count, fb_truncated
@@ -361,7 +375,7 @@ def _peek_map_bookmark_panel_state(
     if (bm_obj is not None or bm_node is not None) and (not section_label or section_label == 'Left panel'):
         hdr = _read_lhs_header_texts(graph, bm_obj, bm_node, cache, prefer_main=False)
         if hdr:
-            section_label = hdr[0]
+            section_label = f'{hdr[0]}, {hdr[1]}' if len(hdr) >= 2 else hdr[0]
 
     can_replace = (not texts) or prefer_bookmark_summary
     if bm_obj is not None or bm_node is not None:
@@ -386,7 +400,13 @@ def _peek_map_bookmark_panel_state(
                 raw_empty, _ = _order_and_clean_texts(_collect_named_texts(graph, empty_node, max_nodes=16))
                 empty_parts.extend(p for p in raw_empty if p not in empty_parts)
             if empty_parts:
-                return section_label, (tuple(empty_parts) if can_replace else texts), description, False
+                out_texts = tuple(empty_parts) if can_replace else texts
+                out_desc = description
+                if can_replace and out_desc:
+                    norm_desc = ' '.join(out_desc.split()).casefold()
+                    if norm_desc and any(norm_desc in ' '.join(t.split()).casefold() for t in out_texts):
+                        out_desc = None
+                return section_label, out_texts, out_desc, False
 
     if list_node is None and (bm_obj is not None or bm_node is not None):
         _, list_node = _read_ref_or_child_node(graph, bm_obj, bm_node, 'bookmarkList', cache, max_depth=2)

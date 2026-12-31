@@ -5,14 +5,18 @@ import os
 import threading
 import unittest
 
-from elite_access.dashboard_input import DashboardKeyGate, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP
+from elite_access.dashboard_input import (
+    DashboardKeyGate, VK_BACK, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+)
 from elite_access.galaxy_map_focus import (
     GalaxyMapFocusController,
     MapZoneSwitchResult,
     compute_next_map_zone,
+    extract_boundary_from_snapshot,
     format_map_edge_cue,
     format_zone_switch_result,
     resolve_map_ui_nav_bindings,
+    should_reenter_map_subpanel_on_down,
 )
 from native.hubs.scaleform.models import UIFocusSnapshot
 
@@ -1237,6 +1241,321 @@ class GalaxyMapFocusTest(unittest.TestCase):
         self.assertTrue(gate.handle_key(VK_TAB, True, live_modifiers=(False, False, False)))
         gate.handle_key(VK_TAB, False)
         self.assertEqual(gate.commands.get_nowait(), 'map_zone_next')
+
+    def test_wait_state_disables_guard_and_reentry_bilingual(self) -> None:
+        from elite_access.i18n import use_language
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                snap_reentry = _snap(
+                    'left_menu', 'left_subpanel',
+                    can_escape_up=True, can_escape_down=True, container_reentry_needed=True,
+                )
+                self.assertTrue(should_reenter_map_subpanel_on_down(snap_reentry))
+                self.assertEqual(extract_boundary_from_snapshot(snap_reentry)[:2], (True, True))
+
+                snap_wait = UIFocusSnapshot(
+                    screen_kind='map_ui', root_class='MapUIApp', screen_label='Galaxy Map',
+                    section_name='leftHandPanel', section_label='Bookmarks, System', popup_label=None,
+                    control_name='bmPanel', control_class='BookmarkListPanelComponent',
+                    texts=(), is_wait_state=True, gui_focus=6,
+                    map_focus_meta={**snap_reentry.map_focus_meta, 'is_wait_state': False},
+                )
+                self.assertFalse(should_reenter_map_subpanel_on_down(snap_wait))
+                self.assertEqual(extract_boundary_from_snapshot(snap_wait), (False, False, False))
+
+                snap_meta_wait = _snap(
+                    'left_menu', 'left_subpanel',
+                    is_wait_state=True, container_reentry_needed=True,
+                )
+                self.assertFalse(should_reenter_map_subpanel_on_down(snap_meta_wait))
+                self.assertEqual(extract_boundary_from_snapshot(snap_meta_wait), (False, False, False))
+
+    def test_dashboard_gate_reenter_down_and_all_disarms(self) -> None:
+        now_s = [100.0]
+        gate = DashboardKeyGate(_clock=lambda: now_s[0])
+        gate.configure(in_game_blocked=False)
+
+        def _arm():
+            gate.configure_map_focus_guard(
+                active=True, tab_enabled=True,
+                block_up=True, block_down=True, block_right=False, reenter_down=True,
+                ttl_s=1.0,
+            )
+
+        # Down consumes and enqueues map_subpanel_enter once, clearing reenter & block flags.
+        _arm()
+        self.assertTrue(gate.handle_key(VK_DOWN, True, live_modifiers=(False, False, False)))
+        gate.handle_key(VK_DOWN, False)
+        self.assertEqual(gate.commands.get_nowait(), 'map_subpanel_enter')
+        self.assertFalse(gate.handle_key(VK_DOWN, True, live_modifiers=(False, False, False)))
+        gate.handle_key(VK_DOWN, False)
+
+        # Non-blocked UP, non-blocked RIGHT, LEFT, BACK, SPACE, RETURN, TAB, TTL, force_close, in_game_blocked disarm.
+        for disarm_vk in (VK_LEFT, VK_BACK, VK_SPACE, VK_RETURN, VK_RIGHT, VK_TAB):
+            _arm()
+            gate.handle_key(disarm_vk, True, live_modifiers=(False, False, False))
+            gate.handle_key(disarm_vk, False)
+            while not gate.commands.empty():
+                gate.commands.get_nowait()
+            self.assertFalse(gate._map_focus_reenter_down, f'Expected disarm on vk={disarm_vk:#x}')
+
+        gate.configure_map_focus_guard(
+            active=True, tab_enabled=True,
+            block_up=False, block_down=True, block_right=False, reenter_down=True,
+            ttl_s=1.0,
+        )
+        gate.handle_key(VK_UP, True, live_modifiers=(False, False, False))
+        gate.handle_key(VK_UP, False)
+        self.assertFalse(gate._map_focus_reenter_down)
+
+        _arm()
+        now_s[0] += 2.0
+        self.assertFalse(gate.handle_key(VK_DOWN, True, live_modifiers=(False, False, False)))
+        gate.handle_key(VK_DOWN, False)
+        self.assertFalse(gate._map_focus_reenter_down)
+
+        _arm()
+        gate.force_close()
+        self.assertFalse(gate._map_focus_reenter_down)
+
+        _arm()
+        gate.configure(in_game_blocked=True)
+        self.assertFalse(gate._map_focus_reenter_down)
+
+    def test_subpanel_reentry_controller_happy_fail_closed_abort_and_tab_supersede(self) -> None:
+        from elite_access.i18n import use_language
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                # 1. Happy path: UI_Left -> left_level1 -> UI_Right -> BookmarkButton (silent arrived).
+                sent: list[str] = []
+                sup: list[bool] = []
+                results: list[MapZoneSwitchResult] = []
+                done = threading.Event()
+                start_snap = _snap(
+                    'left_menu', 'left_subpanel',
+                    can_escape_up=True, can_escape_down=True, container_reentry_needed=True,
+                )
+                l1_snap = _snap('left_menu', 'left_level1', item_index=1)
+                btn_snap = _snap('left_menu', 'left_subpanel', item_index=0, container_reentry_needed=False)
+                state = {'snap': start_snap, 'ts': 1}
+
+                def sender(key: str, _mods, _secs: float) -> bool:
+                    sent.append(key)
+                    if key == 'Key_LeftArrow':
+                        state['snap'] = l1_snap
+                    elif key == 'Key_RightArrow':
+                        state['snap'] = btn_snap
+                    state['ts'] += 1
+                    return True
+
+                ctrl = GalaxyMapFocusController(
+                    snapshot_reader=lambda: (state['snap'], state['ts']),
+                    focus_refresher=lambda: (state['snap'], state['ts']),
+                    speech_suppressor=sup.append,
+                    key_sender=sender,
+                    context_ok=lambda: True,
+                    on_complete=lambda r: (results.append(r), done.set()),
+                    sleep_fn=lambda _s: None,
+                )
+                ctrl.POST_PULSE_MIN_WAIT_S = 0.0
+                ctrl.SETTLE_WAIT_S = 0.0
+                try:
+                    self.assertTrue(ctrl.start_subpanel_reentry(snapshot=start_snap))
+                    self.assertTrue(done.wait(1.0))
+                finally:
+                    ctrl.close()
+                self.assertEqual(sent, ['Key_LeftArrow', 'Key_RightArrow'])
+                self.assertEqual(results[0].status, 'arrived')
+                self.assertFalse(results[0].silent)
+                self.assertEqual(format_zone_switch_result(results[0]), '')
+                self.assertEqual(sup, [True, False])
+
+                # 2. Fail closed when UI_Left does not reach left_level1/left_level0 (never sends UI_Right).
+                sent2: list[str] = []
+                res2: list[MapZoneSwitchResult] = []
+                done2 = threading.Event()
+                st2 = {'snap': start_snap, 'ts': 1}
+
+                def sender2(key: str, _mods, _secs: float) -> bool:
+                    sent2.append(key)
+                    st2['ts'] += 1
+                    return True
+
+                ctrl2 = GalaxyMapFocusController(
+                    snapshot_reader=lambda: (st2['snap'], st2['ts']),
+                    focus_refresher=lambda: (st2['snap'], st2['ts']),
+                    key_sender=sender2,
+                    context_ok=lambda: True,
+                    on_complete=lambda r: (res2.append(r), done2.set()),
+                    sleep_fn=lambda _s: None,
+                )
+                ctrl2.POST_PULSE_MIN_WAIT_S = 0.0
+                ctrl2.SETTLE_WAIT_S = 0.0
+                try:
+                    self.assertTrue(ctrl2.start_subpanel_reentry(snapshot=start_snap))
+                    self.assertTrue(done2.wait(1.0))
+                finally:
+                    ctrl2.close()
+                self.assertEqual(sent2, ['Key_LeftArrow'])
+                self.assertEqual(res2[0].status, 'failed')
+                self.assertEqual(res2[0].reason, 'reentry_left_unconfirmed')
+
+                # 3. UI_Right staying on trapped container reports reentry_stayed_on_container.
+                sent3: list[str] = []
+                res3: list[MapZoneSwitchResult] = []
+                done3 = threading.Event()
+                st3 = {'snap': start_snap, 'ts': 1}
+
+                def sender3(key: str, _mods, _secs: float) -> bool:
+                    sent3.append(key)
+                    st3['snap'] = l1_snap if key == 'Key_LeftArrow' else start_snap
+                    st3['ts'] += 1
+                    return True
+
+                ctrl3 = GalaxyMapFocusController(
+                    snapshot_reader=lambda: (st3['snap'], st3['ts']),
+                    focus_refresher=lambda: (st3['snap'], st3['ts']),
+                    key_sender=sender3,
+                    context_ok=lambda: True,
+                    on_complete=lambda r: (res3.append(r), done3.set()),
+                    sleep_fn=lambda _s: None,
+                )
+                ctrl3.POST_PULSE_MIN_WAIT_S = 0.0
+                ctrl3.SETTLE_WAIT_S = 0.0
+                try:
+                    self.assertTrue(ctrl3.start_subpanel_reentry(snapshot=start_snap))
+                    self.assertTrue(done3.wait(1.0))
+                finally:
+                    ctrl3.close()
+                self.assertEqual(sent3, ['Key_LeftArrow', 'Key_RightArrow'])
+                self.assertEqual(res3[0].status, 'failed')
+                self.assertEqual(res3[0].reason, 'reentry_stayed_on_container')
+
+                # 4. Human input aborts before UI_Right; Tab zone switch supersedes active reentry.
+                human_ns = [10]
+                res4: list[MapZoneSwitchResult] = []
+                done4 = threading.Event()
+                st4 = {'snap': start_snap, 'ts': 1}
+
+                def sender4(key: str, _mods, _secs: float) -> bool:
+                    human_ns[0] = 20
+                    st4['snap'] = l1_snap
+                    st4['ts'] += 1
+                    return True
+
+                ctrl4 = GalaxyMapFocusController(
+                    snapshot_reader=lambda: (st4['snap'], st4['ts']),
+                    focus_refresher=lambda: (st4['snap'], st4['ts']),
+                    key_sender=sender4,
+                    context_ok=lambda: True,
+                    human_input_probe=lambda: (False, human_ns[0]),
+                    on_complete=lambda r: (res4.append(r), done4.set()),
+                    sleep_fn=lambda _s: None,
+                )
+                ctrl4.POST_PULSE_MIN_WAIT_S = 0.0
+                ctrl4.SETTLE_WAIT_S = 0.0
+                try:
+                    self.assertTrue(ctrl4.start_subpanel_reentry(snapshot=start_snap))
+                    self.assertTrue(done4.wait(1.0))
+                finally:
+                    ctrl4.close()
+                self.assertEqual(res4[0].status, 'cancelled')
+
+                left_entered = threading.Event()
+                release_left = threading.Event()
+                res5: list[MapZoneSwitchResult] = []
+                done5 = threading.Event()
+                st5 = {'snap': start_snap, 'ts': 1}
+
+                def sender5(key: str, _mods, _secs: float) -> bool:
+                    if key == 'Key_LeftArrow':
+                        left_entered.set()
+                        release_left.wait(1.0)
+                        st5['snap'] = _snap('left_menu', 'left_level0', expanded=False, right_panel_visible=False)
+                    elif key == 'Key_Backspace':
+                        st5['snap'] = _snap('map_canvas', None, right_panel_visible=False)
+                    st5['ts'] += 1
+                    return True
+
+                ctrl5 = GalaxyMapFocusController(
+                    snapshot_reader=lambda: (st5['snap'], st5['ts']),
+                    focus_refresher=lambda: (st5['snap'], st5['ts']),
+                    key_sender=sender5,
+                    context_ok=lambda: True,
+                    on_complete=lambda r: (res5.append(r), done5.set()),
+                    sleep_fn=lambda _s: None,
+                )
+                ctrl5.POST_PULSE_MIN_WAIT_S = 0.0
+                try:
+                    self.assertTrue(ctrl5.start_subpanel_reentry(snapshot=start_snap))
+                    self.assertTrue(left_entered.wait(1.0))
+                    # Tab supersedes active reentry cleanly instead of retargeting subpanel_reentry.
+                    self.assertTrue(ctrl5.start_zone_switch(1, snapshot=start_snap))
+                    release_left.set()
+                    self.assertTrue(done5.wait(1.0))
+                finally:
+                    ctrl5.close()
+                self.assertEqual(res5[-1].target_zone, 'map_canvas')
+                self.assertEqual(res5[-1].status, 'arrived')
+
+    def test_runtime_mixin_wires_reenter_down_and_map_subpanel_enter(self) -> None:
+        from unittest.mock import Mock, patch
+        from elite_access.runtime.galaxy_map_mixin import GalaxyMapRuntimeMixin
+
+        gate = DashboardKeyGate()
+        gate.configure(in_game_blocked=False)
+        snap = _snap(
+            'left_menu', 'left_subpanel',
+            can_escape_up=True, can_escape_down=True, container_reentry_needed=True,
+        )
+        ctrl_mock = Mock()
+        ctrl_mock.active = False
+        ctrl_mock.status.return_value = {'active': True, 'last_target': 'subpanel_reentry', 'last_status': 'running'}
+
+        class _MixinHarness(GalaxyMapRuntimeMixin):
+            def __init__(self) -> None:
+                self.stop = threading.Event()
+                self.state = {'product_running': True}
+                self.provider = type('P', (), {'current_focus_snapshot': lambda _s: (snap, 1)})()
+                self.dashboard_gate = gate
+                self.galaxy_map_focus = ctrl_mock
+                self.galaxy_map_snap = None
+                self.bindings = None
+                self._galaxy_map_review_registered = True
+                self._last_map_focus_guard_on = False
+                self._last_map_focus_guard_sig = None
+                self._last_map_focus_guard_sync_mono = 0.0
+
+            def _hotkey_out_of_game_blocked(self) -> bool:
+                return False
+
+            def _is_game_foreground(self) -> bool:
+                return True
+
+        h = _MixinHarness()
+        with patch('elite_access.runtime.galaxy_map_mixin.time.monotonic', return_value=300.0):
+            h._sync_map_focus_guard(in_game_now=True, is_fg=True, dash_open=False, gui_focus=6)
+        self.assertTrue(gate._map_focus_guard_active)
+        self.assertTrue(gate._map_focus_reenter_down)
+
+        h._handle_map_focus_command('map_subpanel_enter')
+        ctrl_mock.start_subpanel_reentry.assert_called_once_with(snapshot=snap, bindings=None)
+        self.assertEqual(h.state['galaxy_map_focus']['last_target'], 'subpanel_reentry')
+
+        # Wait state disables guard_active and reenter_down.
+        wait_snap = UIFocusSnapshot(
+            screen_kind='map_ui', root_class='MapUIApp', screen_label='Galaxy Map',
+            section_name='leftHandPanel', section_label='Bookmarks', popup_label=None,
+            control_name='bmPanel', control_class='BookmarkListPanelComponent',
+            texts=(), is_wait_state=True, gui_focus=6, map_focus_meta=snap.map_focus_meta,
+        )
+        h.provider = type('P', (), {'current_focus_snapshot': lambda _s: (wait_snap, 2)})()
+        with patch('elite_access.runtime.galaxy_map_mixin.time.monotonic', return_value=301.0):
+            h._sync_map_focus_guard(in_game_now=True, is_fg=True, dash_open=False, gui_focus=6)
+        self.assertFalse(gate._map_focus_guard_active)
+        self.assertFalse(gate._map_focus_reenter_down)
 
 
 if __name__ == '__main__':

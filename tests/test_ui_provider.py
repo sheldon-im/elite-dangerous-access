@@ -3929,6 +3929,68 @@ class CollectorResolutionTests(unittest.TestCase):
                 self.assertTrue(prov2._wake.is_set())
                 self.assertGreaterEqual(woken[0], 1)
 
+    def test_settles_stale_map_bookmark_empty_state_transition(self):
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                prev_lvl1 = UIFocusSnapshot(
+                    screen_kind='map_ui', root_class='MapUIApp', screen_label='Galaxy Map',
+                    section_name='leftHandPanel', section_label='Left panel', popup_label=None,
+                    control_name='menuButton', control_class='LHSMenuButton',
+                    texts=('System',), gui_focus=6,
+                )
+                stale_empty = UIFocusSnapshot(
+                    screen_kind='map_ui', root_class='MapUIApp', screen_label='Galaxy Map',
+                    section_name='leftHandPanel', section_label='Bookmarks, System', popup_label=None,
+                    control_name='bmPanel', control_class='BookmarkListPanelComponent',
+                    texts=('No Bookmarks Set',), is_wait_state=False, gui_focus=6,
+                    map_focus_meta={'zone': 'left_menu', 'subzone': 'left_subpanel'},
+                )
+                cue = '북마크 7개, 아래 키로 선택' if lang == 'ko' else '7 bookmarks, press Down to select'
+                populated = UIFocusSnapshot(
+                    screen_kind='map_ui', root_class='MapUIApp', screen_label='Galaxy Map',
+                    section_name='leftHandPanel', section_label='Bookmarks, System', popup_label=None,
+                    control_name='bmPanel', control_class='BookmarkListPanelComponent',
+                    texts=(cue,), is_wait_state=False, gui_focus=6,
+                    map_focus_meta={'zone': 'left_menu', 'subzone': 'left_subpanel'},
+                )
+
+                # Case A: populated cue arrives within 0.25s -> stale empty message is never spoken.
+                prov = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _FakeReader([]),
+                )
+                prov._context = CONTEXT
+                prov._run_id = 'test-bm-settle'
+                prov._host_stop = threading.Event()
+                t0 = time.monotonic_ns() - 1_000_000_000
+                self.assertTrue(prov._publish(prev_lvl1, t0, None))
+                _ = prov.poll_messages(verified_only=True)
+                self.assertFalse(prov._publish(stale_empty, t0 + 100_000_000, None))
+                self.assertTrue(prov._publish(populated, t0 + 220_000_000, None))
+                msgs = prov.poll_messages(verified_only=True)
+                self.assertEqual(len(msgs), 1)
+                self.assertIn(cue, msgs[0].text)
+                self.assertNotIn('No Bookmarks Set', msgs[0].text)
+
+                # Case B: genuinely empty panel persists past 0.25s -> spoken cleanly once.
+                prov2 = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _FakeReader([]),
+                )
+                prov2._context = CONTEXT
+                prov2._run_id = 'test-bm-empty'
+                prov2._host_stop = threading.Event()
+                self.assertTrue(prov2._publish(prev_lvl1, t0, None))
+                _ = prov2.poll_messages(verified_only=True)
+                self.assertFalse(prov2._publish(stale_empty, t0 + 100_000_000, None))
+                self.assertFalse(prov2._publish(stale_empty, t0 + 250_000_000, None))
+                self.assertTrue(prov2._publish(stale_empty, t0 + 360_000_000, None))
+                msgs2 = prov2.poll_messages(verified_only=True)
+                self.assertEqual(len(msgs2), 1)
+                self.assertIn('No Bookmarks Set', msgs2[0].text)
+
     def test_uninitialized_ui_provider_subclass_latest_getters_return_none(self):
         class _MinimalStubProvider(UIProvider):
             def __init__(self):

@@ -3916,6 +3916,97 @@ class Part3Stage2RootsAndExtractorsTests(unittest.TestCase):
                     self.assertFalse(u_hit['is_wait_state'])
                     self.assertEqual(u_hit['texts'], ())
 
+    def test_map_bookmark_empty_desc_dedup_and_dual_header_format(self):
+        from native.hubs.scaleform.screens.map_ui import _peek_map_bookmark_panel_state, _peek_map_ui_context
+
+        long_desc = 'Save a system or station to find it quickly later in the galaxy map bookmarks list.'
+        nodes = {
+            0x01: _n(0x01, 'leftHandPanel'),
+            0x02: _n(0x02, 'panelsViewStack'),
+            0x03: _n(0x03, 'bmListPanel'),
+            0x04: _n(0x04, 'lhsHeader'),
+            0x05: _n(0x05, 'headingLabel', kind='text'),
+            0x06: _n(0x06, 'mainHeadingLabel', kind='text'),
+            0x07: _n(0x07, 'emptyState', visible=True),
+            0x08: _n(0x08, 'emptyTitle', kind='text'),
+            0x09: _n(0x09, 'emptyDescription', kind='text'),
+            0x0A: _n(0x0A, 'bookmarkList', visible=False),
+            0x0B: _n(0x0B, 'row0'),
+            0x0C: _n(0x0C, 'labelField', kind='text'),
+        }
+        objs = {
+            0x01: _o(0x01, 'map.components::LeftHandPanel'),
+            0x02: _o(0x02, 'core.components::ViewStack', values={'_visibleIndex': 0}),
+            0x03: _o(0x03, 'map.components::BookmarkListPanelComponent'),
+            0x04: _o(0x04, 'map.components::LHSHeaderDetails'),
+            0x07: _o(0x07, 'core.components::VBox', values={'includeInLayoutAndVisible': True}),
+            0x0A: _o(0x0A, 'core.components::VMenu'),
+            0x0B: _o(0x0B, 'map.components::BookmarkButton'),
+        }
+        children = {
+            0x01: [nodes[0x02]],
+            0x02: [nodes[0x03]],
+            0x03: [nodes[0x04], nodes[0x07], nodes[0x0A]],
+            0x04: [nodes[0x05], nodes[0x06]],
+            0x07: [nodes[0x08], nodes[0x09]],
+            0x0A: [nodes[0x0B]],
+            0x0B: [nodes[0x0C]],
+        }
+        texts = {
+            0x05: 'Bookmarks',
+            0x06: 'System',
+            0x08: 'No bookmarks',
+            0x09: long_desc,
+            0x0C: 'Sol',
+        }
+        refs = {(objs[0x03]['as3'], 'lhsHeader'): objs[0x04]}
+        graph = _FakeGraph(nodes, objs, children, texts, refs_map=refs)
+        panel_anc = ((nodes[0x01], objs[0x01]['class']), (nodes[0x02], objs[0x02]['class']))
+        btn_anc = panel_anc + ((nodes[0x03], objs[0x03]['class']), (nodes[0x0A], objs[0x0A]['class']))
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                sec_lbl, out_texts, out_desc, is_wait = _peek_map_bookmark_panel_state(
+                    graph, nodes[0x03], objs[0x03], 'BookmarkListPanelComponent',
+                    panel_anc, 'Left panel', (), long_desc, None,
+                    prefer_bookmark_summary=True,
+                )
+                self.assertFalse(is_wait)
+                self.assertEqual(sec_lbl, 'Bookmarks, System')
+                self.assertEqual(out_texts, ('No bookmarks', long_desc))
+                self.assertIsNone(out_desc)
+
+                prev_lvl1 = UIFocusSnapshot(
+                    screen_kind='map_ui', root_class='MapUIApp', screen_label='Galaxy Map',
+                    section_name='leftHandPanel', section_label='Left panel', popup_label=None,
+                    control_name='menuButton', control_class='LHSMenuButton',
+                    texts=('System',), gui_focus=6,
+                )
+                empty_snap = UIFocusSnapshot(
+                    screen_kind='map_ui', root_class='MapUIApp', screen_label='Galaxy Map',
+                    section_name='leftHandPanel', section_label=sec_lbl, popup_label=None,
+                    control_name='bmListPanel', control_class='BookmarkListPanelComponent',
+                    texts=out_texts, description=out_desc, gui_focus=6,
+                )
+                spoken_empty = format_ui_focus(empty_snap, prev_obs=prev_lvl1)
+                self.assertIn('Bookmarks, System', spoken_empty)
+                self.assertEqual(spoken_empty.count(long_desc), 1)
+
+                btn_sec, _pop, btn_texts, _btn_desc = _peek_map_ui_context(
+                    graph, nodes[0x0B], objs[0x0B], 'BookmarkButton', btn_anc,
+                    'Left panel', None, ['Sol'], None, None,
+                )
+                self.assertEqual(btn_sec, 'Bookmarks, System')
+                btn_snap = UIFocusSnapshot(
+                    screen_kind='map_ui', root_class='MapUIApp', screen_label='Galaxy Map',
+                    section_name='leftHandPanel', section_label=btn_sec, popup_label=None,
+                    control_name='row0', control_class='BookmarkButton',
+                    texts=btn_texts, gui_focus=6,
+                )
+                spoken_btn = format_ui_focus(btn_snap, prev_obs=empty_snap)
+                self.assertNotIn('Bookmarks, System', spoken_btn)
+                self.assertIn('Sol', spoken_btn)
+
     def test_map_bookmark_panel_hardening_bfs_truncation_budget_and_popup_guard(self):
         from native.hubs.scaleform.screens import map_ui as map_ui_mod
 

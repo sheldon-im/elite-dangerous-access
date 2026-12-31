@@ -192,10 +192,28 @@ def format_map_edge_cue(edge: str, meta: dict[str, Any] | None) -> str:
 
 
 def extract_boundary_from_snapshot(snapshot) -> tuple[bool, bool, bool]:
-    if snapshot is None:
+    if snapshot is None or getattr(snapshot, 'is_wait_state', False):
         return False, False, False
     from native.hubs.scaleform import compute_map_boundary_flags
     return compute_map_boundary_flags(getattr(snapshot, 'map_focus_meta', None))
+
+
+def should_reenter_map_subpanel_on_down(snapshot) -> bool:
+    """True when pressing Down should perform a Left -> Right re-entry into a MapUIApp subpanel."""
+    if (
+        snapshot is None
+        or getattr(snapshot, 'is_wait_state', False)
+        or getattr(snapshot, 'is_editing', False)
+    ):
+        return False
+    meta = getattr(snapshot, 'map_focus_meta', None)
+    if not isinstance(meta, dict) or meta.get('is_wait_state'):
+        return False
+    return (
+        meta.get('zone') == 'left_menu'
+        and meta.get('subzone') == 'left_subpanel'
+        and bool(meta.get('container_reentry_needed', False))
+    )
 
 
 @dataclass(frozen=True)
@@ -211,6 +229,8 @@ class MapZoneSwitchResult:
 
 
 def format_zone_switch_result(res: MapZoneSwitchResult) -> str:
+    if res.target_zone == 'subpanel_reentry':
+        return ''
     if res.status == 'arrived':
         return ''
     if res.status == 'unavailable':

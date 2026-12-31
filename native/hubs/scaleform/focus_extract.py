@@ -806,6 +806,7 @@ def _extract_focused_node_hit(
                 focused_index,
                 expanded,
                 cache,
+                is_wait_state=is_wait_state,
             )
         return {
             'section_name': section_name,

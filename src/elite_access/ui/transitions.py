@@ -220,7 +220,41 @@ class TransitionsMixin:
         return len(texts) >= 3 and '0' in texts[1:] and '/0' in texts[1:]
 
     @staticmethod
-    def _needs_async_hydration_settle(prev_obs, snapshot) -> float | None:
+    def _is_map_bookmark_empty_transition(prev_obs, snapshot) -> bool:
+        """True when transitioning onto a MapUIApp bookmark panel that may still show stale emptyState."""
+        if prev_obs is None or snapshot is None:
+            return False
+        if getattr(snapshot, 'root_class', None) != 'MapUIApp' or getattr(snapshot, 'is_wait_state', False):
+            return False
+        if getattr(prev_obs, 'root_class', None) != 'MapUIApp':
+            return False
+        ctl_cls = (getattr(snapshot, 'control_class', None) or '').rsplit('::', 1)[-1]
+        ctl_name = getattr(snapshot, 'control_name', None) or ''
+        if ctl_cls not in ('BookmarkListPanelComponent', 'ViewStack') and ctl_name != 'panelsViewStack':
+            return False
+        if (
+            getattr(prev_obs, 'control_name', None) == getattr(snapshot, 'control_name', None)
+            and getattr(prev_obs, 'control_class', None) == getattr(snapshot, 'control_class', None)
+            and getattr(prev_obs, 'section_label', None) == getattr(snapshot, 'section_label', None)
+        ):
+            return False
+        meta = getattr(snapshot, 'map_focus_meta', None)
+        if isinstance(meta, dict) and meta.get('subzone') != 'left_subpanel':
+            return False
+        texts = getattr(snapshot, 'texts', ()) or ()
+        if not texts or not isinstance(texts[0], str):
+            return False
+        first = texts[0]
+        if (
+            first.startswith('북마크 ')
+            or 'bookmark, press Down' in first
+            or 'bookmarks, press Down' in first
+        ):
+            return False
+        return True
+
+    @classmethod
+    def _needs_async_hydration_settle(cls, prev_obs, snapshot) -> float | None:
         """Return the largest bounded settle duration across invalidation, wait-state, and entry container gates."""
         if snapshot is None:
             return None
@@ -266,6 +300,8 @@ class TransitionsMixin:
                 wait_s = max(wait_s or 0.0, 0.35)
         if getattr(snapshot, 'root_settled', None) is False:
             wait_s = max(wait_s or 0.0, 0.12)
+        if cls._is_map_bookmark_empty_transition(prev_obs, snapshot):
+            wait_s = max(wait_s or 0.0, 0.25)
         return wait_s
 
     @staticmethod
