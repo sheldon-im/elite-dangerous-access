@@ -418,7 +418,8 @@ class NativeClientPipeBufferingTests(unittest.TestCase):
             binary = Path(tmpdir) / 'fixture.exe'
             binary.write_bytes(b'stub')
             session = NativeReadSession(
-                binary, {'pid': 42, 'path': str(binary), 'creation': 1}, 'a' * 64, output=None, timeout=1,
+                binary, {'pid': 42, 'path': str(binary), 'creation': 1}, 'a' * 64,
+                output=None, timeout=1, binary=False,
             )
             identity_row = json.dumps({
                 'schema': 1, 'source': 'native', 'kind': 'native_identity',
@@ -456,6 +457,48 @@ class NativeClientPipeBufferingTests(unittest.TestCase):
             self.assertIs(popen.call_args.kwargs['text'], True)
             self.assertEqual(popen.call_args.kwargs['encoding'], 'utf-8')
             self.assertEqual(popen.call_args.kwargs['errors'], 'strict')
+
+    def test_native_session_binary_mode_uses_raw_pipes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            binary = Path(tmpdir) / 'fixture.exe'
+            binary.write_bytes(b'stub')
+            session = NativeReadSession(
+                binary, {'pid': 42, 'path': str(binary), 'creation': 1}, 'a' * 64,
+                output=None, timeout=1,
+            )
+            identity_row = json.dumps({
+                'schema': 1, 'source': 'native', 'kind': 'native_identity',
+                'payload': {'pid': 42, 'creation_filetime': '1', 'image_sha256': 'a' * 64, 'module_base': '0x140000000'},
+            }).encode('utf-8') + b'\n'
+            ready_row = json.dumps({
+                'schema': 1, 'source': 'native', 'kind': 'native_server_ready',
+                'payload': {'packet_protocol': 1, 'binary_protocol': 1},
+            }).encode('utf-8') + b'\n'
+            bin_ready_row = json.dumps({
+                'schema': 1, 'source': 'native', 'kind': 'native_binary_ready',
+                'payload': {'binary_protocol': 1},
+            }).encode('utf-8') + b'\n'
+
+            stdin_raw = io.BytesIO()
+            stdout_raw = io.BytesIO(identity_row + ready_row + bin_ready_row)
+            fake_child = SimpleNamespace(
+                pid=777,
+                stdin=stdin_raw,
+                stdout=stdout_raw,
+                poll=Mock(return_value=0),
+                wait=Mock(return_value=0),
+                terminate=Mock(),
+            )
+            env_without_text = {k: v for k, v in os.environ.items() if k != 'ELITE_ACCESS_COLLECTOR_TEXT'}
+            with patch.dict(os.environ, env_without_text, clear=True), \
+                 patch.object(native_client, 'same_process', return_value=True), \
+                 patch.object(native_client, 'process_identity', return_value={'pid': 777, 'creation': 9}), \
+                 patch.object(native_client.subprocess, 'Popen', return_value=fake_child) as popen:
+                with session:
+                    self.assertTrue(session.binary_active)
+                    self.assertEqual(stdin_raw.getvalue(), b'binary 1\n')
+            self.assertIs(popen.call_args.kwargs['text'], False)
+            self.assertEqual(popen.call_args.kwargs['bufsize'], 65536)
 
     def test_real_windows_pipe_64k_buffered_io_and_crlf_stdout_decoding(self) -> None:
         child_code = (

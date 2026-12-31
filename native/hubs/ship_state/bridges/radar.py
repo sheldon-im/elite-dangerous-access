@@ -371,46 +371,99 @@ def _read_radar_system(
             and 0 <= hp < _MAX_PAIRS
             and _is_plausible_user_ptr(hr)
         ):
-            vptr = struct.unpack_from('<Q', vptrs_raw, hv * 8)[0]
-            if _is_plausible_user_ptr(vptr):
-                vhdr = session.read(vptr + VIEW_PAIRS_OFFSET, 16, views_arr + hv * 8, vptr, VIEW_PAIRS_OFFSET + 16)
-                if len(vhdr) >= 16:
-                    pair_count, pairs_arr = struct.unpack('<QQ', vhdr)
-                    n_pairs = min(int(pair_count), _MAX_PAIRS)
-                    if hp < n_pairs and _is_plausible_user_ptr(pairs_arr):
-                        pair_raw = session.read(
-                            pairs_arr + hp * 16,
-                            16,
-                            vptr + VIEW_PAIRS_OFFSET + 8,
-                            pairs_arr,
-                            (hp + 1) * 16,
+            if getattr(session, 'supports_chase', False) is True and callable(getattr(session, 'chase', None)):
+                try:
+                    ch = session.chase(
+                        start_kind='heap',
+                        start_addr=views_arr,
+                        owner_slot=sys_addr + RADAR_VIEWS_OFFSET + 8,
+                        expected_owner=views_arr,
+                        span=view_bytes,
+                        max_hops=4,
+                        soft=True,
+                        steps=[
+                            {'next_off': hv * 8, 'span': (hv + 1) * 8, 'captures': []},
+                            {'next_off': VIEW_PAIRS_OFFSET + 8, 'span': VIEW_PAIRS_OFFSET + 16, 'captures': [(VIEW_PAIRS_OFFSET, 8)]},
+                            {'next_off': hp * 16 + 8, 'span': (hp + 1) * 16, 'captures': [(hp * 16, 8)]},
+                            {'next_off': 0xFFFFFFFF, 'span': RADAR_INST_READ_SIZE, 'captures': [(0, RADAR_INST_READ_SIZE)]},
+                        ],
+                    )
+                except PacketAnchorChanged:
+                    raise
+                except (NativeReadError, ValueError, KeyError, IndexError, struct.error):
+                    ch = None
+                if (
+                    isinstance(ch, dict)
+                    and ch.get('stop_reason') == 'completed'
+                    and len(ch.get('hops', ())) == 4
+                ):
+                    hops = ch['hops']
+                    pair_count = struct.unpack('<Q', hops[1]['captures'][0])[0]
+                    robj = struct.unpack('<Q', hops[2]['captures'][0])[0]
+                    rinst = hops[3]['addr']
+                    raw = hops[3]['captures'][0]
+                    if (
+                        hp < min(int(pair_count), _MAX_PAIRS)
+                        and rinst == hr
+                        and _is_plausible_user_ptr(rinst)
+                        and len(raw) >= RADAR_INST_READ_SIZE
+                    ):
+                        inst_reads += 1
+                        snap = _parse_radar_inst(
+                            session,
+                            rinst,
+                            raw,
+                            radar_sys_addr=sys_addr,
+                            radar_obj_addr=robj if _is_plausible_user_ptr(robj) else 0,
+                            view_count=int(view_count),
+                            pair_count=int(pair_count),
+                            allow_batch=allow_batch_scan,
+                            visible_offset=visible_offset,
                         )
-                        if len(pair_raw) >= 16:
-                            robj, rinst = struct.unpack('<QQ', pair_raw)
-                            if rinst == hr and _is_plausible_user_ptr(rinst):
-                                inst_reads += 1
-                                raw = session.read(
-                                    rinst,
-                                    RADAR_INST_READ_SIZE,
-                                    pairs_arr + hp * 16 + 8,
-                                    rinst,
-                                    RADAR_INST_READ_SIZE,
-                                )
-                                if len(raw) >= RADAR_INST_READ_SIZE:
-                                    snap = _parse_radar_inst(
-                                        session,
+                        if snap.visible:
+                            return snap
+                        fallback = snap
+            else:
+                vptr = struct.unpack_from('<Q', vptrs_raw, hv * 8)[0]
+                if _is_plausible_user_ptr(vptr):
+                    vhdr = session.read(vptr + VIEW_PAIRS_OFFSET, 16, views_arr + hv * 8, vptr, VIEW_PAIRS_OFFSET + 16)
+                    if len(vhdr) >= 16:
+                        pair_count, pairs_arr = struct.unpack('<QQ', vhdr)
+                        n_pairs = min(int(pair_count), _MAX_PAIRS)
+                        if hp < n_pairs and _is_plausible_user_ptr(pairs_arr):
+                            pair_raw = session.read(
+                                pairs_arr + hp * 16,
+                                16,
+                                vptr + VIEW_PAIRS_OFFSET + 8,
+                                pairs_arr,
+                                (hp + 1) * 16,
+                            )
+                            if len(pair_raw) >= 16:
+                                robj, rinst = struct.unpack('<QQ', pair_raw)
+                                if rinst == hr and _is_plausible_user_ptr(rinst):
+                                    inst_reads += 1
+                                    raw = session.read(
                                         rinst,
-                                        raw,
-                                        radar_sys_addr=sys_addr,
-                                        radar_obj_addr=robj if _is_plausible_user_ptr(robj) else 0,
-                                        view_count=int(view_count),
-                                        pair_count=int(pair_count),
-                                        allow_batch=allow_batch_scan,
-                                        visible_offset=visible_offset,
+                                        RADAR_INST_READ_SIZE,
+                                        pairs_arr + hp * 16 + 8,
+                                        rinst,
+                                        RADAR_INST_READ_SIZE,
                                     )
-                                    if snap.visible:
-                                        return snap
-                                    fallback = snap
+                                    if len(raw) >= RADAR_INST_READ_SIZE:
+                                        snap = _parse_radar_inst(
+                                            session,
+                                            rinst,
+                                            raw,
+                                            radar_sys_addr=sys_addr,
+                                            radar_obj_addr=robj if _is_plausible_user_ptr(robj) else 0,
+                                            view_count=int(view_count),
+                                            pair_count=int(pair_count),
+                                            allow_batch=allow_batch_scan,
+                                            visible_offset=visible_offset,
+                                        )
+                                        if snap.visible:
+                                            return snap
+                                        fallback = snap
         cache.last_view_idx = None
         cache.last_pair_idx = None
         cache.last_rinst_addr = None
@@ -682,13 +735,38 @@ def _has_contents(snap: RadarSnapshot) -> bool:
 
 def _search_due(session, state: RadarBridgeCache, now: float, cooldown_s: float, pause_s: float = _SEARCH_PAUSE_S) -> bool:
     """Whether to search now: soon after the last slice, or after the cooldown for a new search."""
+    coordinator = getattr(session, 'scan_coordinator', None)
+    if coordinator is not None and state.radar_vtable_rva is not None:
+        is_ready = getattr(coordinator, 'is_ready', None)
+        if callable(is_ready) and is_ready(state.radar_vtable_rva, state.search_from):
+            return True
+        has_pending = getattr(coordinator, 'has_pending', None)
+        if callable(has_pending) and has_pending(state.radar_vtable_rva):
+            cooldown_s = pause_s
     if state.search_from and getattr(session, 'supports_vtable_scan_resume', False) is True:
         cooldown_s = pause_s
     return (now - state.last_scan_mono) >= cooldown_s
 
 
 def _find_radar_hits(session, radar_vt: int, state: RadarBridgeCache | None) -> tuple[int, ...]:
-    """Search one slice further, or up to 3 seconds from the start with a collector that can't go on."""
+    """Search one slice further (non-blocking via scan_coordinator when attached), or synchronously."""
+    coordinator = getattr(session, 'scan_coordinator', None)
+    if state is not None and coordinator is not None and callable(getattr(coordinator, 'poll_or_submit', None)):
+        start = state.search_from
+        res = coordinator.poll_or_submit(radar_vt, start, max_hits=4, max_ms=_SEARCH_SLICE_MS)
+        if isinstance(res, tuple) and len(res) == 3:
+            hits, next_addr, pending = res
+            if pending:
+                state.search_from = start
+                return ()
+            state.search_from = next_addr
+            return hits
+        if isinstance(res, tuple) and len(res) == 2 and isinstance(res[1], bool):
+            hits_or_empty, pending = res
+            if pending:
+                state.search_from = start
+                return ()
+            return hits_or_empty
     if state is None or getattr(session, 'supports_vtable_scan_resume', False) is not True:
         return session.scan_vtable(radar_vt, max_hits=4, max_ms=3000)
     start, state.search_from = state.search_from, 0

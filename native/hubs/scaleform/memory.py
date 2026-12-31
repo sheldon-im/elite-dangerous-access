@@ -6,6 +6,7 @@ import struct
 from typing import Any
 
 from elite_access.native_client import NativeReadError
+from native.collector.batching import pack_read_batch_groups, resolve_batch_limits
 from native.hubs.scaleform.discovery_packet import DiscoveryPacket
 from native.collector.packet_session import PacketAnchorChanged
 from native.hubs.scaleform.focus_format import _clean_text_token
@@ -31,25 +32,33 @@ def _read_many_chunked(io, keys) -> tuple[bytes, ...]:
     keys = tuple(keys)
     if not keys:
         return ()
-    if len(keys) == 1 or not callable(getattr(io, 'read_many', None)):
+    read_many = getattr(io, 'read_many', None)
+    if len(keys) == 1 or not callable(read_many):
         return tuple(io.read(*key) for key in keys)
+    sess = getattr(io, 'session', None)
+    target = sess if (sess is not None and any(
+        hasattr(sess, attr) for attr in (
+            'effective_max_batch_bytes',
+            'max_read_batch_bytes',
+            'max_read_batch_items',
+            'max_read_batch_line_chars',
+        )
+    )) else io
+    max_items, max_bytes, max_chars = resolve_batch_limits(target)
+    explicit = getattr(read_many, 'max_batch_bytes', None)
+    if type(explicit) is int and explicit > 0:
+        max_bytes = min(explicit, 262144)
     out: list[bytes] = []
-    offset, total = 0, len(keys)
-    while offset < total:
-        group: list[tuple[int, int, int, int, int]] = []
-        total_bytes, line_chars, idx = 0, 10, offset
-        while idx < total and len(group) < 64:
-            key = keys[idx]
-            item_bytes = key[1]
-            token_len = 1 + len(f'{key[0]:#x}:{item_bytes}:{key[2]:#x}:{key[3]:#x}:{key[4]:#x}')
-            if group and (total_bytes + item_bytes > 262144 or line_chars + token_len > 3960):
-                break
-            group.append(key)
-            total_bytes += item_bytes
-            line_chars += token_len
-            idx += 1
-        out.append(io.read(*group[0])) if len(group) == 1 else out.extend(_io_read_many(io, tuple(group)))
-        offset += len(group)
+    for group in pack_read_batch_groups(
+        keys,
+        max_items=max_items,
+        max_batch_bytes=max_bytes,
+        max_line_chars=max_chars,
+    ):
+        if len(group) == 1:
+            out.append(io.read(*group[0]))
+        else:
+            out.extend(_io_read_many(io, group))
     return tuple(out)
 
 

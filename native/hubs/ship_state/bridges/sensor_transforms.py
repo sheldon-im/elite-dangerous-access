@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 from elite_access.native_client import NativeReadError
+from native.collector.batching import pack_read_batch_groups, resolve_batch_limits
 from native.collector.packet_session import PacketAnchorChanged
 
 from native.core.memory import _is_plausible_user_ptr, _read_batch_chunked
@@ -270,6 +271,32 @@ def _build_contact_metric(
     )
 
 
+def _read_batch_step(
+    session: Any,
+    reqs: list[tuple[int, int, int, int, int]],
+    *,
+    use_soft: bool,
+) -> list[bytes | None]:
+    if not reqs:
+        return []
+    if not use_soft:
+        return list(_read_batch_chunked(session, reqs))
+    max_items, max_batch_bytes, max_line_chars = resolve_batch_limits(session)
+    out: list[bytes | None] = []
+    for group in pack_read_batch_groups(
+        reqs,
+        max_items=min(max_items, 64),
+        max_batch_bytes=max_batch_bytes,
+        max_line_chars=max_line_chars,
+    ):
+        soft_res = session.read_batch_soft(group)
+        if len(soft_res) != len(group):
+            raise ValueError('batch_soft_count_mismatch')
+        for ok, val_or_err in soft_res:
+            out.append(val_or_err if ok else None)
+    return out
+
+
 def _enrich_contacts_transforms(
     session: Any,
     raw_contacts: list[tuple[int, int, float, bool, int]],
@@ -329,22 +356,51 @@ def _enrich_contacts_transforms(
         out: dict[int, tuple[bool, float, tuple[float, float, float], tuple[float, float, float], float, float]] = {}
         packet_open = False
         cur_idx: int | None = None
-        use_batch = allow_batch and session_supports_batch and len(indices) > 1
+        use_read_batch_soft = (
+            allow_batch
+            and getattr(session, 'supports_read_batch_soft', False) is True
+            and callable(getattr(session, 'read_batch_soft', None))
+        )
+        use_batch = allow_batch and ((session_supports_batch and len(indices) > 1) or use_read_batch_soft)
         try:
             session.begin(_MAX_PACKET_COMMANDS, 1200, fast=True)
             packet_open = True
 
-            # Step A: Serial, non-pipelined object_fields to validate Entity vtable/owner first
+            # Step A: Validate Entity vtable/owner first (batched soft object_batch when supported, else serial object_fields)
             validated_entities: list[tuple[int, float, int, int, int]] = []
             max_contacts_budget = (_MAX_PACKET_READ_BUDGET - 8) // 8
-            for idx in indices[:max_contacts_budget]:
-                cur_idx = idx
-                _h, _fl, dist_f14, _lk, base_ptr = raw_contacts[idx]
-                efields = session.object_fields(base_ptr, ent_vt, ((0x10, 16),))
-                schema_ptr, comp_arr = struct.unpack('<2Q', efields[(0x10, 16)])
-                if _is_plausible_user_ptr(schema_ptr) and _is_plausible_user_ptr(comp_arr):
-                    validated_entities.append((idx, dist_f14, base_ptr, schema_ptr, comp_arr))
-            cur_idx = None
+            step_a_indices = indices[:max_contacts_budget]
+            use_object_batch_soft = (
+                allow_batch
+                and getattr(session, 'supports_object_batch_soft', False) is True
+                and callable(getattr(session, 'object_batch', None))
+            )
+            if use_object_batch_soft and step_a_indices:
+                obj_reqs = [
+                    (raw_contacts[idx][4], ent_vt, ((0x10, 16),))
+                    for idx in step_a_indices
+                ]
+                obj_results = session.object_batch(obj_reqs, soft=True)
+                for idx, (ok, val_or_err) in zip(step_a_indices, obj_results):
+                    _h, _fl, dist_f14, _lk, base_ptr = raw_contacts[idx]
+                    if not ok:
+                        if val_or_err == 'object_vtable_mismatch':
+                            permanent_non_entity_indices.add(idx)
+                            session_non_entity_ptrs.add(base_ptr)
+                            _record_non_entity_ptr(non_entity_ptrs, base_ptr, now)
+                        continue
+                    schema_ptr, comp_arr = struct.unpack('<2Q', val_or_err[(0x10, 16)])
+                    if _is_plausible_user_ptr(schema_ptr) and _is_plausible_user_ptr(comp_arr):
+                        validated_entities.append((idx, dist_f14, base_ptr, schema_ptr, comp_arr))
+            else:
+                for idx in step_a_indices:
+                    cur_idx = idx
+                    _h, _fl, dist_f14, _lk, base_ptr = raw_contacts[idx]
+                    efields = session.object_fields(base_ptr, ent_vt, ((0x10, 16),))
+                    schema_ptr, comp_arr = struct.unpack('<2Q', efields[(0x10, 16)])
+                    if _is_plausible_user_ptr(schema_ptr) and _is_plausible_user_ptr(comp_arr):
+                        validated_entities.append((idx, dist_f14, base_ptr, schema_ptr, comp_arr))
+                cur_idx = None
 
             if not validated_entities:
                 validated = _end_packet(session)
@@ -395,10 +451,10 @@ def _enrich_contacts_transforms(
             # Batched owner-anchored hops across validated contacts:
             # Step B: schema_ptr -> slot_map
             sc_reqs = [(sp + 0x30, 8, bp + 0x10, sp, 0x38) for _idx, _d, bp, sp, _ca in validated_entities]
-            sc_blobs = _read_batch_chunked(session, sc_reqs)
+            sc_blobs = _read_batch_step(session, sc_reqs, use_soft=use_read_batch_soft)
             step_c_items: list[tuple[int, float, int, int, int, int]] = []
             for (idx, dist_f14, bp, sp, ca), scraw in zip(validated_entities, sc_blobs):
-                if len(scraw) < 8:
+                if scraw is None or len(scraw) < 8:
                     continue
                 slot_map = struct.unpack_from('<Q', scraw, 0)[0]
                 if _is_plausible_user_ptr(slot_map):
@@ -408,9 +464,9 @@ def _enrich_contacts_transforms(
             step_d_items: list[tuple[int, float, int, int, int]] = []
             if step_c_items:
                 sl_reqs = [(sm + sm_off, 8, sp + 0x30, sm, sm_off + 8) for _i, _d, _bp, sp, _ca, sm in step_c_items]
-                sl_blobs = _read_batch_chunked(session, sl_reqs)
+                sl_blobs = _read_batch_step(session, sl_reqs, use_soft=use_read_batch_soft)
                 for (idx, dist_f14, bp, _sp, ca, _sm), sl_raw in zip(step_c_items, sl_blobs):
-                    if len(sl_raw) < 8:
+                    if sl_raw is None or len(sl_raw) < 8:
                         continue
                     slot_idx = struct.unpack('<Q', sl_raw)[0]
                     if slot_idx < _MAX_COMPONENT_SLOT:
@@ -423,9 +479,9 @@ def _enrich_contacts_transforms(
                     (ca + slot_idx * 8, 8, bp + 0x18, ca, (slot_idx + 1) * 8)
                     for _i, _d, bp, ca, slot_idx in step_d_items
                 ]
-                xf_blobs = _read_batch_chunked(session, xf_reqs)
+                xf_blobs = _read_batch_step(session, xf_reqs, use_soft=use_read_batch_soft)
                 for (idx, dist_f14, _bp, ca, slot_idx), xf_raw in zip(step_d_items, xf_blobs):
-                    if len(xf_raw) < 8:
+                    if xf_raw is None or len(xf_raw) < 8:
                         continue
                     xf_ptr = struct.unpack('<Q', xf_raw)[0]
                     if _is_plausible_user_ptr(xf_ptr):
@@ -435,11 +491,11 @@ def _enrich_contacts_transforms(
             step_e2_items: list[tuple[int, float, int, int, int, int]] = []
             if step_e1_items:
                 vt_reqs = [(xf_ptr, 8, anchor, xf_ptr, 8) for _i, _d, anchor, xf_ptr in step_e1_items]
-                vt_blobs = _read_batch_chunked(session, vt_reqs)
+                vt_blobs = _read_batch_step(session, vt_reqs, use_soft=use_read_batch_soft)
                 dyn_need = max(0x418, dyn_vel_off + 12)
                 stat_need = static_pos_off + 12
                 for (idx, dist_f14, anchor, xf_ptr), head in zip(step_e1_items, vt_blobs):
-                    if len(head) < 8:
+                    if head is None or len(head) < 8:
                         continue
                     vt_rva = struct.unpack_from('<Q', head, 0)[0] - module_base
                     if vt_rva == static_vt:
@@ -450,8 +506,10 @@ def _enrich_contacts_transforms(
             # Step E2: xf_ptr payloads
             if step_e2_items:
                 pay_reqs = [(xf_ptr, need, anchor, xf_ptr, need) for _i, _d, anchor, xf_ptr, _vt, need in step_e2_items]
-                pay_blobs = _read_batch_chunked(session, pay_reqs)
+                pay_blobs = _read_batch_step(session, pay_reqs, use_soft=use_read_batch_soft)
                 for (idx, dist_f14, _anchor, _xf_ptr, vt_rva, _need), payload in zip(step_e2_items, pay_blobs):
+                    if payload is None:
+                        continue
                     ckind, cpos, cvel, _r, _u, _f = _parse_xform_payload(
                         vt_rva, payload,
                         dyn_vt_rva=dyn_vt, static_vt_rva=static_vt,

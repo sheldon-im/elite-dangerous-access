@@ -1712,6 +1712,275 @@ class TestShipStateHub(unittest.TestCase):
             sess_bad = _SyntheticShipSession(build_id='0' * 64)
             self.assertEqual(hub._ensure_identity(sess_bad, sess_bad.game), (False, None, None))
 
+    def test_read_status_uses_bundle_cold_hot_and_falls_back_on_slab_miss(self) -> None:
+        from native.core.status import resolve_status_manager_offsets, resolve_status_profile_for_build
+
+        profile = resolve_status_profile_for_build(VERIFIED_BUILD)
+        offsets = resolve_status_manager_offsets(VERIFIED_BUILD)
+        assert profile is not None and offsets is not None
+
+        class _BundleStatusSession(_SyntheticShipSession):
+            def __init__(self):
+                super().__init__()
+                self.supports_bundle = True
+                self.bundle_calls: list[list[dict]] = []
+                self.begin_calls = 0
+
+            def begin(self, max_commands: int, max_elapsed_ms: int, *, fast: bool = False) -> dict:
+                self.begin_calls += 1
+                return super().begin(max_commands, max_elapsed_ms, fast=fast)
+
+            def bundle(self, max_commands: int, max_elapsed_ms: int, ops, *, fast: bool = False) -> dict:
+                self.bundle_calls.append(list(ops))
+                captured: list[dict] = []
+                results: list[dict] = []
+                for op_spec in ops:
+                    op_name = op_spec['op']
+                    if op_name == 'module':
+                        rva = op_spec['rva']
+                        sz = op_spec['size']
+                        blob = self._module_mem[rva][:sz]
+                        captured.append({'bytes': blob})
+                        results.append({'op': 'module', 'bytes': blob})
+                    elif op_name == 'read':
+                        def resolve_val(v):
+                            if isinstance(v, dict) and 'ref_op' in v:
+                                ref = captured[v['ref_op']]['bytes']
+                                val = struct.unpack_from('<Q', ref, v['byte_off'])[0]
+                                return val + v.get('add', 0)
+                            return v
+                        addr = resolve_val(op_spec['address'])
+                        sz = op_spec['size']
+                        blob = self._read_raw(addr, sz)
+                        captured.append({'bytes': blob})
+                        results.append({'op': 'read', 'bytes': blob})
+                return {'validated': True, 'commands': len(ops), 'results': results}
+
+        slab_addr = 0x20EE4500000
+        sm_buf = bytearray(0x400)
+        struct.pack_into('<Q', sm_buf, 0, MOD_BASE + profile.vtable_rva)
+        sm_buf[offsets.flags_base + 24] = 1  # InMainShip
+        struct.pack_into('<3i', sm_buf, offsets.pips_i32, 4, 4, 4)
+        struct.pack_into('<f', sm_buf, offsets.fuel_main_f32, 32.0)
+        struct.pack_into('<f', sm_buf, offsets.fuel_reservoir_f32, 0.5)
+        struct.pack_into('<i', sm_buf, offsets.heading_i32, 123)
+
+        sess = _BundleStatusSession()
+        sess.put_module(profile.pool_slab_rva, struct.pack('<Q', slab_addr))
+        slab_mem = bytearray(0x1000)
+        slab_mem[profile.slab_instance_offset:profile.slab_instance_offset + len(sm_buf)] = sm_buf
+        sess.put_heap(slab_addr, slab_mem)
+
+        hub = ShipStateHub()
+        # 1. Cold tick uses 1 bundle (module + read with $var binding), 0 begin() calls
+        s1 = hub.read_status(sess, sess.game)
+        self.assertIsNotNone(s1)
+        self.assertEqual(s1.heading, 123)
+        self.assertEqual(len(sess.bundle_calls), 1)
+        self.assertEqual([o['op'] for o in sess.bundle_calls[0]], ['module', 'read'])
+        self.assertEqual(sess.begin_calls, 0)
+
+        # 2. Hot tick uses 1 bundle (read only), updating heading cleanly
+        struct.pack_into('<i', slab_mem, profile.slab_instance_offset + offsets.heading_i32, 275)
+        s2 = hub.read_status(sess, sess.game)
+        self.assertIsNotNone(s2)
+        self.assertEqual(s2.heading, 275)
+        self.assertEqual(len(sess.bundle_calls), 2)
+        self.assertEqual([o['op'] for o in sess.bundle_calls[1]], ['read'])
+        self.assertEqual(sess.begin_calls, 0)
+
+        # 3. Cold instance shifted past slot 0 -> bundle falls back to begin/read_snapshot slab scan
+        hub2 = ShipStateHub()
+        slab_shifted = bytearray(0x2000)
+        struct.pack_into('<Q', slab_shifted, 0x48, 0x2000)
+        slab_shifted[0x400:0x400 + len(sm_buf)] = sm_buf
+        sess2 = _BundleStatusSession()
+        sess2.put_module(profile.pool_slab_rva, struct.pack('<Q', slab_addr))
+        sess2.put_heap(slab_addr, slab_shifted)
+        s3 = hub2.read_status(sess2, sess2.game)
+        self.assertIsNotNone(s3)
+        self.assertEqual(s3.status_mgr_addr, slab_addr + 0x400)
+        self.assertEqual(len(sess2.bundle_calls), 1)
+        self.assertEqual(sess2.begin_calls, 1)
+
+    def test_sensor_transforms_steps_b_to_e2_use_chunked_read_batch_soft(self) -> None:
+        from native.collector.packet_session import PacketAnchorChanged
+        from native.hubs.ship_state.bridges.sensor_transforms import _enrich_contacts_transforms
+
+        ent_vt = 0x111100
+        dyn_vt = 0x222200
+        static_vt = 0x333300
+        tid_xform = 2
+        sm_off = tid_xform * 16
+        static_pos_off = 0x60
+        dyn_vel_off = 0x1E0
+
+        class _SoftTransformSession:
+            module_base = MOD_BASE
+            closed = False
+            connection_failed = False
+            packet_id: int | None = None
+            supports_read_batch = True
+            supports_object_batch_soft = True
+            supports_read_batch_soft = True
+            max_read_batch_items = 64
+            max_read_batch_bytes = 262144
+            max_read_batch_line_chars = 3960
+
+            def __init__(self) -> None:
+                self.heap: dict[int, bytearray] = {}
+                self.soft_chunks: list[int] = []
+                self.hard_batch_calls = 0
+                self.fail_addrs: set[int] = set()
+                self.packet_anchor_at: int | None = None
+
+            def put(self, addr: int, buf: bytes | bytearray) -> None:
+                self.heap[addr] = bytearray(buf)
+
+            def _read_mem(self, addr: int, size: int) -> bytes:
+                for base, buf in self.heap.items():
+                    if base <= addr and addr + size <= base + len(buf):
+                        off = addr - base
+                        return bytes(buf[off:off + size])
+                raise KeyError(hex(addr))
+
+            def begin(self, *_a, **_k) -> dict:
+                self.packet_id = 1
+                return {'packet_id': 1}
+
+            def end_retry(self) -> dict:
+                self.packet_id = None
+                return {'validated': True}
+
+            def discard(self) -> None:
+                self.packet_id = None
+
+            def object_batch(self, reqs, *, soft: bool = False):
+                assert soft is True
+                out = []
+                for addr, vt, fields in reqs:
+                    if struct.unpack('<Q', self._read_mem(addr, 8))[0] != MOD_BASE + vt:
+                        out.append((False, 'object_vtable_mismatch'))
+                    else:
+                        out.append((True, {(o, s): self._read_mem(addr + o, s) for o, s in fields}))
+                return tuple(out)
+
+            def read_batch(self, _reqs):
+                self.hard_batch_calls += 1
+                raise AssertionError('must use read_batch_soft when supported')
+
+            def object_fields(self, address, vtable_rva, fields):
+                if struct.unpack('<Q', self._read_mem(address, 8))[0] != MOD_BASE + vtable_rva:
+                    raise ValueError('object_vtable_mismatch')
+                return {(o, s): self._read_mem(address + o, s) for o, s in fields}
+
+            def read(self, addr, sz, _slot, _exp, _sp):
+                return self._read_mem(addr, sz)
+
+            def read_batch_soft(self, reqs):
+                assert len(reqs) <= 64
+                self.soft_chunks.append(len(reqs))
+                out = []
+                for addr, sz, _slot, _exp, _sp in reqs:
+                    if self.packet_anchor_at is not None and addr == self.packet_anchor_at:
+                        self.packet_anchor_at = None
+                        self.packet_id = None
+                        raise PacketAnchorChanged(1, 'packet_anchor_changed')
+                    if addr in self.fail_addrs:
+                        out.append((False, 'owner_anchor_mismatch'))
+                    else:
+                        out.append((True, self._read_mem(addr, sz)))
+                return tuple(out)
+
+        sess = _SoftTransformSession()
+        raw_contacts = []
+        # Create 70 valid entities so Steps B-E2 exceed 64 and require chunking (64 + 6)
+        for i in range(70):
+            base = 0x20000000000 + i * 0x1000
+            schema = base + 0x200
+            comp_arr = base + 0x300
+            slot_map = base + 0x400
+            xf_ptr = base + 0x500
+
+            ebuf = bytearray(0x40)
+            struct.pack_into('<QQQ', ebuf, 0x00, MOD_BASE + ent_vt, 0, schema)
+            struct.pack_into('<Q', ebuf, 0x18, comp_arr)
+            sess.put(base, ebuf)
+
+            scbuf = bytearray(0x40)
+            struct.pack_into('<Q', scbuf, 0x30, slot_map)
+            sess.put(schema, scbuf)
+
+            smbuf = bytearray(sm_off + 8)
+            struct.pack_into('<Q', smbuf, sm_off, 1)
+            sess.put(slot_map, smbuf)
+
+            cabuf = bytearray(0x20)
+            struct.pack_into('<Q', cabuf, 8, xf_ptr)
+            sess.put(comp_arr, cabuf)
+
+            xfbuf = bytearray(0x80)
+            struct.pack_into('<Q', xfbuf, 0, MOD_BASE + static_vt)
+            struct.pack_into('<3f', xfbuf, static_pos_off, 100.0 + i, 0.0, 200.0)
+            sess.put(xf_ptr, xfbuf)
+
+            raw_contacts.append((i, 0, 200.0, False, base))
+
+        # Inject a soft failure on contact #1 in Step B and contact #2 in Step E2
+        sess.fail_addrs.add((0x20000000000 + 1 * 0x1000 + 0x200) + 0x30)
+        sess.fail_addrs.add(0x20000000000 + 2 * 0x1000 + 0x500)
+
+        cache = type('_C', (), {'pid': 1, 'creation': 1, 'radar_sys_addr': 1})()
+        res = _enrich_contacts_transforms(
+            sess,
+            raw_contacts,
+            module_base=MOD_BASE,
+            tid_xform=tid_xform,
+            ent_vt=ent_vt,
+            dyn_vt=dyn_vt,
+            static_vt=static_vt,
+            static_pos_off=static_pos_off,
+            dyn_vel_off=dyn_vel_off,
+            own_pos=(0.0, 0.0, 0.0),
+            own_vel=(0.0, 0.0, 0.0),
+            our_right=(1.0, 0.0, 0.0),
+            our_up=(0.0, 1.0, 0.0),
+            our_fwd=(0.0, 0.0, 1.0),
+            cache=cache,
+            now_mono=10.0,
+        )
+        self.assertEqual(sess.hard_batch_calls, 0)
+        self.assertTrue(all(n <= 64 for n in sess.soft_chunks))
+        self.assertIn(64, sess.soft_chunks)
+        self.assertEqual(len(res), 68)
+        self.assertNotIn(1, res)
+        self.assertNotIn(2, res)
+        # Soft transient failures must NOT poison the permanent non-entity cache
+        self.assertEqual(getattr(cache, '_non_entity_xform_ptrs', {}), {})
+
+        # Packet-level PacketAnchorChanged propagates to outer retry loop and recovers
+        sess.fail_addrs.clear()
+        sess.packet_anchor_at = (0x20000000000 + 0x200) + 0x30
+        res_retry = _enrich_contacts_transforms(
+            sess,
+            raw_contacts[:4],
+            module_base=MOD_BASE,
+            tid_xform=tid_xform,
+            ent_vt=ent_vt,
+            dyn_vt=dyn_vt,
+            static_vt=static_vt,
+            static_pos_off=static_pos_off,
+            dyn_vel_off=dyn_vel_off,
+            own_pos=(0.0, 0.0, 0.0),
+            own_vel=(0.0, 0.0, 0.0),
+            our_right=(1.0, 0.0, 0.0),
+            our_up=(0.0, 1.0, 0.0),
+            our_fwd=(0.0, 0.0, 1.0),
+            cache=cache,
+            now_mono=11.0,
+        )
+        self.assertEqual(len(res_retry), 4)
+
 
 if __name__ == '__main__':
     unittest.main()

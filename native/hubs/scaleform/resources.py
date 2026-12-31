@@ -99,24 +99,75 @@ def _read_registered_resources_fast(io, module_base: int, component: dict) -> di
     seen_resources: set[int] = set()
     entries: list[tuple[int, int, int]] = []
     raw_list_nodes: list[tuple[int, int, int, int, int]] = []
-    while node != sentinel:
-        if len(entries) >= MAX_BUTTON_NODES:
+    session = getattr(io, 'session', None) or io
+    if getattr(session, 'supports_walk_list', False) is True and callable(getattr(session, 'walk_list', None)):
+        _valid_ptr(first, 'button_node')
+        wl_spec = {
+            'head_addr': first,
+            'owner_slot': sentinel,
+            'expected_owner': first,
+            'span': 24,
+            'sentinel': sentinel,
+            'next_off': 0,
+            'prev_off': 8,
+            'node_read_size': 24,
+            'node_span': 24,
+            'max_nodes': MAX_BUTTON_NODES,
+            'anchor_mode': 'all',
+        }
+        call_fn = getattr(io, 'call', None)
+        wl = (
+            call_fn('walk_list', [MAX_BUTTON_NODES], lambda: session.walk_list(wl_spec))
+            if callable(call_fn)
+            else session.walk_list(wl_spec)
+        )
+        for wnode in wl.get('nodes') or ():
+            node_addr = number(wnode['addr'])
+            node_slot = number(wnode['owner_slot'])
+            _valid_ptr(node_addr, 'button_node')
+            if node_addr in seen_nodes:
+                raise ValueError('button_node_cycle')
+            seen_nodes.add(node_addr)
+            following, prior, item = struct.unpack_from('<3Q', wnode['bytes'], 0)
+            if prior != previous:
+                raise ValueError('button_node_previous_mismatch')
+            _valid_ptr(item, 'list_resource')
+            if item in seen_resources:
+                raise ValueError('duplicate_list_resource')
+            seen_resources.add(item)
+            entries.append((node_addr, item, node_addr + 16))
+            raw_list_nodes.append((node_addr, node_slot, following, prior, item))
+            previous = node_addr
+        stop_reason = wl.get('stop_reason')
+        if stop_reason == 'max_nodes':
             raise ValueError('button_node_limit')
-        _valid_ptr(node, 'button_node')
-        if node in seen_nodes:
+        if stop_reason == 'cycle':
             raise ValueError('button_node_cycle')
-        seen_nodes.add(node)
-        node_raw = io.read(node, 24, slot, node, 24)
-        following, prior, item = struct.unpack_from('<3Q', node_raw, 0)
-        if prior != previous:
+        if stop_reason == 'backlink_mismatch':
             raise ValueError('button_node_previous_mismatch')
-        _valid_ptr(item, 'list_resource')
-        if item in seen_resources:
-            raise ValueError('duplicate_list_resource')
-        seen_resources.add(item)
-        entries.append((node, item, node + 16))
-        raw_list_nodes.append((node, slot, following, prior, item))
-        previous, slot, node = node, node, following
+        if stop_reason == 'invalid_pointer':
+            raise ValueError('registered_ui_invalid_button_node')
+        if stop_reason not in ('sentinel', 'completed'):
+            raise ValueError('registered_ui_invalid_button_node')
+    else:
+        while node != sentinel:
+            if len(entries) >= MAX_BUTTON_NODES:
+                raise ValueError('button_node_limit')
+            _valid_ptr(node, 'button_node')
+            if node in seen_nodes:
+                raise ValueError('button_node_cycle')
+            seen_nodes.add(node)
+            node_raw = io.read(node, 24, slot, node, 24)
+            following, prior, item = struct.unpack_from('<3Q', node_raw, 0)
+            if prior != previous:
+                raise ValueError('button_node_previous_mismatch')
+            _valid_ptr(item, 'list_resource')
+            if item in seen_resources:
+                raise ValueError('duplicate_list_resource')
+            seen_resources.add(item)
+            entries.append((node, item, node + 16))
+            raw_list_nodes.append((node, slot, following, prior, item))
+            previous, slot, node = node, node, following
     if previous != last:
         raise ValueError('button_list_tail_mismatch')
 
@@ -186,6 +237,82 @@ def _read_resource_chain_fast(io, module_base: int, resource: int, resource_slot
     _valid_ptr(resource_slot, 'resource_slot')
     if manager is not None:
         _valid_ptr(manager, 'manager')
+
+    session = getattr(io, 'session', None) or io
+    if getattr(session, 'supports_chase', False) is True and callable(getattr(session, 'chase', None)):
+        steps = (
+            {
+                'next_off': 0x3a8,
+                'span': 0x3b0,
+                'expected_vtable_rva': VT['resource'],
+                'captures': ((0x100, 8),) if manager is not None else (),
+            },
+            {
+                'next_off': 0x18,
+                'span': 0x20,
+                'expected_vtable_rva': VT['holder'],
+            },
+            {
+                'next_off': 0x18,
+                'span': 0x20,
+                'expected_vtable_rva': VT['movie'],
+            },
+            {
+                'next_off': 0x198,
+                'span': 0x1a0,
+                'expected_vtable_rva': VT['script_root'],
+                'backlink_off': 0x10,
+                'backlink_mode': 'prev_node',
+            },
+            {
+                'next_off': 0x110,
+                'span': 0x118,
+                'expected_vtable_rva': _STAGE_VTABLE_RVA,
+            },
+            {
+                'next_off': 0xFFFFFFFF,
+                'span': 0xe8,
+                'expected_vtable_rva': VT['container'],
+                'backlink_off': 0x38,
+                'backlink_mode': 'prev_node',
+                'captures': ((0x6a, 4),),
+            },
+        )
+        chase_spec = {
+            'start_kind': 'heap',
+            'start_addr': resource,
+            'owner_slot': resource_slot,
+            'expected_owner': resource,
+            'span': 0x3b0,
+            'max_hops': 6,
+            'steps': steps,
+        }
+        call_fn = getattr(io, 'call', None)
+        res = (
+            call_fn('chase', [6], lambda: session.chase(chase_spec))
+            if callable(call_fn)
+            else session.chase(chase_spec)
+        )
+        hops = res.get('hops') or ()
+        if res.get('stop_reason') != 'completed' or len(hops) != 6:
+            raise ValueError('registered_ui_resource_chain_incomplete')
+        if manager is not None:
+            res_mgr = struct.unpack('<Q', hops[0]['captures'][0])[0]
+            if res_mgr != manager:
+                raise ValueError('registered_ui_resource_manager_mismatch')
+        holder = _valid_ptr(number(hops[1]['addr']), 'holder')
+        movie = _valid_ptr(number(hops[2]['addr']), 'movie')
+        script_root = _valid_ptr(number(hops[3]['addr']), 'script_root')
+        stage = _valid_ptr(number(hops[4]['addr']), 'stage')
+        root = _valid_ptr(number(hops[5]['addr']), 'root')
+        root_owner_slot = _valid_ptr(number(hops[5]['owner_slot']), 'root_owner_slot')
+        return {
+            'resource': hex(resource), 'resource_owner_slot': hex(resource_slot),
+            'manager': hex(manager) if manager is not None else None,
+            'holder': hex(holder), 'movie': hex(movie),
+            'script_root': hex(script_root), 'stage': hex(stage), 'root': hex(root),
+            'root_owner_slot': hex(root_owner_slot), 'source_scope': 'registered_ui_button_group_resource',
+        }
 
     res_vt_raw = io.read(resource, 8, resource_slot, resource, 0x3b0)
     if struct.unpack('<Q', res_vt_raw)[0] != module_base + VT['resource']:

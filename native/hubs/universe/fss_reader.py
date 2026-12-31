@@ -141,6 +141,11 @@ def parse_signal(raw: bytes, body_vtable: int, other_vtable: int) -> FssSignal |
                      tuple(part / size for part in position) if usable else (0.0, 0.0, 0.0))
 
 
+def _commit_packet(session: Any) -> bool:
+    end = _finish_packet(session, discard_only=False)
+    return isinstance(end, dict) and end.get('validated') is True
+
+
 class FssSignals:
     """Every signal that is not found yet: its direction, and its place on the tuning bar."""
 
@@ -181,7 +186,8 @@ class FssSignals:
             if struct.unpack_from('<Q', head)[0] != vtable or not 0 < count <= _SYSTEM_ROOM or not _heap(array):
                 return {}
             pointers = struct.unpack(f'<{count}Q', session.read(array, count * 8, system + _SYSTEM_LIST, array, count * 8))
-            _finish_packet(session, discard_only=True)
+            if not _commit_packet(session):
+                return {}
             return {pointer: array + i * 8 for i, pointer in enumerate(pointers) if _heap(pointer)}
         except PacketAnchorChanged:
             return {}
@@ -197,7 +203,8 @@ class FssSignals:
                 session.begin(4, 200, fast=True)
                 done.extend(session.read_batch([(address, _OBJECT_SIZE, slot, address, _OBJECT_SIZE)
                                                 for address, slot in rows[start:start + _OBJECTS_PER_PACKET]]))
-                _finish_packet(session, discard_only=True)
+                if not _commit_packet(session):
+                    return None
         except PacketAnchorChanged:
             return None
         finally:
@@ -241,7 +248,8 @@ def read_fss_state(session: Any, signals: FssSignals | None = None) -> FssSnapsh
         progress, tuner = (struct.unpack('<f', fields[key])[0] for key in (_PROGRESS, _TUNER))
         if not -0.01 <= progress <= 1.01 or not (-0.01 <= tuner <= 1.01 or tuner == _NOT_CALIBRATED):
             return None
-        _finish_packet(session, discard_only=True)
+        if not _commit_packet(session):
+            return None
         zoom = 1.0 / covers
         if tuner == _NOT_CALIBRATED or signals is None:
             return FssSnapshot(tuner, *rows, zoom, calibrated=tuner != _NOT_CALIBRATED)
@@ -294,8 +302,7 @@ class FssScreen:
                     if text is not None:
                         self._where = where
                         break
-            end = _finish_packet(session, discard_only=False)
-            return text if isinstance(end, dict) and end.get('validated') is True else None
+            return text if _commit_packet(session) else None
         except (PacketAnchorChanged, UIReadAborted):
             return None
         except Exception:

@@ -3947,6 +3947,170 @@ class CollectorResolutionTests(unittest.TestCase):
                     self.assertIsNone(stub.latest_ui_root_snapshot(max_age_s=5.0))
                     self.assertIsNone(stub.latest_ui_root_snapshot(max_age_s=5.0, full_only=True))
 
+    def test_async_vtable_scanner_lifecycle_log_naming_reset_and_close_proof(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from elite_access.native_client import NativeReadError
+        from elite_access.ui.reader import AsyncVtableScanner, _DefaultScaleformReader
+        from elite_access.ui.vtable_scanner import AsyncVtableScanner as ExtractedAsyncVtableScanner
+
+        self.assertIs(AsyncVtableScanner, ExtractedAsyncVtableScanner)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            proj = Path(tmpdir)
+            collector_bin = proj / 'collector.exe'
+            collector_bin.write_bytes(b'stub')
+            opened_logs: list[Path | None] = []
+            slice_started = threading.Event()
+            release_slice = threading.Event()
+            created_sessions: list[object] = []
+
+            class _FakeScannerSession:
+                supports_vtable_scan_resume = True
+
+                def __init__(self, binary, game, build_id, output=None, timeout=5.0, metrics=False):
+                    opened_logs.append(output)
+                    self.closed = False
+                    self.connection_failed = False
+                    self.child = None
+                    self.reader_thread = None
+                    created_sessions.append(self)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    self.close()
+
+                def close(self):
+                    self.closed = True
+                    release_slice.set()
+
+                def scan_vtable_slice(self, vtable_rva, *, start=0, max_hits=4, max_ms=250):
+                    slice_started.set()
+                    release_slice.wait(2.0)
+                    return (0x2000,), start + 0x1000
+
+            prev_env = os.environ.get('ELITE_ACCESS_RAW_COLLECTOR_LOG')
+            os.environ['ELITE_ACCESS_RAW_COLLECTOR_LOG'] = '1'
+            try:
+                scanner = AsyncVtableScanner(
+                    proj, CONTEXT, collector_path=collector_bin, session_factory=_FakeScannerSession,
+                )
+                # Lazy: 0 sessions / threads spawned before first poll_or_submit
+                self.assertEqual(len(created_sessions), 0)
+                self.assertIsNone(scanner._worker)
+
+                t0 = time.monotonic()
+                hits, next_addr, pending = scanner.poll_or_submit(0x5555, 0)
+                self.assertLess(time.monotonic() - t0, 0.05)
+                self.assertEqual((hits, next_addr, pending), ((), 0, True))
+                self.assertTrue(slice_started.wait(1.0))
+
+                # Second poll while in flight returns immediately
+                hits2, next2, pending2 = scanner.poll_or_submit(0x5555, 0)
+                self.assertEqual((hits2, next2, pending2), ((), 0, True))
+
+                release_slice.set()
+                deadline = time.monotonic() + 1.0
+                while not scanner.is_ready(0x5555, 0) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(scanner.is_ready(0x5555, 0))
+                hits3, next3, pending3 = scanner.poll_or_submit(0x5555, 0)
+                self.assertEqual((hits3, next3, pending3), ((0x2000,), 0x1000, False))
+                self.assertEqual(len(opened_logs), 1)
+                self.assertIsNotNone(opened_logs[0])
+                self.assertRegex(opened_logs[0].name, r'^gen-1-[0-9a-f]{8}-scan\.raw\.jsonl$')
+                self.assertTrue(scanner.close(timeout=2.0))
+                self.assertTrue(created_sessions[0].closed)
+            finally:
+                if prev_env is None:
+                    os.environ.pop('ELITE_ACCESS_RAW_COLLECTOR_LOG', None)
+                else:
+                    os.environ['ELITE_ACCESS_RAW_COLLECTOR_LOG'] = prev_env
+
+            # _DefaultScaleformReader resets _vtable_scanner on identity change and checks close() proof
+            reader = _DefaultScaleformReader(proj)
+            reader._scanner_ident = (CONTEXT.pid, CONTEXT.creation, CONTEXT.build_id, CONTEXT.executable)
+
+            class _StubMainSession:
+                packet_id = None
+                connection_failed = False
+                closed = False
+                child = None
+                reader_thread = None
+
+                def __exit__(self, *args):
+                    self.closed = True
+
+            class _FakeFailingScanner:
+                def __init__(self, result: bool):
+                    self.result = result
+                    self.close_calls = 0
+
+                def close(self, timeout=2.0):
+                    self.close_calls += 1
+                    return self.result
+
+            reader._session = _StubMainSession()
+            fail_scanner = _FakeFailingScanner(False)
+            reader._vtable_scanner = fail_scanner
+            proof_bad = reader.close()
+            self.assertFalse(proof_bad.complete)
+            self.assertEqual(proof_bad.pending_jobs, 1)
+            self.assertEqual(proof_bad.detail, 'ui_provider_close_incomplete')
+            self.assertEqual(fail_scanner.close_calls, 1)
+
+            reader._session = _StubMainSession()
+            ok_scanner = _FakeFailingScanner(True)
+            reader._vtable_scanner = ok_scanner
+            proof_ok = reader.close()
+            self.assertTrue(proof_ok.complete)
+            self.assertEqual(proof_ok.detail, 'read_only_collector_closed_no_game_exit_requested')
+            self.assertEqual(ok_scanner.close_calls, 1)
+            self.assertIsNone(reader._vtable_scanner)
+
+            # _ensure_session closes prior session + scanner when context identity changes
+            prev_close_calls = []
+            reader._session = _StubMainSession()
+            reader._vtable_scanner = _FakeFailingScanner(True)
+            reader._scanner_ident = (99999, 1, 'b' * 64, 'C:/other/Game.exe')
+
+            class _MockNewSession:
+                def __init__(self, *a, **kw):
+                    self.module_base = 0x7FF600000000
+                    self.packet_id = None
+                    self.connection_failed = False
+                    self.closed = False
+                    self.child = None
+                    self.reader_thread = None
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    self.closed = True
+
+            with patch('native.collector.module_watch.ModuleWatchSession', _MockNewSession), \
+                 patch('elite_access.ui.collector_loader._resolve_collector_binary', return_value=(collector_bin, 'c' * 64)):
+                new_sess, _cache = reader._ensure_session(CONTEXT)
+                self.assertIsInstance(new_sess, _MockNewSession)
+                self.assertIsInstance(new_sess.scan_coordinator, AsyncVtableScanner)
+                self.assertEqual(reader._scanner_ident, (CONTEXT.pid, CONTEXT.creation, CONTEXT.build_id, CONTEXT.executable))
+                self.assertTrue(reader.close().complete)
+
+                # _ensure_session checks _vtable_scanner.close() even when _session is None
+                reader._session = None
+                stuck_scanner = _FakeFailingScanner(False)
+                reader._vtable_scanner = stuck_scanner
+                with self.assertRaisesRegex(NativeReadError, '^collector_close_incomplete:ui_provider_close_incomplete$'):
+                    reader._ensure_session(CONTEXT)
+                self.assertTrue(reader._close_pending)
+                self.assertIs(reader._vtable_scanner, stuck_scanner)
+                stuck_scanner.result = True
+                self.assertTrue(reader.close().complete)
+
 
 if __name__ == '__main__':
     unittest.main()

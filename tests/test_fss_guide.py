@@ -89,13 +89,19 @@ class FakeSession:
     def discard(self):
         self.packet_id = None
 
-    end_retry = discard
+    def end_retry(self):
+        self.packet_id = None
+        return {'validated': True}
 
 
 class BridgeTests(unittest.TestCase):
     def setUp(self):
         self.session = FakeSession()
-        patcher = mock.patch.object(fss_bridge, '_finish_packet', lambda s, discard_only: s.discard())
+        patcher = mock.patch.object(
+            fss_bridge,
+            '_finish_packet',
+            lambda s, discard_only: s.discard() if discard_only else s.end_retry(),
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -129,12 +135,35 @@ class BridgeTests(unittest.TestCase):
                 self.assertIsNone(fss_bridge.read_fss_state(session))
                 self.assertIsNone(session.packet_id)
 
+    def test_unvalidated_packet_returns_none_without_mutating_signals(self):
+        for failure in (
+            lambda: {'validated': False},
+            lambda: (_ for _ in ()).throw(fss_bridge.PacketAnchorChanged(1, 'packet_anchor_changed_at_end')),
+        ):
+            with self.subTest(failure=failure):
+                session = FakeSession()
+                signals = fss_bridge.FssSignals()
+                session.end_retry = lambda f=failure: (setattr(session, 'packet_id', None), f())[1]
+                with mock.patch.object(signals, 'update') as update_mock:
+                    self.assertIsNone(fss_bridge.read_fss_state(session, signals))
+                update_mock.assert_not_called()
+                self.assertIsNone(session.packet_id)
+                self.assertIsNone(signals.unfound)
+                self.assertEqual(signals.tunings, {})
+                self.assertEqual(signals.bodies, set())
+                self.assertEqual(signals.unreadable, ())
+                self.assertEqual((signals._last, signals._tried), (0.0, 0.0))
+
 
 class SystemListTests(unittest.TestCase):
     SYSTEM, ARRAY, OBJECTS = 0x200040000, 0x200050000, 0x200060000
 
     def setUp(self):
-        patcher = mock.patch.object(fss_bridge, '_finish_packet', lambda s, discard_only: s.discard())
+        patcher = mock.patch.object(
+            fss_bridge,
+            '_finish_packet',
+            lambda s, discard_only: s.discard() if discard_only else s.end_retry(),
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
         self.session = session = FakeSession()
@@ -210,6 +239,56 @@ class SystemListTests(unittest.TestCase):
         got = fss_bridge.read_fss_state(self.session, fss_bridge.FssSignals())
         self.assertEqual((got.unfound, len(got.unreadable)), ((), 2))
         self.assertIn('1000: unknown type', got.unreadable)
+
+    def test_unvalidated_signal_packets_return_empty_and_preserve_prior_signals(self):
+        raw = self.session.memory[self.OBJECTS]
+        struct.pack_into('<3B', raw, 0x1C, 1, 0, 1)
+        struct.pack_into('<3d', raw, 0x20, 0.0, 0.0, 5e11)
+        signals = fss_bridge.FssSignals()
+        warm = fss_bridge.read_fss_state(self.session, signals)
+        self.assertEqual(dict(warm.unfound), {1000: (0.0, 0.0, 1.0)})
+
+        # _system_slots returns {} when commit validation fails
+        orig_end_retry = self.session.end_retry
+        try:
+            self.session.end_retry = lambda: (setattr(self.session, 'packet_id', None), {'validated': False})[1]
+            self.assertEqual(
+                fss_bridge.FssSignals._system_slots(
+                    self.session, self.SYSTEM, self.session.CTRL + 0x80 + 0x138,
+                    self.session.module_base + RECIPE.system_vtable_rva,
+                ),
+                {},
+            )
+            self.session.end_retry = lambda: (
+                setattr(self.session, 'packet_id', None),
+                (_ for _ in ()).throw(fss_bridge.PacketAnchorChanged(1, 'packet_anchor_changed_at_end')),
+            )[1]
+            self.assertEqual(
+                fss_bridge.FssSignals._system_slots(
+                    self.session, self.SYSTEM, self.session.CTRL + 0x80 + 0x138,
+                    self.session.module_base + RECIPE.system_vtable_rva,
+                ),
+                {},
+            )
+
+            # _read returns None and FssSignals preserves warm state when batch packet fails validation
+            calls = [0]
+
+            def fail_second_packet():
+                calls[0] += 1
+                self.session.packet_id = None
+                if calls[0] >= 3:
+                    return {'validated': False}
+                return {'validated': True}
+
+            self.session.end_retry = fail_second_packet
+            signals._tried = 0.0
+            got = fss_bridge.read_fss_state(self.session, signals)
+            self.assertIsNotNone(got)
+            self.assertEqual(dict(got.unfound), {1000: (0.0, 0.0, 1.0)})
+            self.assertIsNone(self.session.packet_id)
+        finally:
+            self.session.end_retry = orig_end_retry
 
 
 class DirectionTests(unittest.TestCase):

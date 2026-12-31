@@ -47,6 +47,7 @@ class _BatchTrackerSession:
         mod_mem: dict[int, bytes] | None = None,
         *,
         supports_read_batch: bool = True,
+        supports_object_batch_soft: bool = False,
         max_read_batch_items: int = 64,
         effective_max_batch_bytes: int = 32768,
         max_read_batch_line_chars: int = 3960,
@@ -60,6 +61,7 @@ class _BatchTrackerSession:
         self.supports_fast_packet = True
         self.supports_vtable_scan = True
         self.supports_read_batch = supports_read_batch
+        self.supports_object_batch_soft = supports_object_batch_soft
         self.max_read_batch_items = max_read_batch_items
         self.effective_max_batch_bytes = effective_max_batch_bytes
         self.max_read_batch_line_chars = max_read_batch_line_chars
@@ -72,6 +74,7 @@ class _BatchTrackerSession:
         self.read_calls = 0
         self.read_batch_calls = 0
         self.object_field_calls = 0
+        self.object_batch_calls = 0
         self.bytes_read = 0
         self.events: list[tuple[str, object]] = []
         self.read_requests: list[tuple[int, int, int, int, int]] = []
@@ -176,6 +179,23 @@ class _BatchTrackerSession:
             raise PacketAnchorChanged(1, 'object_vtable_mismatch')
         return {(off, sz): _raw_mem_read(self.mem, addr + off, sz) for off, sz in fields}
 
+    def object_batch(self, requests, *, soft: bool = False):
+        if self.packet_id is None:
+            raise ValueError('watch_object_batch_invalid')
+        self.object_batch_calls += 1
+        self.events.append(('object_batch', len(requests)))
+        out = []
+        for addr, expected_vt, fields in requests:
+            vt_actual = struct.unpack('<Q', _raw_mem_read(self.mem, addr, 8))[0] - MB
+            if vt_actual != expected_vt:
+                if not soft:
+                    self.packet_id = None
+                    raise PacketAnchorChanged(1, 'object_vtable_mismatch')
+                out.append((False, 'object_vtable_mismatch'))
+            else:
+                out.append((True, {(off, sz): _raw_mem_read(self.mem, addr + off, sz) for off, sz in fields}))
+        return tuple(out)
+
 
 def _flat_mem(regions: dict[int, bytes | bytearray]) -> dict[int, bytes]:
     out: dict[int, bytes] = {}
@@ -259,6 +279,28 @@ class FlightCombatBridgesPerfTests(unittest.TestCase):
         assert snap_rec is not None
         self.assertIsNotNone(snap_rec.locked_contact and snap_rec.locked_contact.unit_xyz)
         self.assertNotIn(ent_locked, getattr(RadarBridgeCache(), '_non_entity_xform_ptrs', {}))
+
+        # Step A with supports_object_batch_soft=True resolves all 7 valid ships + isolates canister in 1 packet with 0 retries
+        cache_soft = RadarBridgeCache()
+        s_soft = _BatchTrackerSession(
+            mb_builder.mem,
+            mb_builder.mod_mem,
+            supports_read_batch=True,
+            supports_object_batch_soft=True,
+        )
+        snap_soft = read_sensor_snapshot(
+            s_soft, radar_obj_addr=robj_addr, build_id=BUILD_ID, cache=cache_soft, now_mono=12.0,
+        )
+        self.assertIsNotNone(snap_soft)
+        assert snap_soft is not None
+        self.assertEqual(len(snap_soft.contacts), len(snap_batch.contacts))
+        self.assertEqual(snap_soft.locked_contact.unit_xyz, snap_batch.locked_contact.unit_xyz)
+        self.assertEqual(s_soft.object_batch_calls, 1)
+        # Only Phase 1 SensorSystem object_fields(radar_obj_addr) runs; zero Phase 2 serial object_fields calls.
+        self.assertEqual(s_soft.object_field_calls, 1)
+        # Only 1 Phase-2 packet opened (no vtable-mismatch retry), compared to 2 on s_batch!
+        self.assertLess(s_soft.begin_calls, s_batch.begin_calls)
+        self.assertEqual(len(getattr(cache_soft, '_non_entity_xform_ptrs', {})), 1)
 
     def test_h15_gunsight_level_batch_and_dynamic_no_lead_cooldown(self) -> None:
         mb_builder = _MemoryBuilder()

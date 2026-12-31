@@ -1,6 +1,7 @@
 """Read-only fresh-packet Scaleform menu and traits discovery."""
 from __future__ import annotations
 
+from native.collector.batching import resolve_batch_limits
 from native.hubs.scaleform.as3_catalog import catalog_slots, qualified_class_name
 from native.collector.packet_session import number
 from native.hubs.scaleform.menu_packet import HelpPacket
@@ -63,8 +64,8 @@ class DiscoveryPacket(HelpPacket):
             cap = getattr(read_many, 'max_batch_bytes', None)
             if type(cap) is not int or cap <= 0:
                 sess = getattr(io, 'session', None)
-                cap = getattr(sess, 'max_read_batch_bytes', None)
-            if type(cap) is int and 0 < cap <= 32768:
+                cap = resolve_batch_limits(sess)[1] if sess is not None else None
+            if type(cap) is int and 0 < cap <= 262144:
                 _abortable_read_many.max_batch_bytes = cap
             read_many_fn = _abortable_read_many
         else:

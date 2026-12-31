@@ -154,6 +154,48 @@ class NativeReadSessionCloseTests(unittest.TestCase):
                 launched_cmd = popen.call_args.args[0]
                 self.assertEqual('--metrics' in launched_cmd, metrics_enabled)
 
+    def test_effective_read_and_span_limits_follow_server_greeting(self):
+        self.assertEqual(self.reader.effective_max_read_size, 4096)
+        self.assertEqual(self.reader.effective_max_owner_span, 1048576)
+        with self.assertRaises(ValueError):
+            self.reader.read(4096, 65536, 8192, 4096, 67108864)
+
+        for bad in (None, 'bad', {'max_read_size': True, 'max_owner_span': 0}, {'max_read_size': -5, 'max_owner_span': '1024'}):
+            self.reader.server_greeting = bad
+            self.assertEqual(self.reader.effective_max_read_size, 4096)
+            self.assertEqual(self.reader.effective_max_owner_span, 1048576)
+
+        self.reader.server_greeting = {'max_read_size': 1024, 'max_owner_span': 512}
+        self.assertEqual(self.reader.effective_max_read_size, 4096)
+        self.assertEqual(self.reader.effective_max_owner_span, 1048576)
+
+        self.reader.server_greeting = {'max_read_size': 131072, 'max_owner_span': 134217728}
+        self.assertEqual(self.reader.effective_max_read_size, 65536)
+        self.assertEqual(self.reader.effective_max_owner_span, 67108864)
+
+        self.reader.server_greeting = {'max_read_size': 65536, 'max_owner_span': 67108864}
+        self.assertEqual(self.reader.effective_max_read_size, 65536)
+        self.assertEqual(self.reader.effective_max_owner_span, 67108864)
+        payload = b'Z' * 65536
+        self.reader.messages.put(json.dumps({
+            'schema': 1,
+            'source': 'native',
+            'kind': 'native_sample',
+            'payload': {
+                'command_id': 1,
+                'pid': 42,
+                'creation_filetime': '1',
+                'build_id': 'a' * 64,
+                'address': '0x1000',
+                'size': 65536,
+                'double_read_equal': True,
+                'owner_anchor_checked': True,
+                'bytes_hex': payload.hex(),
+            },
+        }) + '\n')
+        self.assertEqual(self.reader.read(4096, 65536, 8192, 4096, 67108864), payload)
+        self.stdin.write.assert_called_once_with('read 4096 65536 8192 4096 67108864\n')
+
 
 @unittest.skipUnless(os.name == 'nt' and BINARY.is_file(), 'build the Windows native collector first')
 class NativeReadSessionIntegrationTests(unittest.TestCase):
@@ -229,6 +271,35 @@ class NativeReadSessionIntegrationTests(unittest.TestCase):
         self.assertEqual(rows[-2]['payload']['commands'], 1)
         self.assertEqual(rows[-1]['payload']['sha256']['calls'], 1)
         self.assertIsNone(self.fixture.poll())
+
+    def test_binary_default_and_text_env_override_produce_matching_bytes_and_logs(self):
+        with self.session() as reader:
+            self.assertTrue(reader.supports_binary)
+            self.assertTrue(reader.binary_active)
+            self.assertEqual(self.read(reader), TEXT)
+        bin_rows = self.records()
+        self.assertEqual(bin_rows[-2]['kind'], 'native_server_stopped')
+        self.assertEqual(bin_rows[-1]['kind'], 'native_metrics')
+        sample_bin = next(r for r in bin_rows if r['kind'] == 'native_sample')
+        self.assertEqual(bytes.fromhex(sample_bin['payload']['bytes_hex']), TEXT)
+        self.assertIsInstance(sample_bin['qpc_ns'], int)
+        self.assertIsInstance(sample_bin['payload']['capture_window_ns'], int)
+
+        prev_env = os.environ.get('ELITE_ACCESS_COLLECTOR_TEXT')
+        os.environ['ELITE_ACCESS_COLLECTOR_TEXT'] = '1'
+        try:
+            text_out = Path(self.temp.name) / 'native-text.jsonl'
+            with NativeReadSession(BINARY, self.game, self.build_id, output=text_out, timeout=5) as reader:
+                self.assertFalse(reader.binary_active)
+                self.assertEqual(self.read(reader), TEXT)
+            text_rows = [json.loads(line) for line in text_out.read_text(encoding='utf-8').splitlines()]
+            sample_txt = next(r for r in text_rows if r['kind'] == 'native_sample')
+            self.assertEqual(sample_txt['payload']['bytes_hex'], sample_bin['payload']['bytes_hex'])
+        finally:
+            if prev_env is None:
+                os.environ.pop('ELITE_ACCESS_COLLECTOR_TEXT', None)
+            else:
+                os.environ['ELITE_ACCESS_COLLECTOR_TEXT'] = prev_env
 
 
 if __name__ == '__main__':

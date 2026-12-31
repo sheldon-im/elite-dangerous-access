@@ -5293,6 +5293,457 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
                     else:
                         self.assertIsNone(snap)
 
+    def test_chase_fast_path_for_resource_chain_and_ancestor_walk(self):
+        import struct
+        from native.collector.packet_session import Limits, WatchReads
+        from native.hubs.scaleform.constants import BUILD_ID, VT
+        from native.hubs.scaleform.focus_manager import _resolve_ancestors_fast
+        from native.hubs.scaleform.models import UISessionCache
+        from native.hubs.scaleform.resources import _STAGE_VTABLE_RVA, _read_resource_chain_fast
+        from native.tests.fixtures_scaleform import RegisteredOptionsMemory
+
+        # 1. _read_resource_chain_fast with supports_chase=True executes 1 chase and matches serial output.
+        rom = RegisteredOptionsMemory()
+        chase_calls: list[dict] = []
+
+        class _ChaseRomSession:
+            module_base = rom.module_base
+            supports_read_batch = True
+            supports_chase = True
+            max_read_batch_items = 64
+            max_read_batch_bytes = 32768
+            max_read_batch_line_chars = 3960
+            command_id = 0
+
+            def __init__(self, *, force_stop_reason: str = 'completed') -> None:
+                self.force_stop_reason = force_stop_reason
+                self.serial_calls = 0
+
+            def read(self, *req):
+                self.serial_calls += 1
+                return rom.read(*req)
+
+            def read_batch(self, reqs):
+                self.serial_calls += 1
+                return tuple(rom.read(*req) for req in reqs)
+
+            def chase(self, spec: dict):
+                chase_calls.append(spec)
+                cur = spec['start_addr']
+                slot = spec['owner_slot']
+                hops = []
+                for step in spec['steps']:
+                    vt = struct.unpack('<Q', rom.read(cur, 8, slot, cur, step['span']))[0]
+                    assert vt == rom.module_base + step['expected_vtable_rva']
+                    caps = tuple(
+                        rom.read(cur + off, sz, slot, cur, step['span'])
+                        for off, sz in step.get('captures', ())
+                    )
+                    hops.append({'addr': cur, 'owner_slot': slot, 'captures': caps})
+                    if step['next_off'] == 0xFFFFFFFF:
+                        break
+                    next_slot = cur + step['next_off']
+                    cur = struct.unpack('<Q', rom.read(next_slot, 8, slot, cur, step['span']))[0]
+                    slot = next_slot
+                return {'stop_reason': self.force_stop_reason, 'hops': tuple(hops)}
+
+        s_chase = _ChaseRomSession()
+        io_chase = WatchReads(s_chase, Limits(max_requests=200, max_seconds=5.0), emit=None)
+        chain_chase = _read_resource_chain_fast(
+            io_chase, rom.module_base, rom.resource, rom.button_nodes[0] + 16, rom.manager,
+        )
+        self.assertEqual(s_chase.serial_calls, 0)
+        self.assertEqual(len(chase_calls), 1)
+        self.assertEqual(int(chain_chase['root'], 0), rom.root)
+        self.assertEqual(int(chain_chase['root_owner_slot'], 0), rom.stage + 0x110)
+
+        with self.assertRaisesRegex(ValueError, '^registered_ui_resource_manager_mismatch$'):
+            _read_resource_chain_fast(
+                io_chase, rom.module_base, rom.resource, rom.button_nodes[0] + 16, rom.manager + 0x100,
+            )
+        s_bad = _ChaseRomSession(force_stop_reason='null_ptr')
+        io_bad = WatchReads(s_bad, Limits(max_requests=200, max_seconds=5.0), emit=None)
+        with self.assertRaisesRegex(ValueError, '^registered_ui_resource_chain_incomplete$'):
+            _read_resource_chain_fast(
+                io_bad, rom.module_base, rom.resource, rom.button_nodes[0] + 16, rom.manager,
+            )
+
+        # 2. _resolve_ancestors_fast cold walk uses 1 repeating chase (stage stop_addr or fast soft mode).
+        mb = 0x140000000
+        stage_addr = 0x50000
+        root_disp = 0x51000
+        mid_disp = 0x52000
+        foc_disp = 0x53000
+        mem_map: dict[int, bytearray] = {}
+        for addr, parent in ((root_disp, stage_addr), (mid_disp, root_disp), (foc_disp, mid_disp)):
+            buf = bytearray(0xe8)
+            struct.pack_into('<Q', buf, 0, mb + (VT['container'] if addr != stage_addr else _STAGE_VTABLE_RVA))
+            struct.pack_into('<Q', buf, 0x38, parent)
+            struct.pack_into('<H', buf, 0x6a, 0x4000)
+            mem_map[addr] = buf
+        stage_buf = bytearray(0x118)
+        struct.pack_into('<Q', stage_buf, 0, mb + _STAGE_VTABLE_RVA)
+        mem_map[stage_addr] = stage_buf
+
+        class _AncSession:
+            module_base = mb
+            build_id = BUILD_ID
+            supports_read_batch = True
+            supports_chase = True
+            _packet_fast_mode = True
+            max_read_batch_items = 64
+            max_read_batch_bytes = 32768
+            max_read_batch_line_chars = 3960
+            command_id = 0
+
+            def __init__(self, *, use_chase: bool) -> None:
+                self.supports_chase = use_chase
+                self.read_calls = 0
+                self.chase_specs: list[dict] = []
+
+            def read(self, addr, size, *_rest):
+                self.read_calls += 1
+                return bytes(mem_map[addr][:size])
+
+            def read_batch(self, reqs):
+                return tuple(self.read(*r) for r in reqs)
+
+            def chase(self, spec: dict):
+                self.chase_specs.append(spec)
+                cur = spec['start_addr']
+                slot = spec['owner_slot']
+                step = spec['steps'][0]
+                hops = []
+                for _ in range(spec['max_hops']):
+                    if cur == spec.get('stop_addr') and spec.get('stop_addr'):
+                        return {'stop_reason': 'stop_addr', 'hops': tuple(hops)}
+                    vt = struct.unpack('<Q', mem_map[cur][:8])[0]
+                    if vt != mb + step['expected_vtable_rva']:
+                        return {'stop_reason': 'vtable_mismatch', 'hops': tuple(hops)}
+                    caps = tuple(bytes(mem_map[cur][off:off + sz]) for off, sz in step['captures'])
+                    hops.append({'addr': cur, 'owner_slot': slot, 'captures': caps})
+                    slot = cur + step['next_off']
+                    cur = struct.unpack('<Q', mem_map[cur][step['next_off']:step['next_off'] + 8])[0]
+                return {'stop_reason': 'max_hops', 'hops': tuple(hops)}
+
+        for with_stage_node in (True, False):
+            s_ch = _AncSession(use_chase=True)
+            s_ser = _AncSession(use_chase=False)
+            io_ch = WatchReads(s_ch, Limits(max_requests=200, max_seconds=5.0), emit=None)
+            io_ser = WatchReads(s_ser, Limits(max_requests=200, max_seconds=5.0), emit=None)
+            g_ch = type('_G', (), {'io': io_ch, 'base': mb, 'nodes': {root_disp: {'parent': stage_addr}} if with_stage_node else {}, 'instances': {}})()
+            g_ser = type('_G', (), {'io': io_ser, 'base': mb, 'nodes': {}, 'instances': {}})()
+            foc_node = {'address': foc_disp, 'parent': mid_disp}
+            res_ch = _resolve_ancestors_fast(g_ch, foc_node, root_display=root_disp, holder=0x60000, root_class='OptionsApp', cache=UISessionCache(mb))
+            res_ser = _resolve_ancestors_fast(g_ser, foc_node, root_display=root_disp, holder=0x60000, root_class='OptionsApp', cache=UISessionCache(mb))
+            self.assertIsNotNone(res_ch)
+            self.assertEqual(res_ch, res_ser)
+            self.assertEqual(s_ch.read_calls, 0)
+            self.assertEqual(len(s_ch.chase_specs), 1)
+            self.assertEqual(s_ch.chase_specs[0]['soft'], not with_stage_node)
+
+    def test_walk_list_fast_path_for_registered_resources(self):
+        import struct
+        from native.collector.packet_session import Limits, WatchReads
+        from native.hubs.scaleform.resources import _read_registered_resources_fast
+        from native.tests.fixtures_scaleform import GroupMemory
+
+        def _make_walk_session(gm, *, override_stop: str | None = None, corrupt_node0_prior: bool = False):
+            class _WalkGroupSession:
+                module_base = gm.module_base
+                supports_read_batch = True
+                supports_walk_list = True
+                max_read_batch_items = 64
+                max_read_batch_bytes = 32768
+                max_read_batch_line_chars = 3960
+                command_id = 0
+
+                def __init__(self) -> None:
+                    self.node_reads = 0
+                    self.walk_specs: list[dict] = []
+
+                def read(self, *req):
+                    if req[0] in gm.nodes:
+                        self.node_reads += 1
+                    return gm.read(*req)
+
+                def read_batch(self, reqs):
+                    return tuple(self.read(*req) for req in reqs)
+
+                def walk_list(self, spec: dict):
+                    self.walk_specs.append(spec)
+                    cur = spec['head_addr']
+                    slot = spec['owner_slot']
+                    nodes = []
+                    while cur != spec['sentinel'] and len(nodes) < spec['max_nodes']:
+                        raw = gm.raw(cur, 24)
+                        if corrupt_node0_prior and len(nodes) == 0:
+                            nxt, _pr, itm = struct.unpack_from('<3Q', raw, 0)
+                            raw = struct.pack('<3Q', nxt, 0x12340, itm)
+                        nxt = struct.unpack_from('<Q', raw, 0)[0]
+                        nodes.append({'addr': cur, 'owner_slot': slot, 'next': nxt, 'bytes': raw})
+                        slot = cur
+                        cur = nxt
+                    stop = override_stop or ('completed' if (len(nodes) >= spec['max_nodes'] and cur == spec['sentinel']) else ('max_nodes' if cur != spec['sentinel'] else 'sentinel'))
+                    return {'stop_reason': stop, 'nodes': tuple(nodes)}
+
+            return _WalkGroupSession()
+
+        # 1. Exact parity with sequential walk + _button_group_meta populated + 0 node reads
+        gm = GroupMemory(count=3)
+        s_wl = _make_walk_session(gm)
+        io_wl = WatchReads(s_wl, Limits(max_requests=200, max_seconds=5.0), emit=None)
+        res_wl = _read_registered_resources_fast(io_wl, gm.module_base, gm.descriptor)
+
+        gm_ser = GroupMemory(count=3)
+        gm_ser.supports_walk_list = False
+        io_ser = WatchReads(gm_ser, Limits(max_requests=200, max_seconds=5.0), emit=None)
+        res_ser = _read_registered_resources_fast(io_ser, gm_ser.module_base, gm_ser.descriptor)
+
+        self.assertEqual(res_wl, res_ser)
+        self.assertEqual(s_wl.node_reads, 0)
+        self.assertEqual(len(s_wl.walk_specs), 1)
+        self.assertEqual(io_wl._button_group_meta[gm.manager], io_ser._button_group_meta[gm_ser.manager])
+
+        # 2. Exact 32-node boundary returning stop_reason='completed' succeeds
+        gm32 = GroupMemory(count=32)
+        s_32 = _make_walk_session(gm32)
+        io_32 = WatchReads(s_32, Limits(max_requests=200, max_seconds=5.0), emit=None)
+        res_32 = _read_registered_resources_fast(io_32, gm32.module_base, gm32.descriptor)
+        self.assertEqual(len(res_32['resources']), 32)
+        self.assertEqual(len(io_32._button_group_meta[gm32.manager]['list_nodes']), 32)
+
+        # 3. Node 0 prior != sentinel raises button_node_previous_mismatch
+        s_bad_p0 = _make_walk_session(gm, corrupt_node0_prior=True)
+        io_bad_p0 = WatchReads(s_bad_p0, Limits(max_requests=200, max_seconds=5.0), emit=None)
+        with self.assertRaisesRegex(ValueError, '^button_node_previous_mismatch$'):
+            _read_registered_resources_fast(io_bad_p0, gm.module_base, gm.descriptor)
+
+        # 4. Stop reason error mappings match sequential walk strings
+        for stop_reason, expected_err in (
+            ('max_nodes', 'button_node_limit'),
+            ('cycle', 'button_node_cycle'),
+            ('backlink_mismatch', 'button_node_previous_mismatch'),
+            ('invalid_pointer', 'registered_ui_invalid_button_node'),
+        ):
+            with self.subTest(stop_reason=stop_reason):
+                s_err = _make_walk_session(gm, override_stop=stop_reason)
+                io_err = WatchReads(s_err, Limits(max_requests=200, max_seconds=5.0), emit=None)
+                with self.assertRaisesRegex(ValueError, f'^{expected_err}$'):
+                    _read_registered_resources_fast(io_err, gm.module_base, gm.descriptor)
+
+    def test_stage2_bridge_batch_and_discovery_256k_cap(self):
+        import struct
+        from unittest.mock import patch
+        from native.hubs.scaleform.constants import BUILD_ID, VT
+        from native.hubs.scaleform.discovery_packet import DiscoveryPacket
+        from native.hubs.scaleform.menu_packet import MenuPacket
+
+        mb = 0x140000000
+        addr = 0x100000
+        slot = 0x90000
+        idx = 0x50
+        iface = addr + 4 * idx
+        inst = 0x200000
+        traits = 0x300000
+        mem = {
+            (iface, 32): struct.pack('<4Q', mb + VT['movieclip_bridge'], 0, inst, addr),
+            (inst, 8): struct.pack('<Q', mb + 0x04ec3fe0),
+            (inst + 0x28, 8): struct.pack('<Q', traits),
+            (inst + 0x88, 8): struct.pack('<Q', addr),
+            (inst + 0x90, 1): b'\x01',
+        }
+
+        class _BatchBridgeIO:
+            limits = type('_L', (), {'max_nodes': 64, 'max_depth': 8, 'max_children': 64, 'max_string_bytes': 256})()
+            session = type('_S', (), {'supports_read_batch': True, 'build_id': BUILD_ID, 'effective_max_batch_bytes': 262144})()
+
+            def __init__(self) -> None:
+                self.read_calls: list[tuple] = []
+                self.many_calls: list[tuple] = []
+
+            def read(self, a, sz, *_rest):
+                self.read_calls.append((a, sz))
+                return mem[(a, sz)]
+
+            def read_many(self, keys):
+                self.many_calls.append(tuple(keys))
+                return tuple(mem[(k[0], k[1])] for k in keys)
+
+        io = _BatchBridgeIO()
+        mp = MenuPacket(io, mb, ())
+        mp.catalogs[traits] = {'containers': [{'slots': [{'name': '_isFocused', 'storage': 'boolean', 'offset_or_index': 0x90, 'row_address': hex(traits + 0x40)}]}]}
+        mp.classes[traits] = {'qualified_name': 'pkg::Btn'}
+        node = {'address': addr, 'owner_slot': slot, 'kind': 'container', 'bridge_index': idx}
+        res = mp.bridge(node)
+        self.assertIsNotNone(res)
+        self.assertEqual(int(res['as3'], 0), inst)
+        # Reused node['bridge_index'] (no +0x6d read) and batched the 3 instance reads in 1 read_many call
+        self.assertEqual(io.read_calls, [(iface, 32), (inst + 0x90, 1)])
+        self.assertEqual(len(io.many_calls), 1)
+        self.assertEqual([k[0] for k in io.many_calls[0]], [inst, inst + 0x28, inst + 0x88])
+
+        # Precedence preserved: bad vtable takes precedence over traits == 0 and bad backlink
+        mem[(inst, 8)] = struct.pack('<Q', mb + 0x9999)
+        mem[(inst + 0x28, 8)] = struct.pack('<Q', 0)
+        mem[(inst + 0x88, 8)] = struct.pack('<Q', 0x1111)
+        with self.assertRaisesRegex(ValueError, '^as3_instance_type_unverified$'):
+            mp.bridge(node)
+
+        # Valid vtable + bad backlink + traits == 0 -> backlink mismatch takes precedence over traits absent
+        mem[(inst, 8)] = struct.pack('<Q', mb + 0x04ec3fe0)
+        with self.assertRaisesRegex(ValueError, '^as3_instance_native_backlink_mismatch$'):
+            mp.bridge(node)
+
+        # Valid vtable + valid backlink + traits == 0 -> as3_traits_absent
+        mem[(inst + 0x88, 8)] = struct.pack('<Q', addr)
+        with self.assertRaisesRegex(ValueError, '^as3_traits_absent$'):
+            mp.bridge(node)
+
+        # DiscoveryPacket.ensure_catalog unlocks 256 KiB cap via resolve_batch_limits(sess)[1]
+        io._check_abort = lambda: None
+        dp = DiscoveryPacket(io, mb)
+        dp.instances[inst] = {'as3': inst, 'traits': traits, 'owner_slot': slot, 'display': addr, 'own_visible': True}
+        seen_rm: list[int | None] = []
+        with patch.object(dp.menu, 'check_slot_chain', return_value=1), \
+             patch('native.hubs.scaleform.discovery_packet.catalog_slots',
+                   side_effect=lambda *_a, read_many=None, **_kw: seen_rm.append(getattr(read_many, 'max_batch_bytes', None)) or {'containers': ()}):
+            dp.ensure_catalog(traits, inst)
+        self.assertEqual(seen_rm, [262144])
+
+    def test_stage2_screens_and_telemetry_batching_with_monkeypatch_seams(self):
+        import struct
+        from unittest.mock import patch
+        from native.hubs.scaleform.constants import BUILD_ID, TEXT_INSTANCE_VTABLE
+        from native.hubs.scaleform.hud.telemetry import _batch_text_refs
+        from native.hubs.scaleform.screens import fire_groups as fg_mod
+        from native.hubs.scaleform.screens import location_details as ld_mod
+
+        # 1. location_details: batches visible container siblings and respects _safe_from_display monkeypatch
+        popup_n = {'address': 0x10, 'owner_slot': 0x1, 'name': 'popup', 'kind': 'container', 'own_visible': True}
+        hidden_n = {'address': 0x20, 'owner_slot': 0x2, 'name': 'hidden', 'kind': 'container', 'own_visible': False}
+        btn_lbl_n = {'address': 0x30, 'owner_slot': 0x3, 'name': 'buttonsLabel', 'kind': 'container', 'own_visible': True}
+        stat_n = {'address': 0x40, 'owner_slot': 0x4, 'name': 'stat0', 'kind': 'container', 'own_visible': True}
+        lbl_n = {'address': 0x41, 'owner_slot': 0x5, 'name': 'labelField', 'kind': 'text', 'own_visible': True}
+        val_n = {'address': 0x42, 'owner_slot': 0x6, 'name': 'valueField', 'kind': 'text', 'own_visible': True}
+        stat2_n = {'address': 0x50, 'owner_slot': 0x7, 'name': 'stat1', 'kind': 'container', 'own_visible': True}
+        lbl2_n = {'address': 0x51, 'owner_slot': 0x8, 'name': 'labelField', 'kind': 'text', 'own_visible': True}
+        val2_n = {'address': 0x52, 'owner_slot': 0x9, 'name': 'valueField', 'kind': 'text', 'own_visible': True}
+        g_ld = _FakeGraph(
+            {n['address']: n for n in (popup_n, hidden_n, btn_lbl_n, stat_n, lbl_n, val_n, stat2_n, lbl2_n, val2_n)},
+            {
+                0x10: {'as3': 0x110, 'traits': 1, 'owner_slot': 0x1, 'display': 0x10, 'class': 'popups::InfoPopup'},
+                0x40: {'as3': 0x140, 'traits': 2, 'owner_slot': 0x4, 'display': 0x40, 'class': 'LocationPanelStat'},
+                0x50: {'as3': 0x150, 'traits': 2, 'owner_slot': 0x7, 'display': 0x50, 'class': 'LocationPanelStat'},
+            },
+            {0x10: [hidden_n, btn_lbl_n, stat_n, stat2_n], 0x40: [lbl_n, val_n], 0x50: [lbl2_n, val2_n]},
+            {0x41: 'Security', 0x42: 'High', 0x51: 'Economy', 0x52: 'Industrial'},
+        )
+        batch_calls: list[list[int]] = []
+        orig_batch = ld_mod._batch_from_display
+
+        def _spy_batch(gr, items):
+            batch_calls.append([it['address'] for it in items])
+            return orig_batch(gr, items)
+
+        with patch.object(ld_mod, '_batch_from_display', side_effect=_spy_batch):
+            out_ld = ld_mod._peek_location_details(g_ld, ((popup_n, 'popups::InfoPopup'),), (), None, None)
+        self.assertEqual(out_ld, 'Economy: Industrial. Security: High.')
+        self.assertEqual(batch_calls, [[0x40, 0x50]])
+
+        # Monkeypatching _safe_from_display bypasses _batch_from_display
+        seen_safe: list[int] = []
+        with patch.object(ld_mod, '_batch_from_display', side_effect=AssertionError('must honor monkeypatch')), \
+             patch.object(ld_mod, '_safe_from_display', side_effect=lambda gr, nd: seen_safe.append(nd['address']) or gr.from_display(nd['address'], nd['owner_slot'])):
+            out_mp = ld_mod._peek_location_details(g_ld, ((popup_n, 'popups::InfoPopup'),), (), None, None)
+        self.assertEqual(out_mp, 'Economy: Industrial. Security: High.')
+        self.assertIn(0x40, seen_safe)
+
+        # 2. fire_groups: _cell_states_batch handles int32, uint32, text fallback, and _read_field_fast monkeypatch
+        box_a = {'address': 0xA0, 'owner_slot': 0xA0, 'kind': 'container', 'own_visible': True}
+        box_b = {'address': 0xB0, 'owner_slot': 0xB0, 'kind': 'container', 'own_visible': True}
+        box_c = {'address': 0xC0, 'owner_slot': 0xC0, 'kind': 'container', 'own_visible': True}
+        txt_c = {'address': 0xC1, 'owner_slot': 0xC1, 'name': 'txt', 'kind': 'text', 'own_visible': True}
+        obj_a = {'as3': 0x1000, 'traits': 0x10, 'owner_slot': 0xA0}
+        obj_b = {'as3': 0x2000, 'traits': 0x20, 'owner_slot': 0xB0}
+        obj_c = {'as3': 0x3000, 'traits': 0x30, 'owner_slot': 0xC0}
+        fg_mem = {
+            0x1040: struct.pack('<i', 1),  # int32 primary
+            0x2044: struct.pack('<I', 2),  # uint32 secondary
+        }
+
+        class _FgGraph:
+            def __init__(self) -> None:
+                self.many_calls: list[tuple] = []
+                self.io = type('_IO', (), {
+                    'read_many': lambda _s, keys: self.many_calls.append(tuple(keys)) or tuple(fg_mem[k[0]] for k in keys),
+                    'read': lambda _s, a, *_r: fg_mem[a],
+                })()
+                self.menu = _FakeMenu({0xC0: (txt_c,)}, {0xC1: '1'})
+
+            def ensure_catalog(self, traits, _as3):
+                if traits == 0x10:
+                    return {'containers': [{'slots': [{'name': '_currentState', 'storage': 'int32', 'offset_or_index': 0x40}]}]}
+                if traits == 0x20:
+                    return {'containers': [{'slots': [{'name': '_currentState', 'storage': 'uint32', 'offset_or_index': 0x44}]}]}
+                return {'containers': [{'slots': []}]}
+
+        g_fg = _FgGraph()
+        cache_fg = UISessionCache(0x140000000)
+        states = fg_mod._cell_states_batch(g_fg, [(box_a, obj_a), (box_b, obj_b), (box_c, obj_c)], cache_fg)
+        self.assertEqual(states, (1, 2, 1))
+        self.assertEqual(len(g_fg.many_calls), 1)
+        self.assertEqual([k[0] for k in g_fg.many_calls[0]], [0x1040, 0x2044])
+
+        # Monkeypatching _read_field_fast falls back to per-cell _read_field_fast
+        with patch.object(fg_mod, '_read_field_fast', return_value=2) as rf_mock:
+            states_mp = fg_mod._cell_states_batch(g_fg, [(box_a, obj_a), (box_b, obj_b)], cache_fg)
+        self.assertEqual(states_mp, (2, 2))
+        self.assertEqual(rf_mock.call_count, 2)
+
+        # 3. telemetry: _batch_text_refs batches pointer + vtable waves and respects _read_text_ref monkeypatch
+        mb = 0x140000000
+        t_owner = {'as3': 0x50000, 'traits': 0x50, 'owner_slot': 0x50008}
+        t_mem = {
+            0x50010: struct.pack('<Q', 0x60000),
+            0x50018: struct.pack('<Q', 0x61000),
+            0x60000: struct.pack('<Q', mb + TEXT_INSTANCE_VTABLE),
+            0x61000: struct.pack('<Q', mb + TEXT_INSTANCE_VTABLE),
+        }
+
+        class _TelGraph:
+            base = mb
+            nodes = {}
+
+            def __init__(self) -> None:
+                self.many_calls: list[tuple] = []
+                self.io = type('_IO', (), {
+                    'read_many': lambda _s, keys: self.many_calls.append(tuple(keys)) or tuple(t_mem[k[0]] for k in keys),
+                    'read': lambda _s, a, *_r: t_mem[a],
+                })()
+
+            def ensure_catalog(self, _traits, _as3):
+                return {'containers': [{'slots': [
+                    {'name': 'f1', 'storage': 'reference_wrapper', 'offset_or_index': 0x10},
+                    {'name': 'f2', 'storage': 'reference_wrapper', 'offset_or_index': 0x18},
+                ]}]}
+
+            def instance(self, child, _slot, *, text=False):
+                assert text is True
+                return {'own_visible': True, 'text': 'Alpha' if child == 0x60000 else 'Beta'}
+
+        g_tel = _TelGraph()
+        cache_tel = UISessionCache(mb)
+        out_tel = _batch_text_refs(g_tel, t_owner, ('f1', 'f2'), cache_tel)
+        self.assertEqual(out_tel, {'f1': 'Alpha', 'f2': 'Beta'})
+        self.assertEqual(len(g_tel.many_calls), 2)
+
+        from native.hubs.scaleform.hud import telemetry as tel_mod
+        with patch.object(tel_mod, '_read_text_ref', side_effect=lambda _g, _o, fld, _c: f'mp:{fld}') as rt_mock:
+            out_tel_mp = _batch_text_refs(g_tel, t_owner, ('f1', 'f2'), cache_tel)
+        self.assertEqual(out_tel_mp, {'f1': 'mp:f1', 'f2': 'mp:f2'})
+        self.assertEqual(rt_mock.call_count, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

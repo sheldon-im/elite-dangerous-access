@@ -313,7 +313,9 @@ class NativeGalaxyMapReader:
         try:
             raw = session.read(ptr, 48, slot, anchor, 0x60)
             return raw.split(b'\x00', 1)[0].decode('utf-8', 'replace')
-        except (NativeReadError, PacketAnchorChanged, ValueError):
+        except PacketAnchorChanged:
+            raise
+        except (NativeReadError, ValueError):
             return ''
 
     def _load_phoneme_tables(self, session, p_b0: int, gfn: int) -> dict[str, Any] | None:
@@ -389,6 +391,25 @@ class NativeGalaxyMapReader:
         cx0, cy0, cz0 = cam_gxyz
         capture_sq = _REGION_CAPTURE_RADIUS_LY ** 2
         has_batch = callable(getattr(session, 'read_batch', None))
+        has_walk_list = (
+            getattr(session, 'supports_walk_list', False) is True
+            and callable(getattr(session, 'walk_list', None))
+        )
+
+        def _process_region_item(cur_it: int, cx: float, cy: float, cz: float, rsq: float, desc_p: int) -> None:
+            nonlocal complete
+            dist_sq = (cx - cx0) ** 2 + (cy - cy0) ** 2 + (cz - cz0) ** 2
+            if dist_sq < max(rsq * 2.0, capture_sq) and _is_plausible_user_ptr(desc_p):
+                try:
+                    db = session.read(desc_p, 0x28, cur_it + 0x50, desc_p, 0x40)
+                    name_p = struct.unpack_from('<Q', db, 0)[0]
+                    rx, ry, rz = struct.unpack_from('<iii', db, 0x18)
+                    rname = self._read_cstr_safe(session, desc_p, name_p, name_p)
+                    if rname:
+                        found.append((cx, cy, cz, rsq, rname, (rx, ry, rz)))
+                except NativeReadError:
+                    complete = False
+
         while stack and nodes_done < 450:
             if callable(should_abort) and should_abort():
                 return tuple(found), False
@@ -419,30 +440,48 @@ class NativeGalaxyMapReader:
                 cur_it = struct.unpack_from('<Q', nb, 0x10)[0]
                 cur_slot = np + 0x10
                 sentinel = np + 0x10
-                for _ in range(32):
-                    if not _is_plausible_user_ptr(cur_it) or cur_it == sentinel or cur_it == np:
-                        break
-                    try:
-                        itb = session.read(cur_it, 0x58, cur_slot, cur_it, 0x80)
-                    except NativeReadError:
-                        complete = False
-                        break
-                    nxt_it = struct.unpack_from('<Q', itb, 0x18)[0]
-                    cx, cy, cz, rsq = struct.unpack_from('<ffff', itb, 0x38)
-                    desc_p = struct.unpack_from('<Q', itb, 0x50)[0]
-                    dist_sq = (cx - cx0) ** 2 + (cy - cy0) ** 2 + (cz - cz0) ** 2
-                    if dist_sq < max(rsq * 2.0, capture_sq) and _is_plausible_user_ptr(desc_p):
+                if has_walk_list:
+                    if _is_plausible_user_ptr(cur_it) and cur_it != sentinel and cur_it != np:
                         try:
-                            db = session.read(desc_p, 0x28, cur_it + 0x50, desc_p, 0x40)
-                            name_p = struct.unpack_from('<Q', db, 0)[0]
-                            rx, ry, rz = struct.unpack_from('<iii', db, 0x18)
-                            rname = self._read_cstr_safe(session, desc_p, name_p, name_p)
-                            if rname:
-                                found.append((cx, cy, cz, rsq, rname, (rx, ry, rz)))
+                            wl = session.walk_list(
+                                head_addr=cur_it,
+                                owner_slot=cur_slot,
+                                expected_owner=cur_it,
+                                span=0x80,
+                                sentinel=sentinel,
+                                next_off=0x18,
+                                node_read_size=0x58,
+                                node_span=0x80,
+                                max_nodes=32,
+                                extract_ranges=((0x38, 0x20),),
+                            )
+                            for entry in wl.get('nodes') or ():
+                                addr_it = int(entry['addr'])
+                                if addr_it == np:
+                                    break
+                                raw_sl = entry.get('bytes', b'')
+                                if len(raw_sl) < 0x20:
+                                    break
+                                cx, cy, cz, rsq = struct.unpack_from('<ffff', raw_sl, 0)
+                                desc_p = struct.unpack_from('<Q', raw_sl, 0x18)[0]
+                                _process_region_item(addr_it, cx, cy, cz, rsq, desc_p)
+                        except (NativeReadError, ValueError):
+                            complete = False
+                else:
+                    for _ in range(32):
+                        if not _is_plausible_user_ptr(cur_it) or cur_it == sentinel or cur_it == np:
+                            break
+                        try:
+                            itb = session.read(cur_it, 0x58, cur_slot, cur_it, 0x80)
                         except NativeReadError:
                             complete = False
-                    cur_slot = cur_it + 0x18
-                    cur_it = nxt_it
+                            break
+                        nxt_it = struct.unpack_from('<Q', itb, 0x18)[0]
+                        cx, cy, cz, rsq = struct.unpack_from('<ffff', itb, 0x38)
+                        desc_p = struct.unpack_from('<Q', itb, 0x50)[0]
+                        _process_region_item(cur_it, cx, cy, cz, rsq, desc_p)
+                        cur_slot = cur_it + 0x18
+                        cur_it = nxt_it
                 for idx, child in enumerate(struct.unpack_from('<8Q', nb, 0x18)):
                     if _is_plausible_user_ptr(child):
                         stack.append((child, np + 0x18 + idx * 8))

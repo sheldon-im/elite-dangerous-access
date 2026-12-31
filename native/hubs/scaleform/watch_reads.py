@@ -6,6 +6,11 @@ import struct
 import time
 
 from elite_access.native_client import NativeReadError
+from native.collector.batching import (
+    pack_module_batch_groups,
+    pack_read_batch_groups,
+    resolve_batch_limits,
+)
 from native.collector.module_watch import _validate_module_request
 from native.collector.packet_session import WatchReads
 from .constants import resolve_scaleform_profile
@@ -174,44 +179,24 @@ class ModuleWatchReads(WatchReads):
                        for start, length in self.modules)
 
     def _pack_read_batch(self, keys, offset):
-        max_items = min(getattr(self.session, 'max_read_batch_items', 64), 64)
-        max_bytes = getattr(self.session, 'effective_max_batch_bytes', 32768)
-        max_chars = getattr(self.session, 'max_read_batch_line_chars', 3960)
-        group = []
-        total_bytes = 0
-        line_chars = len('read_batch')
-        idx = offset
-        while idx < len(keys) and len(group) < max_items:
-            key = keys[idx]
-            item_bytes = key[1]
-            # Conservative upper bound for hex token + space
-            token_len = 1 + len(f'{key[0]:#x}:{item_bytes}:{key[2]:#x}:{key[3]:#x}:{key[4]:#x}')
-            if group and (total_bytes + item_bytes > max_bytes or line_chars + token_len > max_chars):
-                break
-            group.append(key)
-            total_bytes += item_bytes
-            line_chars += token_len
-            idx += 1
-        return tuple(group)
+        max_items, max_bytes, max_chars = resolve_batch_limits(self.session)
+        groups = pack_read_batch_groups(
+            keys[offset:offset + max_items],
+            max_items=max_items,
+            max_batch_bytes=max_bytes,
+            max_line_chars=max_chars,
+        )
+        return groups[0] if groups else ()
 
     def _pack_module_batch(self, keys, offset):
-        max_items = min(getattr(self.session, 'max_read_batch_items', 64), 64)
-        max_bytes = getattr(self.session, 'effective_max_batch_bytes', 32768)
-        max_chars = getattr(self.session, 'max_read_batch_line_chars', 3960)
-        group = []
-        total_bytes = 0
-        line_chars = len('module_batch')
-        idx = offset
-        while idx < len(keys) and len(group) < max_items:
-            rva, size = keys[idx]
-            token_len = 1 + len(f'{rva:#x}:{size}')
-            if group and (total_bytes + size > max_bytes or line_chars + token_len > max_chars):
-                break
-            group.append((rva, size))
-            total_bytes += size
-            line_chars += token_len
-            idx += 1
-        return tuple(group)
+        max_items, max_bytes, max_chars = resolve_batch_limits(self.session)
+        groups = pack_module_batch_groups(
+            keys[offset:offset + max_items],
+            max_items=max_items,
+            max_batch_bytes=max_bytes,
+            max_line_chars=max_chars,
+        )
+        return groups[0] if groups else ()
 
     def batch_heap_recheck(self, keys, checked, remaining, deadline, *, _allow_read_batch=True):
         """Pipeline or read_batch already-known heap reads, preserving each caller check."""

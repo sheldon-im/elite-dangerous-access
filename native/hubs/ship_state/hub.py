@@ -196,12 +196,24 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
         return tuple(self._ship_computer_messages)
 
     def read_status(self, session, game: dict[str, Any]) -> LiveStatusSnapshot | None:
-        """Read live 1-hop StatusManager inside its own tiny fast packet (~0.4ms)."""
+        """Read live 1-hop StatusManager via single-IPC bundle (or fast-packet fallback)."""
         ok, _bid, _mb = self._ensure_identity(session, game)
         if not ok:
             return None
         if getattr(session, 'packet_id', None) is not None:
             return None
+        if getattr(session, 'supports_bundle', False) is True and callable(getattr(session, 'bundle', None)):
+            try:
+                handled, snap = self.status_bridge.read_status_bundle(session, game)
+                if handled:
+                    if snap is not None:
+                        if snap.is_transient_zero_frame:
+                            self._zero_frame_drops += 1
+                            return None
+                        self._merge_latest(status=snap)
+                    return snap
+            except (PacketAnchorChanged, NativeReadError, ValueError, KeyError, struct.error):
+                return None
         packet_open = False
         try:
             session.begin(16, 400, fast=True)
