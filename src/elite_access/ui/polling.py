@@ -25,6 +25,7 @@ class _PollLoopState:
     __slots__ = (
         'last_focus_poll',
         'last_focus_epoch',
+        'last_focus_press_epoch',
         'last_hud_monitor_poll',
         'last_sc_monitor_poll',
         'last_orbital_monitor_poll',
@@ -54,6 +55,7 @@ class _PollLoopState:
     def __init__(self) -> None:
         self.last_focus_poll = 0.0
         self.last_focus_epoch = None
+        self.last_focus_press_epoch = None
         self.last_hud_monitor_poll = 0.0
         self.last_sc_monitor_poll = 0.0
         self.last_orbital_monitor_poll = 0.0
@@ -165,9 +167,13 @@ class PollingMixin:
                         gui_focus = self._gui_focus
                         gui_focus_epoch = self._gui_focus_epoch
                         cold_start_ui = not self._cockpit_ui_absent_confirmed
+                        onfoot_ui_hold = bool(
+                            getattr(self, '_onfoot_monitor_enabled', False)
+                            and self._gui_focus is None
+                        )
                     active_ui_mode = (
                         self._input_gate is not None
-                        and (self.has_active_ui_context() or cold_start_ui)
+                        and (self.has_active_ui_context() or cold_start_ui or onfoot_ui_hold)
                         and hasattr(self._input_gate, 'can_observe_ui')
                     )
                     ui_press_epoch = None

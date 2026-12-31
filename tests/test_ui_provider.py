@@ -4493,6 +4493,127 @@ class CollectorResolutionTests(unittest.TestCase):
                         self.assertEqual(inv_calls[0], 1, f'{case_name} must invalidate pending physics grid')
                         self.assertFalse(ls.last_onfoot_physics_was_pending)
 
+    def test_onfoot_hold_key_observes_wheel_ignores_autorepeat_and_clears_on_release_ko_en(self):
+        from elite_access.input_observation import InputEpochGate
+
+        for lang, open_expected, next_expected in (
+            ('ko', 'Insight Hub, 중앙', 'Comms'),
+            ('en', 'Insight Hub, Center', 'Comms'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                center_txt = '중앙' if lang == 'ko' else 'Center'
+                s_center = UIFocusSnapshot(
+                    screen_kind='humanoid_hud_overlay', root_class='HumanoidHUDApp',
+                    screen_label='Insight Hub', section_name=None, section_label=None,
+                    popup_label=None, control_name='access_wheel_center',
+                    control_class='components::CentralFocusElement', texts=(center_txt,),
+                )
+                s_comms = UIFocusSnapshot(
+                    screen_kind='humanoid_hud_overlay', root_class='HumanoidHUDApp',
+                    screen_label='Insight Hub', section_name=None, section_label=None,
+                    popup_label=None, control_name='access_wheel_top',
+                    control_class='components::AccessWheelButton', texts=('Comms',),
+                )
+
+                owned = object()
+                gate = InputEpochGate(CONTEXT, owned)
+                gate.bind()
+                gate.foreground(True, neutral=True)
+                gate.set_onfoot_walk_vks(frozenset({ord('W')}))
+
+                state = {'phase': 'closed', 'q_reads': 0, 'w_reads': 0, 'focus_calls': 0}
+
+                class _WheelReader(_FakeReader):
+                    def read_humanoid_state(self, _ctx, **_kw):
+                        return None
+
+                    def read_focus(self, context, *, gui_focus, should_abort=None):
+                        state['focus_calls'] += 1
+                        if state['phase'] == 'w_walk':
+                            state['w_reads'] += 1
+                            return None
+                        if state['phase'] == 'q_hold':
+                            state['q_reads'] += 1
+                            if state['q_reads'] == 1:
+                                return None  # First poll before hold threshold opens wheel.
+                            return s_center, time.monotonic_ns()
+                        if state['phase'] == 'q_d_tap':
+                            return s_comms, time.monotonic_ns()
+                        return None
+
+                prov = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _WheelReader([]),
+                )
+                prov.IDLE_POLL_SECONDS = 0.25
+                prov.ABSENT_POLL_SECONDS = 0.25
+                prov.ONFOOT_HOLD_UI_POLL_SECONDS = 0.02
+                prov.SETTLE_POLL_SECONDS = 0.01
+                prov.bind_input_gate(gate)
+                prov.set_gui_focus(None)
+                prov.set_onfoot_monitoring(True, callback=lambda _s: None, interval_s=0.05)
+
+                stop = threading.Event()
+                prov.start(CONTEXT, owned_handle=owned, stop=stop)
+                try:
+                    # Wait for initial absent confirmation.
+                    deadline = time.monotonic() + 1.0
+                    while time.monotonic() < deadline:
+                        with prov._lock:
+                            if prov._cockpit_ui_absent_confirmed:
+                                break
+                        time.sleep(0.01)
+                    self.assertTrue(prov._cockpit_ui_absent_confirmed)
+
+                    # Pure W walking stays throttled at IDLE_POLL_SECONDS (not fast-polled).
+                    state['phase'] = 'w_walk'
+                    state['w_reads'] = 0
+                    gate.event(ord('W'), True)
+                    time.sleep(0.18)
+                    gate.event(ord('W'), False)
+                    self.assertLessEqual(state['w_reads'], 3)
+
+                    # Hold Q -> gate.can_observe() is False, yet wheel still opens and announces!
+                    state['phase'] = 'q_hold'
+                    state['q_reads'] = 0
+                    prov.publication_ready.clear()
+                    gate.event(ord('Q'), True)
+                    self.assertFalse(gate.can_observe())
+                    self.assertTrue(prov.publication_ready.wait(1.5), 'wheel must publish while Q is held')
+                    m0 = prov.poll_messages(verified_only=True)
+                    self.assertEqual([m.text for m in m0], [open_expected])
+                    prov.message_started(m0[0])
+                    prov.message_finished(m0[0], {'outcome': 'completed', 'status_code': 0}, True)
+
+                    # Simulate OS key-repeat while Q stays held: focus must remain live & not re-announce.
+                    for _ in range(3):
+                        gate.event(ord('Q'), True)
+                    self.assertTrue(prov.has_live_ui_focus_for_cancel())
+                    self.assertEqual(prov.poll_messages(verified_only=True), [])
+
+                    # Tap D while Q is still held -> immediate update to Comms.
+                    state['phase'] = 'q_d_tap'
+                    prov.publication_ready.clear()
+                    gate.event(ord('D'), True)
+                    gate.event(ord('D'), False)
+                    self.assertTrue(prov.publication_ready.wait(1.5), 'wheel navigation must publish while Q is held')
+                    m1 = prov.poll_messages(verified_only=True)
+                    self.assertEqual([m.text for m in m1], [next_expected])
+                    prov.message_started(m1[0])
+                    prov.message_finished(m1[0], {'outcome': 'completed', 'status_code': 0}, True)
+
+                    # Release Q -> wheel closes and live UI focus clears promptly.
+                    state['phase'] = 'closed'
+                    gate.event(ord('Q'), False)
+                    deadline = time.monotonic() + 1.0
+                    while time.monotonic() < deadline and prov.has_live_ui_focus_for_cancel():
+                        time.sleep(0.01)
+                    self.assertFalse(prov.has_live_ui_focus_for_cancel())
+                finally:
+                    stop.set()
+                    self.assertTrue(prov.stop().complete)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -619,15 +619,39 @@ class MonitorPollingMixin:
                 self._wait_foreground(0.15)
                 self._backoff_if_gate_terminal(0.05)
                 return True
-            can_focus = (
-                True
-                if self._input_gate is None
-                else self._input_gate.can_observe()
+            onfoot_ui_hold = bool(
+                onfoot_monitor
+                and cockpit_monitors_allowed
+                and gui_focus is None
+                and self._input_gate is not None
+                and hasattr(self._input_gate, 'can_observe_ui')
             )
+            focus_epoch = None
+            if onfoot_ui_hold:
+                can_focus = self._input_gate.can_observe_ui()
+                focus_epoch = self._input_gate.ui_press_epoch()
+                same_focus_epoch = (focus_epoch == loop_state.last_focus_press_epoch)
+                focus_poll_iv = self.IDLE_POLL_SECONDS
+                hold_iv = min(self.IDLE_POLL_SECONDS, float(getattr(self, 'ONFOOT_HOLD_UI_POLL_SECONDS', 0.06)))
+                steer_fn = getattr(self._input_gate, 'onfoot_steer_input_state', None)
+                if callable(steer_fn):
+                    other_held, last_other_ns = steer_fn()
+                    if other_held or (last_other_ns > 0 and 0 <= self._input_gate.clock_ns() - last_other_ns <= 450_000_000):
+                        focus_poll_iv = hold_iv
+                elif bool(self._input_gate.status().get('keys_held')):
+                    focus_poll_iv = hold_iv
+            else:
+                can_focus = (
+                    True
+                    if self._input_gate is None
+                    else self._input_gate.can_observe()
+                )
+                same_focus_epoch = (input_epoch == loop_state.last_focus_epoch)
+                focus_poll_iv = self.IDLE_POLL_SECONDS
             now_m = time.monotonic()
             if (not can_focus
-                    or (input_epoch == loop_state.last_focus_epoch
-                        and (now_m - loop_state.last_focus_poll) < self.IDLE_POLL_SECONDS)):
+                    or (same_focus_epoch
+                        and (now_m - loop_state.last_focus_poll) < focus_poll_iv)):
                 waits: list[float] = []
                 if orbital_monitor and cockpit_monitors_allowed:
                     waits.append(orbital_monitor_iv - (now_m - loop_state.last_orbital_monitor_poll))
@@ -642,14 +666,20 @@ class MonitorPollingMixin:
                 if self._last_native_status is not None and fg_orb_wait:
                     waits.append(0.03 - (now_m - loop_state.last_native_status_poll))
                 if can_focus:
-                    waits.append(self.IDLE_POLL_SECONDS - (now_m - loop_state.last_focus_poll))
+                    waits.append(focus_poll_iv - (now_m - loop_state.last_focus_poll))
                 wait_s = max(0.005, min(waits) if waits else 0.14)
                 if can_focus:
-                    self._wait_slice(input_epoch, wait_s)
+                    if onfoot_ui_hold:
+                        self._wait_slice(input_epoch, wait_s, ui_press_epoch=focus_epoch)
+                    else:
+                        self._wait_slice(input_epoch, wait_s)
                 else:
                     self._wait_unobservable(wait_s)
                     self._backoff_if_gate_terminal(0.05)
                 return True
             loop_state.last_focus_poll = now_m
-            loop_state.last_focus_epoch = input_epoch
+            if onfoot_ui_hold:
+                loop_state.last_focus_press_epoch = focus_epoch
+            else:
+                loop_state.last_focus_epoch = input_epoch
         return False

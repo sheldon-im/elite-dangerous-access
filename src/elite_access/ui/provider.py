@@ -54,6 +54,7 @@ class UIProvider(
     EMPTY_SECTION_MAX_DEFERS = 12
     HELD_SCROLL_POLL_SECONDS = 0.032
     ABSENT_POLL_SECONDS = 0.30
+    ONFOOT_HOLD_UI_POLL_SECONDS = 0.06
     COMPASS_POLL_SECONDS = 0.05
 
     def __init__(self, project: Path | str, *, host_check, _reader_factory=None) -> None:
@@ -489,7 +490,11 @@ class UIProvider(
             return
         state = gate.status()
         press_epoch = gate.ui_press_epoch() if hasattr(gate, 'ui_press_epoch') else None
-        if (self._has_active_ui_locked() or not self._cockpit_ui_absent_confirmed) and press_epoch is not None:
+        onfoot_ui_hold_mode = bool(
+            getattr(self, '_onfoot_monitor_enabled', False)
+            and self._gui_focus is None
+        )
+        if (self._has_active_ui_locked() or not self._cockpit_ui_absent_confirmed or onfoot_ui_hold_mode) and press_epoch is not None:
             if press_epoch != self._ui_press_epoch_seen:
                 self._ui_press_epoch_seen = press_epoch
                 self._input_epoch_seen = state['epoch']
