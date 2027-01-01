@@ -5,7 +5,7 @@ import threading
 import time
 
 from ..accessibility import FOCUS
-from ..dss_session import DssSessionGuide
+from ..dss_session import DssSessionGuide, is_ring_body_name
 from ..exploration_speech import ExplorationSpeech
 from ..i18n import pick
 from ..ui import UIProvider
@@ -25,6 +25,7 @@ class DssSyncMixin:
     _dss_state = None
     _dss_speech = None
     _dss_lock = None
+    _dss_pending_mapped_rings = None
 
     def _get_dss_lock(self) -> threading.RLock:
         lock = getattr(self, '_dss_lock', None)
@@ -50,6 +51,11 @@ class DssSyncMixin:
             guide = self._dss_guide
             if want and guide is None:
                 guide = self._dss_guide = DssSessionGuide()
+                pending = self._dss_pending_mapped_rings
+                if pending:
+                    for ring_name in pending:
+                        guide.note_mapped_ring(ring_name)
+                    self._dss_pending_mapped_rings = None
             if guide is None:
                 return
             if want != self._dss_active:
@@ -158,11 +164,23 @@ class DssSyncMixin:
     def _on_dss_journal_complete(self, payload: dict) -> None:
         with self._get_dss_lock():
             guide = self._dss_guide
-            if guide is None or not self._dss_active:
-                return
             body = payload.get('BodyName') if isinstance(payload.get('BodyName'), str) else None
             probes = payload.get('ProbesUsed') if type(payload.get('ProbesUsed')) is int else None
             eff = payload.get('EfficiencyTarget') if type(payload.get('EfficiencyTarget')) is int else None
+            if guide is None:
+                if body and is_ring_body_name(body):
+                    pending = self._dss_pending_mapped_rings
+                    if pending is None:
+                        pending = self._dss_pending_mapped_rings = []
+                    if body not in pending:
+                        if len(pending) >= 64:
+                            pending.pop(0)
+                        pending.append(body)
+                return
+            if not self._dss_active:
+                if body and is_ring_body_name(body):
+                    guide.note_mapped_ring(body)
+                return
             guide.on_saa_scan_complete(body, probes, eff)
 
     def _try_dss_hotkey(self, action: str) -> bool:
@@ -221,6 +239,7 @@ class DssSyncMixin:
                     pass
         with self._get_dss_lock():
             guide, self._dss_guide, self._dss_active = self._dss_guide, None, False
+            self._dss_pending_mapped_rings = None
             if guide is not None:
                 try:
                     guide.close()

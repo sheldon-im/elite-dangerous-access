@@ -10,6 +10,8 @@ from elite_access.dss_session import (
     ProbePatternTarget,
     build_probe_pattern,
     compute_dss_aim_error,
+    is_ring_body_name,
+    ring_parent_body_name,
 )
 from native.hubs.scaleform.hud.saa import SaaHudSnapshot
 from native.hubs.universe.dss_reader import DssNativeSnapshot
@@ -316,6 +318,378 @@ class DssSessionTests(unittest.TestCase):
                 self.assertFalse(guide.state()['locked'])
                 self.assertFalse(audio.aims)
                 self.assertGreater(audio.silenced, 0)
+
+    def test_ring_body_name_helpers(self) -> None:
+        self.assertTrue(is_ring_body_name('21 Eridani ABCD 2 B Ring'))
+        self.assertEqual(ring_parent_body_name('21 Eridani ABCD 2 B Ring'), '21 Eridani ABCD 2')
+        self.assertTrue(is_ring_body_name('Body A A Ring'))
+        self.assertEqual(ring_parent_body_name('Body A A Ring'), 'Body A')
+        self.assertTrue(is_ring_body_name('Body 1 Ring'))
+        self.assertEqual(ring_parent_body_name('Body 1 Ring'), 'Body 1')
+        for non_ring in ('21 Eridani ABCD 2', 'Spring', 'Bering', '', '   ', None):
+            self.assertFalse(is_ring_body_name(non_ring), f'unexpected ring match: {non_ring!r}')
+            self.assertIsNone(ring_parent_body_name(non_ring))
+
+    def test_ring_scan_complete_does_not_mark_planet_complete_in_both_languages(self) -> None:
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang):
+                i18n.set_language(lang)
+                audio = _FakeAudio()
+                clock = _FakeClock(100.0)
+                guide = DssSessionGuide(audio=audio, clock=clock)
+
+                # 10 Hz replay: enter 21 Eridani ABCD 2 aiming at its ring.
+                nat_ring = DssNativeSnapshot(
+                    target_body_id=396316851128177346,
+                    remaining_probes=3,
+                    total_probes=3,
+                    max_launch_speed_m_s=3000000.0,
+                    planet_side=0,
+                    is_ring=True,
+                )
+                hud_ring = SaaHudSnapshot(
+                    active=True,
+                    target_name='21 Eridani ABCD 2',
+                    coverage_pct=0,
+                    total_probes=3,
+                    remaining_probes=3,
+                    efficiency_target=22,
+                    num_impacts=0,
+                    planet_side='front',
+                    angle_kind='ring',
+                )
+                ev0 = dict(guide.update(nat_ring, hud_ring))
+                self.assertIn('dss:enter', ev0)
+                self.assertIn('22', ev0['dss:enter'])
+                self.assertIn('dss:locked', ev0)
+
+                # Launch 1 probe at ring -> Journal SAAScanComplete arrives for B Ring.
+                clock.now += 0.1
+                nat_launch = DssNativeSnapshot(
+                    target_body_id=396316851128177346,
+                    remaining_probes=2,
+                    total_probes=3,
+                    max_launch_speed_m_s=3000000.0,
+                    planet_side=0,
+                    is_ring=True,
+                    active_probes_count=1,
+                )
+                guide.update(nat_launch, hud_ring)
+                guide.on_saa_scan_complete('21 Eridani ABCD 2 B Ring', 1, 0)
+                st = guide.state()
+                self.assertFalse(st['scan_complete'])
+                self.assertEqual(st['coverage_pct'], 0)
+                self.assertFalse(st['locked'])
+                self.assertEqual(st['mapped_rings_count'], 1)
+                self.assertTrue(st['prefer_planet'])
+
+                # Aiming back at planet resumes steering immediately without restarting DSS.
+                clock.now += 0.1
+                nat_planet = DssNativeSnapshot(
+                    target_body_id=396316851128177346,
+                    remaining_probes=3,
+                    total_probes=3,
+                    max_launch_speed_m_s=3000000.0,
+                    planet_side=0,
+                    is_ring=False,
+                )
+                hud_planet = SaaHudSnapshot(
+                    active=True,
+                    target_name='21 Eridani ABCD 2',
+                    coverage_pct=0,
+                    total_probes=3,
+                    remaining_probes=3,
+                    efficiency_target=22,
+                    num_impacts=0,
+                    planet_side='front',
+                    angle_kind='angle',
+                    angle_deg=25.0,
+                    target_dot_visible=True,
+                    target_dot_x_px=-317.15,
+                    target_dot_y_px=403.0,
+                    target_dot_dist_px=512.8,
+                    tick_distances_px=LIVE_TICKS,
+                )
+                aims_before = len(audio.aims)
+                guide.update(nat_planet, hud_planet)
+                self.assertGreater(len(audio.aims), aims_before)
+                summary = guide.format_summary()
+                self.assertIn('고리 1개 완료' if lang == 'ko' else '1 ring mapped', summary)
+
+                # Completion of an unrelated body is ignored.
+                guide.on_saa_scan_complete('21 Eridani ABCD 1', 4, 7)
+                self.assertFalse(guide.state()['scan_complete'])
+
+                # Actual planet completion marks done.
+                guide.on_saa_scan_complete('21 Eridani ABCD 2', 18, 22)
+                self.assertTrue(guide.state()['scan_complete'])
+                self.assertEqual(guide.state()['coverage_pct'], 100)
+                self.assertEqual(guide.state()['num_impacts'], 18)
+
+    def test_ring_crossing_does_not_hijack_planet_mapping_in_both_languages(self) -> None:
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang):
+                i18n.set_language(lang)
+                audio = _FakeAudio()
+                clock = _FakeClock(50.0)
+                guide = DssSessionGuide(audio=audio, clock=clock)
+                guide.note_mapped_ring('21 Eridani ABCD 2 B Ring')
+
+                # Exit and re-enter DSS: mapped ring memory must survive reset().
+                guide.reset()
+                nat_ring = DssNativeSnapshot(
+                    target_body_id=396316851128177346,
+                    remaining_probes=3,
+                    total_probes=3,
+                    planet_side=0,
+                    is_ring=True,
+                )
+                hud_ring_dot = SaaHudSnapshot(
+                    active=True,
+                    target_name='21 Eridani ABCD 2',
+                    coverage_pct=0,
+                    remaining_probes=3,
+                    total_probes=3,
+                    efficiency_target=22,
+                    planet_side='front',
+                    angle_kind='ring',
+                    target_dot_visible=True,
+                    target_dot_x_px=-317.15,
+                    target_dot_y_px=403.0,
+                    target_dot_dist_px=512.8,
+                    tick_distances_px=LIVE_TICKS,
+                )
+                ev0 = dict(guide.update(nat_ring, hud_ring_dot))
+                self.assertIn('dss:enter', ev0)
+                self.assertIn('고리 1개 완료' if lang == 'ko' else '1 ring mapped', ev0['dss:enter'])
+                self.assertNotIn('dss:locked', ev0)
+                self.assertFalse(guide.state()['locked'])
+                self.assertEqual(audio.locks, 0)
+                self.assertTrue(audio.aims)
+                readout = guide.format_aim_readout()
+                self.assertIn('고리 위' if lang == 'ko' else 'Over ring', readout)
+
+                # Crossing ring with hidden dot must clear lock and report over-ring without chiming.
+                clock.now += 2.5
+                hud_ring_nodot = SaaHudSnapshot(
+                    active=True,
+                    target_name='21 Eridani ABCD 2',
+                    coverage_pct=0,
+                    remaining_probes=3,
+                    total_probes=3,
+                    efficiency_target=22,
+                    planet_side='front',
+                    angle_kind='ring',
+                    target_dot_visible=False,
+                )
+                ev1 = dict(guide.update(nat_ring, hud_ring_nodot))
+                self.assertNotIn('dss:locked', ev1)
+                self.assertFalse(guide.state()['locked'])
+                self.assertIn('dss:aim', ev1)
+                self.assertIn('고리 위' if lang == 'ko' else 'Over ring', ev1['dss:aim'])
+                self.assertEqual(audio.locks, 0)
+
+                # Flickering native_snap.is_ring=True while angle_kind='angle' steers to current_target (not center).
+                guide.cycle_next_target()  # target index 1 (off-center at 75 deg)
+                tgt = guide.current_target
+                self.assertGreater(tgt.incidence_deg, 0.0)
+                hud_angle_at_center = SaaHudSnapshot(
+                    active=True,
+                    target_name='21 Eridani ABCD 2',
+                    coverage_pct=0,
+                    remaining_probes=3,
+                    total_probes=3,
+                    efficiency_target=22,
+                    planet_side='front',
+                    angle_kind='angle',
+                    angle_deg=0.0,
+                    target_dot_visible=True,
+                    target_dot_x_px=0.0,
+                    target_dot_y_px=0.0,
+                    target_dot_dist_px=0.0,
+                    tick_distances_px=LIVE_TICKS,
+                )
+                aim = compute_dss_aim_error(hud_angle_at_center, tgt, is_ring=True, prefer_planet=True)
+                self.assertIsNotNone(aim)
+                self.assertFalse(aim.locked)
+                self.assertGreater(aim.off_axis_deg, 30.0)
+                self.assertGreater(aim.gain, 0.0)
+
+    def test_off_target_and_ring_launches_do_not_advance_pattern_in_both_languages(self) -> None:
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang):
+                i18n.set_language(lang)
+                audio = _FakeAudio()
+                clock = _FakeClock(10.0)
+                guide = DssSessionGuide(audio=audio, clock=clock)
+                guide.note_mapped_ring('Body Z B Ring')
+
+                nat_3 = DssNativeSnapshot(target_body_id=9, remaining_probes=3, total_probes=3, planet_side=0, is_ring=False)
+                nat_2 = DssNativeSnapshot(target_body_id=9, remaining_probes=2, total_probes=3, planet_side=0, is_ring=False, active_probes_count=1)
+                hud_angle = SaaHudSnapshot(
+                    active=True,
+                    target_name='Body Z',
+                    remaining_probes=3,
+                    total_probes=3,
+                    efficiency_target=7,
+                    planet_side='front',
+                    angle_kind='angle',
+                    angle_deg=0.0,
+                    target_dot_visible=True,
+                    target_dot_x_px=0.0,
+                    target_dot_y_px=0.0,
+                    target_dot_dist_px=0.0,
+                    tick_distances_px=LIVE_TICKS,
+                )
+                guide.update(nat_3, hud_angle)
+                self.assertEqual(guide.state()['pattern_idx'], 0)
+
+                # Launch on ring -> stays at 0.
+                hud_ring = SaaHudSnapshot(
+                    active=True, target_name='Body Z', remaining_probes=2, total_probes=3,
+                    efficiency_target=7, planet_side='front', angle_kind='ring',
+                )
+                ev_r = dict(guide.update(nat_2, hud_ring))
+                self.assertEqual(guide.state()['pattern_idx'], 0)
+                self.assertIn('유지' if lang == 'ko' else 'keeping', ev_r['dss:launch'])
+
+                # Reload back to 3, launch on miss -> stays at 0.
+                guide.update(nat_3, hud_angle)
+                hud_miss = SaaHudSnapshot(
+                    active=True, target_name='Body Z', remaining_probes=2, total_probes=3,
+                    efficiency_target=7, planet_side='front', angle_kind='miss', target_dot_visible=False,
+                )
+                ev_m = dict(guide.update(nat_2, hud_miss))
+                self.assertEqual(guide.state()['pattern_idx'], 0)
+                self.assertIn('유지' if lang == 'ko' else 'keeping', ev_m['dss:launch'])
+
+                # Reload back to 3, launch with hidden dot -> stays at 0.
+                guide.update(nat_3, hud_angle)
+                hud_hidden = SaaHudSnapshot(
+                    active=True, target_name='Body Z', remaining_probes=2, total_probes=3,
+                    efficiency_target=7, planet_side='front', angle_kind='none', target_dot_visible=False,
+                )
+                guide.update(nat_2, hud_hidden)
+                self.assertEqual(guide.state()['pattern_idx'], 0)
+
+                # Native-only launch right after hidden/miss aim -> stays at 0.
+                guide.update(nat_3, hud_hidden)
+                guide.update(nat_2, None)
+                self.assertEqual(guide.state()['pattern_idx'], 0)
+
+                # Valid planet launch -> advances to 1.
+                guide.update(nat_3, hud_angle)
+                hud_angle_2 = SaaHudSnapshot(
+                    active=True,
+                    target_name='Body Z',
+                    remaining_probes=2,
+                    total_probes=3,
+                    efficiency_target=7,
+                    planet_side='front',
+                    angle_kind='angle',
+                    angle_deg=0.0,
+                    target_dot_visible=True,
+                    target_dot_x_px=0.0,
+                    target_dot_y_px=0.0,
+                    target_dot_dist_px=0.0,
+                    tick_distances_px=LIVE_TICKS,
+                )
+                guide.update(nat_2, hud_angle_2)
+                self.assertEqual(guide.state()['pattern_idx'], 1)
+
+    def test_hidden_dot_and_miss_clear_stale_lock_and_report_readout_in_both_languages(self) -> None:
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang):
+                i18n.set_language(lang)
+                audio = _FakeAudio()
+                clock = _FakeClock(20.0)
+                guide = DssSessionGuide(audio=audio, clock=clock)
+                nat = DssNativeSnapshot(target_body_id=7, remaining_probes=3, total_probes=3, max_launch_speed_m_s=3000000.0)
+                hud_locked = SaaHudSnapshot(
+                    active=True, target_name='Body Q', remaining_probes=3, total_probes=3,
+                    efficiency_target=7, planet_side='front', angle_kind='angle', angle_deg=0.0,
+                    target_dot_visible=True, target_dot_x_px=0.0, target_dot_y_px=0.0,
+                    target_dot_dist_px=0.0, tick_distances_px=LIVE_TICKS,
+                )
+                guide.update(nat, hud_locked)
+                self.assertTrue(guide.state()['locked'])
+
+                # Hidden dot with angle_kind='none' clears stale lock and reports off planet.
+                clock.now += 2.5
+                hud_off = SaaHudSnapshot(
+                    active=True, target_name='Body Q', remaining_probes=3, total_probes=3,
+                    efficiency_target=7, planet_side='front', angle_kind='none', target_dot_visible=False,
+                )
+                ev = dict(guide.update(nat, hud_off))
+                self.assertFalse(guide.state()['locked'])
+                self.assertIn('dss:aim', ev)
+                self.assertIn('조준 이탈' if lang == 'ko' else 'off planet', guide.format_aim_readout())
+
+                # Explicit miss with hidden dot reports miss instead of unavailable.
+                clock.now += 2.5
+                hud_miss_hidden = SaaHudSnapshot(
+                    active=True, target_name='Body Q', remaining_probes=3, total_probes=3,
+                    efficiency_target=7, planet_side='front', angle_kind='miss', target_dot_visible=False,
+                )
+                guide.update(nat, hud_miss_hidden)
+                self.assertFalse(guide.state()['locked'])
+                self.assertIn('빗나감' if lang == 'ko' else 'Miss', guide.format_aim_readout())
+
+                # Status warning (e.g. out_of_range) surfaces when aim is unavailable.
+                hud_oor = SaaHudSnapshot(
+                    active=True, target_name='Body Q', remaining_probes=3, total_probes=3,
+                    efficiency_target=7, status_kind='out_of_range', target_dot_visible=False,
+                )
+                guide.update(nat, hud_oor)
+                self.assertIn('사거리 밖' if lang == 'ko' else 'Out of range', guide.format_aim_readout())
+
+                # Corrupt NaN dot still fails closed to unavailable.
+                hud_nan = SaaHudSnapshot(
+                    active=True, target_name='Body Q', remaining_probes=3, total_probes=3,
+                    efficiency_target=7, angle_kind='angle', target_dot_visible=True,
+                    target_dot_x_px=float('nan'), target_dot_y_px=0.0, tick_distances_px=LIVE_TICKS,
+                )
+                guide.update(nat, hud_nan)
+                self.assertEqual(
+                    guide.format_aim_readout(),
+                    '조준 위치를 읽을 수 없습니다' if lang == 'ko' else 'Aim position unavailable',
+                )
+
+    def test_dss_sync_remembers_ring_completed_while_dss_closed(self) -> None:
+        from elite_access.runtime.dss_sync import DssSyncMixin
+
+        class _DummyHost(DssSyncMixin):
+            def __init__(self) -> None:
+                self.provider = None
+                self.engine = None
+
+        host = _DummyHost()
+        # Before guide is created -> buffered in pending list.
+        host._on_dss_journal_complete({'BodyName': '21 Eridani ABCD 2 B Ring', 'ProbesUsed': 1, 'EfficiencyTarget': 0})
+        self.assertEqual(host._dss_pending_mapped_rings, ['21 Eridani ABCD 2 B Ring'])
+
+        # Simulate creating guide and replaying pending rings (without opening real audio).
+        audio = _FakeAudio()
+        guide = DssSessionGuide(audio=audio)
+        host._dss_guide = guide
+        host._dss_active = False
+        for ring_name in host._dss_pending_mapped_rings:
+            guide.note_mapped_ring(ring_name)
+        host._dss_pending_mapped_rings = None
+
+        # Ring completed while guide exists but DSS is closed -> still remembered.
+        host._on_dss_journal_complete({'BodyName': '21 Eridani ABCD 2 A Ring', 'ProbesUsed': 1, 'EfficiencyTarget': 0})
+        nat = DssNativeSnapshot(target_body_id=396316851128177346, remaining_probes=3, total_probes=3, is_ring=True)
+        hud = SaaHudSnapshot(active=True, target_name='21 Eridani ABCD 2', efficiency_target=22, remaining_probes=3, total_probes=3)
+        guide.update(nat, hud)
+        self.assertEqual(guide.state()['mapped_rings_count'], 2)
+        self.assertTrue(guide.state()['prefer_planet'])
+
+        # Close clears pending rings and guide.
+        host._dss_pending_mapped_rings = ['Body X A Ring']
+        host._close_dss()
+        self.assertIsNone(host._dss_pending_mapped_rings)
+        self.assertIsNone(host._dss_guide)
 
 
 if __name__ == '__main__':
