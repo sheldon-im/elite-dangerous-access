@@ -117,10 +117,13 @@ class DssSyncMixin:
         if self.engine is None or self._dss_speech is None or self._dss_speech.empty():
             return
         latest: dict[str, str] = {}
+        completed_body_name: str | None = None
         while not self._dss_speech.empty():
             key, text, body_name = self._dss_speech.get_nowait()
-            if key == 'dss:complete' and self._dss_journal_already_completed(body_name):
-                continue
+            if key == 'dss:complete':
+                if self._dss_journal_already_completed(body_name):
+                    continue
+                completed_body_name = body_name or self._dss_fallback_body_name() or ''
             latest[key] = text
         if not latest:
             return
@@ -129,12 +132,20 @@ class DssSyncMixin:
                 return
             snap_state = self._dss_guide.state()
         self.deliver([self.engine.make_message(text, FOCUS, key, scope='status') for key, text in latest.items()])
+        if completed_body_name is not None:
+            exploration = self._dss_exploration_speech()
+            if exploration is not None:
+                exploration.note_dss_completed(completed_body_name or snap_state.get('body_name'))
         self.record('system', 'dss_guide', {'spoken': latest, **snap_state, 'at': time.monotonic()})
 
-    def _dss_journal_already_completed(self, body_name: str) -> bool:
+    def _dss_exploration_speech(self) -> ExplorationSpeech | None:
         feedback = getattr(getattr(self, 'controller', None), '_ship_feedback', None)
         exploration = getattr(feedback, 'exploration', None)
-        if not isinstance(exploration, ExplorationSpeech):
+        return exploration if isinstance(exploration, ExplorationSpeech) else None
+
+    def _dss_journal_already_completed(self, body_name: str) -> bool:
+        exploration = self._dss_exploration_speech()
+        if exploration is None:
             return False
         last = getattr(exploration, 'last_saa_body', None)
         if not last:

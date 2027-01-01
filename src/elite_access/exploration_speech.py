@@ -93,6 +93,7 @@ class ExplorationSpeech:
         self._spoken: set[tuple[Any, ...]] = set()
         self.last_body: tuple[str, float] | None = None  # full name of the body spoken last, and when
         self.last_saa_body: tuple[str, float] | None = None  # full name of the body mapped last, and when
+        self._dss_completed_body: tuple[str, float] | None = None
         self.body_count: int | None = None  # of this system, or None when all are known
         self.last_count: tuple[int, float] | None = None  # number of bodies spoken for a discovery scan, and when
         # Text, number of bodies and time of an 'all bodies found' in the scanner, where the screen mostly says it too.
@@ -101,6 +102,13 @@ class ExplorationSpeech:
     def reset(self) -> None:
         self._spoken.clear()
         self.body_count = None
+        self._dss_completed_body = None
+
+    def note_dss_completed(self, body_name: str | None) -> None:
+        """Record a live DSS completion cue so a matching Journal SAAScanComplete is not spoken twice."""
+        clean = _text(body_name)
+        if clean:
+            self._dss_completed_body = (clean.casefold(), time.monotonic())
 
     def on_journal(self, event: str | None, data: Mapping[str, Any], *, verbosity: str) -> list[SpeechMessage]:
         if event in ('LoadGame', 'FSDJump', 'CarrierJump'):
@@ -146,6 +154,16 @@ class ExplorationSpeech:
             elif event == 'FSSBodySignals':
                 text = self._signals(data)
             elif event == 'SAAScanComplete':
+                dss_done = self._dss_completed_body
+                if (
+                    dss_done is not None
+                    and raw_body_name
+                    and dss_done[0] == raw_body_name.casefold()
+                    and (time.monotonic() - dss_done[1]) <= 3.0
+                ):
+                    self._spoken.add(body)
+                    self.last_saa_body = raw_body_name, time.monotonic()
+                    return []
                 text = self._saa_scan_complete(data)
             else:
                 text = self._saa_signals_found(data)
