@@ -49,12 +49,16 @@ def _orb(
 
 def _hud(
     *,
+    name: str | None = None,
+    cruise_name: str | None = None,
     dist: str | None = None,
     cruise_dist: str | None = None,
     speed: str | None = None,
     throttle_desired: float | None = None,
 ):
     return SimpleNamespace(
+        target_name=name,
+        cruise_name=cruise_name,
         target_distance=dist,
         cruise_distance=cruise_dist,
         speed_text=speed,
@@ -1658,6 +1662,143 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
                         any(k == 'planet:oc_dist' for _, _, k in r_recross.alerts),
                         msg=f'Unexpected planet:oc_dist replay at {dist_s} after dive abort: {r_recross.alerts}',
                     )
+
+    def test_bare_moon_body_target_free_descent_guidance_and_glide_completion_ko_en(self):
+        from elite_access.planetary_monitor import FREE_DESCENT_PITCH_BAND, FREE_DESCENT_TARGET_PITCH_DEG
+
+        r_m = 838_240.0625
+        for lang, ready_tok, glide_ahead_tok, done_tok, dock_tok in (
+            ('ko', '자유 지표 하강 가능', '곧 글라이드 진입', '착륙 장치를 전개', '도킹'),
+            ('en', 'Ready for surface descent', 'glide entry ahead', 'deploy landing gear', 'docking'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                mon = PlanetaryFlightMonitor()
+                # 1. Seed outside OC band (450 km) targeting moon body itself (center dist 1.29 Mm)
+                r0 = mon.update(
+                    _orb(pitch=0.0, gravity_g=0.05), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=450_000.0, planet_radius_m=r_m, supercruise=True,
+                    hud_snap=_hud(name='21 Eridani ABCD 4 a', cruise_name='21 Eridani ABCD 4 a', cruise_dist='1.29Mm'),
+                    compass_snap=_cmp(in_front=True, el=-35.0), now_mono=0.0,
+                )
+                self.assertFalse(r0.hold_level)
+                self.assertEqual(r0.target_pitch_deg, 0.0)
+
+                # 2. Enter OC band (220 km <= 0.28 * 838.24 km = 234.7 km) -> free_descent_ready & pitch band!
+                r_enter = mon.update(
+                    _orb(pitch=-5.0, gravity_g=0.07), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=220_000.0, planet_radius_m=r_m, supercruise=True,
+                    hud_snap=_hud(name='21 Eridani ABCD 4 a', cruise_name='21 Eridani ABCD 4 a', cruise_dist='1.06Mm'),
+                    compass_snap=_cmp(in_front=True, el=-40.0), now_mono=1.0,
+                )
+                self.assertFalse(r_enter.hold_level)
+                self.assertEqual(r_enter.target_pitch_deg, FREE_DESCENT_TARGET_PITCH_DEG)
+                self.assertEqual(r_enter.pitch_band, FREE_DESCENT_PITCH_BAND)
+                ready_alerts = [txt for txt, _, k in r_enter.alerts if k == 'planet:free_descent_ready']
+                self.assertEqual(len(ready_alerts), 1, r_enter.alerts)
+                self.assertIn(ready_tok, ready_alerts[0])
+                self.assertFalse(any(k in ('planet:target_occluded', 'planet:overhead') for _, _, k in r_enter.alerts))
+
+                # 3. Descend through 200 -> 150 -> 100 -> 60 km (including 50 ms tick at 60 km)
+                seen_oc_alt = []
+                for ts, alt_m, d_str in (
+                    (2.0, 198_000.0, '1.04Mm'),
+                    (4.0, 149_000.0, '987km'),
+                    (6.0, 99_000.0, '937km'),
+                    (8.0, 60_500.0, '899km'),
+                    (8.05, 59_500.0, '898km'),
+                ):
+                    rs = mon.update(
+                        _orb(pitch=-35.0, gravity_g=0.08), body_name='21 Eridani ABCD 4 a',
+                        altitude_m=alt_m, planet_radius_m=r_m, supercruise=True,
+                        hud_snap=_hud(name='21 Eridani ABCD 4 a', cruise_name='21 Eridani ABCD 4 a', cruise_dist=d_str),
+                        compass_snap=_cmp(in_front=True, el=-40.0), now_mono=ts,
+                    )
+                    self.assertFalse(rs.hold_level)
+                    self.assertFalse(any(k in ('planet:target_occluded', 'planet:overhead', 'planet:climb_hold') for _, _, k in rs.alerts))
+                    seen_oc_alt.extend(txt for txt, _, k in rs.alerts if k == 'planet:oc_alt')
+                self.assertEqual(len(seen_oc_alt), 4, seen_oc_alt)
+                self.assertIn(glide_ahead_tok, seen_oc_alt[-1])
+
+                # 4. Descending through 33 km at -35 deg must NOT emit climb_hold!
+                r_33 = mon.update(
+                    _orb(pitch=-35.0, gravity_g=0.09), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=33_000.0, planet_radius_m=r_m, supercruise=True,
+                    hud_snap=_hud(name='21 Eridani ABCD 4 a', cruise_name='21 Eridani ABCD 4 a', cruise_dist='871km'),
+                    compass_snap=_cmp(in_front=True, el=-45.0), now_mono=10.0,
+                )
+                self.assertFalse(any(k == 'planet:climb_hold' for _, _, k in r_33.alerts))
+
+                # 5. Glide completion at 3 km with center dist 841 km -> free-surface completion (NO 841 / docking / early_end)
+                mon.update(
+                    _orb(pitch=-35.0, gravity_g=0.10), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=15_000.0, planet_radius_m=r_m, supercruise=False, glide_mode=True,
+                    hud_snap=_hud(name='21 Eridani ABCD 4 a', dist='853km'), now_mono=15.0,
+                )
+                r_done = mon.update(
+                    _orb(pitch=-15.0, gravity_g=0.10), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=3_000.0, planet_radius_m=r_m, supercruise=False, glide_mode=False,
+                    hud_snap=_hud(name='21 Eridani ABCD 4 a', dist='841km'), now_mono=20.0,
+                )
+                self.assertFalse(any(k == 'planet:glide_early_end' for _, _, k in r_done.alerts))
+                done_alerts = [txt for txt, _, k in r_done.alerts if k == 'planet:glide_complete']
+                self.assertEqual(len(done_alerts), 1, r_done.alerts)
+                self.assertIn(done_tok, done_alerts[0])
+                self.assertNotIn(dock_tok, done_alerts[0].casefold())
+                self.assertNotIn('841', done_alerts[0])
+
+                # 6. Pulling nose up >= +15 deg clears free_surface_descent, and exiting/re-entering OC re-arms it.
+                r_up = mon.update(
+                    _orb(pitch=20.0, gravity_g=0.07), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=180_000.0, planet_radius_m=r_m, supercruise=True,
+                    hud_snap=_hud(name='21 Eridani ABCD 4 a', cruise_name='21 Eridani ABCD 4 a', cruise_dist='1.02Mm'),
+                    now_mono=25.0,
+                )
+                self.assertEqual(r_up.target_pitch_deg, 0.0)
+                self.assertIsNone(r_up.pitch_band)
+                mon.update(
+                    _orb(pitch=25.0, gravity_g=0.05), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=300_000.0, planet_radius_m=r_m, supercruise=True,
+                    hud_snap=_hud(name='21 Eridani ABCD 4 a', cruise_name='21 Eridani ABCD 4 a', cruise_dist='1.14Mm'),
+                    now_mono=27.0,
+                )
+                r_re = mon.update(
+                    _orb(pitch=-10.0, gravity_g=0.07), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=210_000.0, planet_radius_m=r_m, supercruise=True,
+                    hud_snap=_hud(name='21 Eridani ABCD 4 a', cruise_name='21 Eridani ABCD 4 a', cruise_dist='1.05Mm'),
+                    now_mono=30.0,
+                )
+                self.assertTrue(any(k == 'planet:free_descent_ready' for _, _, k in r_re.alerts))
+
+                # 7. Untargeted free descent behaves identically.
+                m_un = PlanetaryFlightMonitor()
+                m_un.update(
+                    _orb(pitch=0.0, gravity_g=0.05), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=400_000.0, planet_radius_m=r_m, supercruise=True,
+                    hud_snap=None, destination_name=None, now_mono=0.0,
+                )
+                r_un = m_un.update(
+                    _orb(pitch=-5.0, gravity_g=0.07), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=200_000.0, planet_radius_m=r_m, supercruise=True,
+                    hud_snap=None, destination_name=None, now_mono=2.0,
+                )
+                self.assertTrue(any(k == 'planet:free_descent_ready' for _, _, k in r_un.alerts))
+                self.assertEqual(r_un.pitch_band, FREE_DESCENT_PITCH_BAND)
+
+                # 8. Settlement target keeps POI mode even across a 1-frame hud_snap=None dropout.
+                m_poi = PlanetaryFlightMonitor()
+                m_poi.update(
+                    _orb(pitch=0.0, gravity_g=0.07), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=400_000.0, planet_radius_m=r_m, supercruise=True,
+                    hud_snap=_hud(cruise_name='Garay Terminal', cruise_dist='1.20Mm'),
+                    destination_name='Garay Terminal', now_mono=0.0,
+                )
+                r_drop = m_poi.update(
+                    _orb(pitch=-5.0, gravity_g=0.07), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=200_000.0, planet_radius_m=r_m, supercruise=True,
+                    hud_snap=None, destination_name='Garay Terminal', now_mono=1.0,
+                )
+                self.assertFalse(any(k == 'planet:free_descent_ready' for _, _, k in r_drop.alerts))
+                self.assertIsNone(r_drop.pitch_band)
 
 
 if __name__ == '__main__':
