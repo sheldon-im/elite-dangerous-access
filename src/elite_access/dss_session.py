@@ -171,6 +171,7 @@ class DssSessionGuide:
         self._last_aim_corrupt = False
         self._remaining_probes = None
         self._active_probes_count = 0
+        self._is_ring = False
         self._status_kind = ''
         self._active_filter = None
 
@@ -222,12 +223,11 @@ class DssSessionGuide:
             if hud_snap is not None and getattr(hud_snap, 'total_probes', None) is not None
             else (getattr(native_snap, 'total_probes', None) if native_snap is not None else None)
         )
-        ap_cnt = getattr(native_snap, 'active_probes_count', 0) if native_snap is not None else 0
-        is_ring = bool(getattr(native_snap, 'is_ring', False)) if native_snap is not None else False
+        ap_cnt = getattr(native_snap, 'active_probes_count', 0) if native_snap is not None else None
+        nat_is_ring = bool(getattr(native_snap, 'is_ring', False)) if native_snap is not None else None
         max_spd = getattr(native_snap, 'max_launch_speed_m_s', None) if native_snap is not None else None
         if max_spd is not None:
             self._max_launch_speed_m_s = max_spd
-        self._is_ring = is_ring
 
         hud_angle_kind = 'none'
         hud_dot_vis: bool | None = None
@@ -259,7 +259,9 @@ class DssSessionGuide:
             self._active = True
             self._total_probes = tot_probes
             self._remaining_probes = rem_probes
-            self._active_probes_count = ap_cnt
+            self._active_probes_count = ap_cnt if ap_cnt is not None else 0
+            self._is_ring = nat_is_ring if nat_is_ring is not None else False
+            is_ring = self._is_ring
             self._planet_side = self._resolve_side(native_snap, hud_snap)
             parts = [
                 t('지표면 스캐너 활성, {body}', 'Surface scanner active, {body}', body=body_name)
@@ -278,6 +280,9 @@ class DssSessionGuide:
                 parts.append(t('프로브 {n}개 남음', '{probes} remaining', n=rem_probes, probes=plural_en(rem_probes, 'probe')))
             said.append(('dss:enter', ', '.join(parts)))
         else:
+            if nat_is_ring is not None:
+                self._is_ring = nat_is_ring
+            is_ring = self._is_ring
             if body_id is not None and self._body_id is None:
                 self._body_id = body_id
             if body_name is not None and self._body_name is None:
@@ -292,11 +297,12 @@ class DssSessionGuide:
             # Probe launch detection -> advance target only for valid planet-surface shots.
             launched = (
                 (self._remaining_probes is not None and rem_probes is not None and rem_probes < self._remaining_probes)
-                or (ap_cnt > self._active_probes_count)
+                or (ap_cnt is not None and ap_cnt > self._active_probes_count)
             )
             if rem_probes is not None:
                 self._remaining_probes = rem_probes
-            self._active_probes_count = ap_cnt
+            if ap_cnt is not None:
+                self._active_probes_count = ap_cnt
             if launched and not self._scan_complete:
                 prefer_planet = self._prefer_planet_mode(eff_target, body_name)
                 if hud_snap is not None:

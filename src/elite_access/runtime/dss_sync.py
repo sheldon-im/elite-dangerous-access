@@ -146,10 +146,14 @@ class DssSyncMixin:
 
     def _say_dss_unread(self) -> None:
         now = time.monotonic()
-        if not self._dss_active or not self._dss_watched:
-            self._dss_read_at = now
-        elif self.engine is not None and not self._dss_unread_said and now - self._dss_read_at >= DSS_UNREAD_SECONDS:
-            self._dss_unread_said = True
+        elapsed: float | None = None
+        with self._get_dss_lock():
+            if not self._dss_active or not self._dss_watched:
+                self._dss_read_at = now
+            elif self.engine is not None and not self._dss_unread_said and now - self._dss_read_at >= DSS_UNREAD_SECONDS:
+                self._dss_unread_said = True
+                elapsed = round(now - self._dss_read_at, 1)
+        if elapsed is not None:
             self.deliver([self.engine.make_message(
                 pick(
                     '지표면 스캐너를 읽을 수 없어 안내가 없습니다.',
@@ -159,7 +163,7 @@ class DssSyncMixin:
                 'dss:unread',
                 scope='status',
             )])
-            self.record('system', 'dss_unread', {'seconds': round(now - self._dss_read_at, 1)})
+            self.record('system', 'dss_unread', {'seconds': elapsed})
 
     def _on_dss_journal_complete(self, payload: dict) -> None:
         with self._get_dss_lock():

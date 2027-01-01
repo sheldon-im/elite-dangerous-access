@@ -691,6 +691,60 @@ class DssSessionTests(unittest.TestCase):
         self.assertIsNone(host._dss_pending_mapped_rings)
         self.assertIsNone(host._dss_guide)
 
+    def test_hud_only_poll_preserves_active_probes_and_ring_state_in_both_languages(self) -> None:
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang):
+                i18n.set_language(lang)
+                audio = _FakeAudio()
+                clock = _FakeClock(30.0)
+                guide = DssSessionGuide(audio=audio, clock=clock)
+
+                # Enter planet body and launch 1 valid probe (active_probes_count=1, remaining=2).
+                nat0 = DssNativeSnapshot(target_body_id=42, remaining_probes=3, total_probes=3, planet_side=0, is_ring=False, active_probes_count=0)
+                hud0 = SaaHudSnapshot(
+                    active=True, target_name='Body M', remaining_probes=3, total_probes=3,
+                    efficiency_target=7, planet_side='front', angle_kind='angle', angle_deg=0.0,
+                    target_dot_visible=True, target_dot_x_px=0.0, target_dot_y_px=0.0,
+                    target_dot_dist_px=0.0, tick_distances_px=LIVE_TICKS,
+                )
+                guide.update(nat0, hud0)
+                self.assertEqual(guide.state()['pattern_idx'], 0)
+
+                nat_launch = DssNativeSnapshot(target_body_id=42, remaining_probes=2, total_probes=3, planet_side=0, is_ring=False, active_probes_count=1)
+                hud_launch = SaaHudSnapshot(
+                    active=True, target_name='Body M', remaining_probes=2, total_probes=3,
+                    efficiency_target=7, planet_side='front', angle_kind='angle', angle_deg=0.0,
+                    target_dot_visible=True, target_dot_x_px=0.0, target_dot_y_px=0.0,
+                    target_dot_dist_px=0.0, tick_distances_px=LIVE_TICKS,
+                )
+                ev_launch = dict(guide.update(nat_launch, hud_launch))
+                self.assertIn('dss:launch', ev_launch)
+                self.assertEqual(guide.state()['pattern_idx'], 1)
+
+                # Transient HUD-only poll (native_snap=None) must not reset active_probes_count or emit launch.
+                ev_hud_only = dict(guide.update(None, hud_launch))
+                self.assertNotIn('dss:launch', ev_hud_only)
+                self.assertEqual(guide.state()['pattern_idx'], 1)
+
+                # Native recovery with same in-flight probe must not trigger duplicate launch or advance pattern.
+                ev_recover = dict(guide.update(nat_launch, hud_launch))
+                self.assertNotIn('dss:launch', ev_recover)
+                self.assertEqual(guide.state()['pattern_idx'], 1)
+
+                # Ring state preservation across HUD-only poll and reset on body change.
+                guide_ring = DssSessionGuide(audio=_FakeAudio(), clock=_FakeClock(40.0))
+                nat_ring = DssNativeSnapshot(target_body_id=99, remaining_probes=3, total_probes=3, planet_side=0, is_ring=True)
+                hud_ring = SaaHudSnapshot(active=True, target_name='Ringed Body', remaining_probes=3, total_probes=3, efficiency_target=22, angle_kind='ring')
+                guide_ring.update(nat_ring, hud_ring)
+                self.assertTrue(guide_ring.state()['is_ring'])
+
+                guide_ring.update(None, hud_ring)
+                self.assertTrue(guide_ring.state()['is_ring'])
+
+                hud_other = SaaHudSnapshot(active=True, target_name='Other Body', remaining_probes=3, total_probes=3, efficiency_target=7, angle_kind='angle')
+                guide_ring.update(None, hud_other)
+                self.assertFalse(guide_ring.state()['is_ring'])
+
 
 if __name__ == '__main__':
     unittest.main()
