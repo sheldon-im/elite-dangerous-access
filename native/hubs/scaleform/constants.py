@@ -83,6 +83,10 @@ INPUT_CALLBACK_REGISTRY_VTABLE = 0x056947c8
 
 AS3_TRAITS_VTABLE = 0x04eaa590
 DISPLAY_AS3_VTABLES = (0x04ec3fe0, 0x04ec3e78)
+STAGE_VTABLE_RVA = 0x04EA1958
+AS3_DYNAMIC_OBJECT_VTABLE_RVA = 0x04ea6df0
+AS3_EMPTY_DYNAMIC_TABLE_RVA = 0x05f2cfb0
+AS3_ARRAY_VTABLE_RVA = 0x04ea7c80
 
 REGISTRY_RVA = 0x05FC60B0
 REGISTRY_LOCKS_REQUEST = (REGISTRY_RVA + 0x60, 8)
@@ -116,6 +120,10 @@ class ScaleformBuildProfile:
     input_callback_registry_vtable: int
     as3_traits_vtable: int
     display_as3_vtables: tuple[int, ...]
+    stage_vtable_rva: int
+    as3_dynamic_object_vtable_rva: int
+    as3_empty_dynamic_table_rva: int
+    as3_array_vtable_rva: int
     registry_rva: int
     descriptor_rva: int
     descriptor_vtable_rva: int
@@ -151,6 +159,10 @@ _PROFILE_4502 = ScaleformBuildProfile(
     input_callback_registry_vtable=INPUT_CALLBACK_REGISTRY_VTABLE,
     as3_traits_vtable=AS3_TRAITS_VTABLE,
     display_as3_vtables=DISPLAY_AS3_VTABLES,
+    stage_vtable_rva=STAGE_VTABLE_RVA,
+    as3_dynamic_object_vtable_rva=AS3_DYNAMIC_OBJECT_VTABLE_RVA,
+    as3_empty_dynamic_table_rva=AS3_EMPTY_DYNAMIC_TABLE_RVA,
+    as3_array_vtable_rva=AS3_ARRAY_VTABLE_RVA,
     registry_rva=REGISTRY_RVA,
     descriptor_rva=DESCRIPTOR_RVA,
     descriptor_vtable_rva=DESCRIPTOR_VTABLE_RVA,
@@ -174,7 +186,23 @@ def is_scaleform_build_supported(build_id: str | None) -> bool:
     return resolve_scaleform_profile(build_id) is not None
 
 
+def scaleform_profile_for(io) -> ScaleformBuildProfile | None:
+    """Return the profile for the build of ``io.session``, or None when unknown."""
+    return resolve_scaleform_profile(getattr(getattr(io, 'session', None), 'build_id', None))
+
+
+def require_scaleform_profile(io) -> ScaleformBuildProfile:
+    """Return the profile for the build of ``io.session``; unknown builds fail closed."""
+    profile = scaleform_profile_for(io)
+    if profile is None:
+        raise ValueError('unsupported_build')
+    return profile
+
+
 __all__ = [
+    'AS3_ARRAY_VTABLE_RVA',
+    'AS3_DYNAMIC_OBJECT_VTABLE_RVA',
+    'AS3_EMPTY_DYNAMIC_TABLE_RVA',
     'AS3_TRAITS_VTABLE',
     'BUILD_ID',
     'BUTTON_GROUP_VTABLE_RVA',
@@ -197,6 +225,7 @@ __all__ = [
     'REGISTRY_LOCKS_REQUEST',
     'REGISTRY_RVA',
     'RESOURCE_VTABLE_RVA',
+    'STAGE_VTABLE_RVA',
     'ScaleformBuildProfile',
     'TEXT_BRIDGE_VTABLE',
     'TEXT_INSTANCE_VTABLE',
@@ -210,5 +239,7 @@ __all__ = [
     'VT_GLOBAL',
     'VT_GLOBAL_TRAITS',
     'is_scaleform_build_supported',
+    'require_scaleform_profile',
     'resolve_scaleform_profile',
+    'scaleform_profile_for',
 ]

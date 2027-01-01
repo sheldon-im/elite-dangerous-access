@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from native.hubs.scaleform.watch_reads import ModuleWatchReads
 from native.collector.module_watch import ModuleWatchSession
 from native.collector.packet_session import Limits
-from native.hubs.scaleform.scheduler_registry import BUILD_ID, IMAGE_SIZE, REGISTRY_LOCKS_REQUEST
+from native.hubs.scaleform.constants import BUILD_ID, IMAGE_SIZE, REGISTRY_LOCKS_REQUEST
 from elite_access.native_client import NativeReadError
 
 

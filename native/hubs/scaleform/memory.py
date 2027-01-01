@@ -10,7 +10,7 @@ from native.hubs.scaleform.discovery_packet import DiscoveryPacket
 from native.collector.packet_session import PacketAnchorChanged
 from native.hubs.scaleform.focus_format import _clean_text_token
 from native.hubs.scaleform.labels import _short_class_name
-from native.hubs.scaleform.constants import VT as _SF_VT
+from native.hubs.scaleform.constants import scaleform_profile_for
 from native.hubs.scaleform.models import UIReadAborted, UISessionCache
 
 
@@ -386,11 +386,6 @@ def _read_references_fast(
     return results
 
 
-_CONTAINER_VTABLE_RVA = _SF_VT['container']
-_MOVIECLIP_BRIDGE_VTABLE_RVA = _SF_VT['movieclip_bridge']
-_AS3_DISPLAY_INSTANCE_VTABLES = (0x04ec3fe0, 0x04ec3e78)
-
-
 def _from_displays_batch(graph: DiscoveryPacket, items) -> list[dict | None]:
     """Resolve multiple display containers to AS3 instances in batched read waves."""
     parsed = [
@@ -414,6 +409,10 @@ def _from_displays_batch(graph: DiscoveryPacket, items) -> list[dict | None]:
     if (io is None or not callable(getattr(io, 'read_many', None))
             or type(base) is not int or not isinstance(nodes, dict) or len(parsed) <= 1):
         return [_safe_one(addr, slot) for addr, slot in parsed]
+    profile = scaleform_profile_for(io)
+    if profile is None:
+        return [None] * len(parsed)
+    container_vt = profile.vt['container']
 
     out: list[dict | None] = [None] * len(parsed)
     active = [
@@ -426,7 +425,7 @@ def _from_displays_batch(graph: DiscoveryPacket, items) -> list[dict | None]:
         vt_raws = _read_many_chunked(io, tuple((addr, 8, slot, addr, 0xe8) for _i, addr, slot in active))
         w2_items = [
             (idx, addr, slot) for (idx, addr, slot), vt_raw in zip(active, vt_raws)
-            if len(vt_raw) == 8 and struct.unpack('<Q', vt_raw)[0] - base == _CONTAINER_VTABLE_RVA
+            if len(vt_raw) == 8 and struct.unpack('<Q', vt_raw)[0] - base == container_vt
         ]
         if not w2_items:
             return out
@@ -439,7 +438,7 @@ def _from_displays_batch(graph: DiscoveryPacket, items) -> list[dict | None]:
             if len(par_raw) != 8 or len(flags) != 4 or not flags[3]:
                 continue
             node = {
-                'address': addr, 'owner_slot': slot, 'vtable_rva': _CONTAINER_VTABLE_RVA,
+                'address': addr, 'owner_slot': slot, 'vtable_rva': container_vt,
                 'parent': struct.unpack('<Q', par_raw)[0],
                 'own_visible': bool(int.from_bytes(flags[:2], 'little') & 0x4000),
                 'bridge_index': flags[3], 'kind': 'container',
@@ -453,7 +452,7 @@ def _from_displays_batch(graph: DiscoveryPacket, items) -> list[dict | None]:
         w3_raws = _read_many_chunked(io, tuple(
             (addr + node['bridge_index'] * 4, 32, slot, addr, 0x500) for _i, addr, slot, node in w3_items
         ))
-        expected_bridge = base + _MOVIECLIP_BRIDGE_VTABLE_RVA
+        expected_bridge = base + profile.vt['movieclip_bridge']
         w4_items: list[tuple[int, int, dict, int, int]] = []
         for (idx, addr, _slot, node), braw in zip(w3_items, w3_raws):
             if len(braw) != 32:
@@ -470,7 +469,7 @@ def _from_displays_batch(graph: DiscoveryPacket, items) -> list[dict | None]:
         w5_items = [
             (idx, addr, node, s, as3_slot, inst_vt)
             for (idx, addr, node, s, as3_slot), ivt_raw in zip(w4_items, w4_raws)
-            if len(ivt_raw) == 8 and (inst_vt := struct.unpack('<Q', ivt_raw)[0] - base) in _AS3_DISPLAY_INSTANCE_VTABLES
+            if len(ivt_raw) == 8 and (inst_vt := struct.unpack('<Q', ivt_raw)[0] - base) in profile.display_as3_vtables
         ]
         if not w5_items:
             return out
@@ -536,9 +535,6 @@ def _display_node_with_name(
 
 
 _AS3_USER_LIMIT = 1 << 47
-_AS3_DYNAMIC_OBJECT_VTABLE_RVA = 0x04ea6df0
-_AS3_EMPTY_DYNAMIC_TABLE_RVA = 0x05f2cfb0
-_AS3_ARRAY_VTABLE_RVA = 0x04ea7c80
 
 
 def _read_as3_string_node(io, node_ptr: int, owner_slot: int, *, max_bytes: int = 256) -> str | None:
@@ -645,15 +641,16 @@ def _read_dynamic_object_strings(
             continue
         if obj_addr:
             break
-    if not obj_addr or obj_addr & 7 or not (0 < obj_addr < _AS3_USER_LIMIT):
+    profile = scaleform_profile_for(io)
+    if profile is None or not obj_addr or obj_addr & 7 or not (0 < obj_addr < _AS3_USER_LIMIT):
         return {}
 
     try:
         obj_hdr = io.read(obj_addr, 0x38, obj_slot, obj_addr, 0x38)
-        if struct.unpack_from('<Q', obj_hdr, 0)[0] != module_base + _AS3_DYNAMIC_OBJECT_VTABLE_RVA:
+        if struct.unpack_from('<Q', obj_hdr, 0)[0] != module_base + profile.as3_dynamic_object_vtable_rva:
             return {}
         table = struct.unpack_from('<Q', obj_hdr, 0x30)[0]
-        if not table or table & 7 or table == module_base + _AS3_EMPTY_DYNAMIC_TABLE_RVA:
+        if not table or table & 7 or table == module_base + profile.as3_empty_dynamic_table_rva:
             return {}
         thdr = io.read(table, 64, obj_addr + 0x30, table, 64)
         count = struct.unpack_from('<I', thdr, 8)[0]

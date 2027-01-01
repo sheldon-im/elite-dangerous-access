@@ -5,7 +5,7 @@ import struct
 from typing import Any
 
 from elite_access.native_client import NativeReadError
-from native.hubs.scaleform.constants import VT, resolve_scaleform_profile
+from native.hubs.scaleform.constants import scaleform_profile_for
 from native.collector.packet_session import number
 from native.hubs.scaleform.discovery_packet import DiscoveryPacket
 from native.collector.packet_session import PacketAnchorChanged
@@ -35,7 +35,6 @@ from native.hubs.scaleform.resources import (
     _read_resource_chain_fast,
     _validate_cached_resource_holders,
 )
-from native.hubs.scaleform.constants import BUTTON_GROUP_VTABLE_RVA
 from native.hubs.scaleform.scheduler_discovery import read_ui_scheduler_components
 
 
@@ -98,8 +97,7 @@ def _try_select_active_root_fast(
         return None
     try:
         io.phase = 'registry_collection'
-        _bid = getattr(getattr(io, 'session', None), 'build_id', None)
-        _profile = resolve_scaleform_profile(_bid)
+        _profile = scaleform_profile_for(io)
         if _profile is None:
             return None
         _reg_rva = _profile.registry_rva
@@ -165,7 +163,7 @@ def _try_select_active_root_fast(
                 cache.hud_roots_fast.clear()
                 return None
 
-        expected_group_head = (module_base + BUTTON_GROUP_VTABLE_RVA, 1, 2, 4, 8)
+        expected_group_head = (module_base + _profile.button_group_vtable_rva, 1, 2, 4, 8)
         for grp in groups:
             graw = raws[idx]
             idx += 1
@@ -220,7 +218,7 @@ def _try_select_active_root_fast(
         rd_flags = root_disp_raw[0x6a:0x6e]
         rd_vis = bool(int.from_bytes(rd_flags[:2], 'little') & 0x4000)
         rd_bidx = rd_flags[3]
-        if rd_vt != VT['container'] or rd_par != stage or rd_bidx != ch['root_bridge_index']:
+        if rd_vt != _profile.vt['container'] or rd_par != stage or rd_bidx != ch['root_bridge_index']:
             cache.active_root_fast = None
             return None
 
@@ -245,7 +243,7 @@ def _try_select_active_root_fast(
         graph.nodes[root_disp] = {
             'address': root_disp,
             'owner_slot': stage + 0x110,
-            'vtable_rva': VT['container'],
+            'vtable_rva': _profile.vt['container'],
             'parent': stage,
             'own_visible': rd_vis,
             'bridge_index': rd_bidx,

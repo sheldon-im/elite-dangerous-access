@@ -18,7 +18,7 @@ from native.hubs.scaleform.constants import BUILD_ID, VT
 from native.collector.packet_session import Limits
 from native.hubs.scaleform import focus as focus_mod, root_select as root_select_mod
 from native.hubs.scaleform.constants import BUTTON_GROUP_VTABLE_RVA
-from native.hubs.scaleform.scheduler_registry import REGISTRY_RVA as _SCHEDULER_REGISTRY_RVA
+from native.hubs.scaleform.constants import REGISTRY_RVA as _SCHEDULER_REGISTRY_RVA
 from native.hubs.scaleform.models import UIFocusSnapshot, UISessionCache
 from native.hubs.scaleform.resources import _scaleform_hash24
 

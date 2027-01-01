@@ -19,7 +19,7 @@ from native.hubs.scaleform.memory import (
 )
 from native.hubs.scaleform.models import UIReadAborted, UISessionCache
 from native.hubs.scaleform.resources import _read_resource_chain_fast
-from native.hubs.scaleform.constants import BUTTON_GROUP_VTABLE_RVA, resolve_scaleform_profile
+from native.hubs.scaleform.constants import scaleform_profile_for
 
 
 def _batch_fields(
@@ -194,8 +194,7 @@ def validate_hud_roots_fast(
         return None
 
     try:
-        _bid = getattr(getattr(io, 'session', None), 'build_id', None)
-        _profile = resolve_scaleform_profile(_bid)
+        _profile = scaleform_profile_for(io)
         if _profile is None:
             return None
         _reg_rva = _profile.registry_rva
@@ -227,7 +226,7 @@ def validate_hud_roots_fast(
                 return None
             idx += 1
 
-        expected_group_head = (module_base + BUTTON_GROUP_VTABLE_RVA, 1, 2, 4, 8)
+        expected_group_head = (module_base + _profile.button_group_vtable_rva, 1, 2, 4, 8)
         for grp in groups:
             graw = raws[idx]
             idx += 1

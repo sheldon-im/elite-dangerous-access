@@ -38,7 +38,7 @@ class _BatchMemIO:
         self.base = base
         self.limits = Limits()
         self.mem: dict[tuple[int, int], bytes] = {}
-        self.session = SimpleNamespace(supports_read_batch=True)
+        self.session = SimpleNamespace(supports_read_batch=True, build_id=BUILD_ID)
         self.read_calls: list[tuple[int, int]] = []
         self.read_many_calls: list[tuple[tuple[int, int], ...]] = []
 

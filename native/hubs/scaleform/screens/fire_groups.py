@@ -11,7 +11,7 @@ import struct
 import time
 from typing import Any
 
-from native.hubs.scaleform.constants import VECTOR_OBJECT_VTABLE, VECTOR_STORAGE_VTABLE
+from native.hubs.scaleform.constants import scaleform_profile_for
 from native.hubs.scaleform.discovery_packet import DiscoveryPacket
 from native.hubs.scaleform._i18n import _pick, _plural_en, _t, _is_korean
 from native.hubs.scaleform.dom import _collect_named_texts
@@ -154,13 +154,14 @@ def _renderer_order(graph: Any, menu_obj: dict, cache: UISessionCache | None) ->
     if vector is None:
         return None
     addr, slot = vector
-    if not 0x10000 <= addr < _AS3_USER_LIMIT or addr & 7:
+    profile = scaleform_profile_for(io)
+    if profile is None or not 0x10000 <= addr < _AS3_USER_LIMIT or addr & 7:
         return None
     try:
         head = io.read(addr, 0x78, slot, addr, 0x78)
         values, length = struct.unpack_from('<2Q', head, 0x58)
-        if (struct.unpack_from('<Q', head)[0] != graph.base + VECTOR_OBJECT_VTABLE
-                or struct.unpack_from('<Q', head, 0x40)[0] != graph.base + VECTOR_STORAGE_VTABLE
+        if (struct.unpack_from('<Q', head)[0] != graph.base + profile.vector_object_vtable
+                or struct.unpack_from('<Q', head, 0x40)[0] != graph.base + profile.vector_storage_vtable
                 or not 0 < length <= _MAX_ROWS
                 or not 0x10000 <= values < _AS3_USER_LIMIT or values & 7):
             return None

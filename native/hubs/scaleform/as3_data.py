@@ -8,10 +8,9 @@ from typing import Any
 from elite_access.native_client import NativeReadError
 from native.hubs.scaleform.discovery_packet import DiscoveryPacket
 from native.collector.packet_session import PacketAnchorChanged
+from native.hubs.scaleform.constants import scaleform_profile_for
 from native.hubs.scaleform.focus_format import _clean_text_token
 from native.hubs.scaleform.memory import (
-    _AS3_DYNAMIC_OBJECT_VTABLE_RVA,
-    _AS3_EMPTY_DYNAMIC_TABLE_RVA,
     _AS3_USER_LIMIT,
     _io_read_many,
     _read_as3_string_nodes_batch,
@@ -104,13 +103,16 @@ def _read_dynamic_obj_at(
         or not (0 < obj_addr < _AS3_USER_LIMIT)
     ):
         return {}
+    profile = scaleform_profile_for(io)
+    if profile is None:
+        return {}
     obj_hdr = io.read(obj_addr, 0x38, obj_slot, obj_addr, 0x38)
     if len(obj_hdr) != 0x38:
         return {}
-    if struct.unpack_from('<Q', obj_hdr, 0)[0] != module_base + _AS3_DYNAMIC_OBJECT_VTABLE_RVA:
+    if struct.unpack_from('<Q', obj_hdr, 0)[0] != module_base + profile.as3_dynamic_object_vtable_rva:
         return {}
     table = struct.unpack_from('<Q', obj_hdr, 0x30)[0]
-    if not table or (table & 7) or table == module_base + _AS3_EMPTY_DYNAMIC_TABLE_RVA:
+    if not table or (table & 7) or table == module_base + profile.as3_empty_dynamic_table_rva:
         return {}
     thdr = io.read(table, 64, obj_addr + 0x30, table, 64)
     if len(thdr) != 64:

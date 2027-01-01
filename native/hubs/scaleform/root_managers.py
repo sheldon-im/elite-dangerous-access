@@ -9,9 +9,7 @@ from native.hubs.scaleform.as3_catalog import (
     catalog_slots as _catalog_slots,
     qualified_class_name as _qualified_class_name,
 )
-from native.hubs.scaleform.constants import resolve_scaleform_profile
-from native.hubs.scaleform.constants import FOCUS_DOMAIN_VT as _FM_DOMAIN_VT
-from native.hubs.scaleform.constants import VT_CLASS as _FM_VT_CLASS, VT_GLOBAL as _FM_VT_GLOBAL, VT_GLOBAL_TRAITS as _FM_VT_GLOBAL_TRAITS
+from native.hubs.scaleform.constants import scaleform_profile_for
 from native.collector.packet_session import PacketAnchorChanged
 from native.hubs.scaleform.memory import _io_read_many
 from native.hubs.scaleform.models import UIReadAborted
@@ -33,6 +31,9 @@ _STORAGE_INT = (6, 7)
 
 def _collect_domains(io, module_base: int, root: dict) -> tuple[list[tuple[int, int]], bool] | None:
     """Walk root.traits -> global -> global_traits -> abc_file -> Domain chain once per SWF holder."""
+    profile = scaleform_profile_for(io)
+    if profile is None:
+        return None
     traits = root['traits']
     traits_slot = root['as3'] + 0x28
     global_obj = struct.unpack('<Q', io.read(traits + 0xe8, 8, traits_slot, traits, 0xf0))[0]
@@ -43,13 +44,13 @@ def _collect_domains(io, module_base: int, root: dict) -> tuple[list[tuple[int, 
         (global_obj + 0x28, 8, traits + 0xe8, global_obj, 0x30),
     ))
     g_vt, gt = struct.unpack('<Q', g_vt_raw)[0], struct.unpack('<Q', gt_raw)[0]
-    if g_vt != module_base + _FM_VT_GLOBAL or not gt or (gt & 7):
+    if g_vt != module_base + profile.vt_global or not gt or (gt & 7):
         return None
     gt_vt_raw, abc_raw = _io_read_many(io, (
         (gt, 8, global_obj + 0x28, gt, 0x108),
         (gt + 0x100, 8, global_obj + 0x28, gt, 0x108),
     ))
-    if struct.unpack('<Q', gt_vt_raw)[0] != module_base + _FM_VT_GLOBAL_TRAITS:
+    if struct.unpack('<Q', gt_vt_raw)[0] != module_base + profile.vt_global_traits:
         return None
     abc_file = struct.unpack('<Q', abc_raw)[0]
     if not abc_file or (abc_file & 7):
@@ -58,7 +59,7 @@ def _collect_domains(io, module_base: int, root: dict) -> tuple[list[tuple[int, 
         (abc_file, 8, gt + 0x100, abc_file, 0x148),
         (abc_file + 0x30, 8, gt + 0x100, abc_file, 0x148),
     ))
-    if struct.unpack('<Q', file_vt_raw)[0] != module_base + _FM_DOMAIN_VT['file']:
+    if struct.unpack('<Q', file_vt_raw)[0] != module_base + profile.focus_domain_vt['file']:
         return None
     cur_domain = struct.unpack('<Q', domain_raw)[0]
     anchor = abc_file + 0x30
@@ -69,7 +70,7 @@ def _collect_domains(io, module_base: int, root: dict) -> tuple[list[tuple[int, 
             break
         seen_doms.add(cur_domain)
         dom_raw = io.read(cur_domain, 0x38, anchor, cur_domain, 0x38)
-        if struct.unpack_from('<Q', dom_raw, 0)[0] != module_base + _FM_DOMAIN_VT['domain']:
+        if struct.unpack_from('<Q', dom_raw, 0)[0] != module_base + profile.focus_domain_vt['domain']:
             break
         parent, table = struct.unpack_from('<2Q', dom_raw, 0x28)
         domains.append((cur_domain, table))
@@ -87,6 +88,9 @@ def _lookup_domain_class_desc(
     dom_hash: int,
 ) -> tuple[tuple[int, int] | None, bool]:
     """Lookup (class_descriptor_ptr, owner_slot) in the domain hash tables."""
+    profile = scaleform_profile_for(io)
+    if profile is None:
+        return None, False
     name_bytes = class_name.encode('ascii')
     ns_bytes = namespace_uri.encode('ascii')
     name_len = len(name_bytes)
@@ -121,7 +125,7 @@ def _lookup_domain_class_desc(
                     if io.read(dptr, name_len, key1, dptr, name_len) == name_bytes:
                         if key2 and not (key2 & 7):
                             ns_raw = io.read(key2, 0x40, entry + 24, key2, 0x40)
-                            if (struct.unpack_from('<Q', ns_raw, 0)[0] == module_base + _FM_DOMAIN_VT['namespace']
+                            if (struct.unpack_from('<Q', ns_raw, 0)[0] == module_base + profile.focus_domain_vt['namespace']
                                     and (ns_raw[0x28] & 0x0f) == 0):
                                 uri_node = struct.unpack_from('<Q', ns_raw, 0x38)[0]
                                 if uri_node and not (uri_node & 7):
@@ -181,6 +185,9 @@ def _resolve_singleton_manager(
     required_inst_slots: tuple[str, ...],
 ) -> tuple[dict[str, Any] | None, bool]:
     """Resolve a Scaleform singleton manager class and its instance slot offsets."""
+    profile = scaleform_profile_for(io)
+    if profile is None:
+        return None, False
     qtarget = f'{namespace_uri}::{class_name}'
     found_desc, all_tables_valid = _lookup_domain_class_desc(
         io, module_base, domains,
@@ -193,7 +200,7 @@ def _resolve_singleton_manager(
         (desc, 8, desc_slot, desc, 0xf0),
         (desc + 0xd8, 8, desc_slot, desc, 0xf0),
     ))
-    if struct.unpack('<Q', desc_vt_raw)[0] != module_base + _FM_DOMAIN_VT['class_descriptor']:
+    if struct.unpack('<Q', desc_vt_raw)[0] != module_base + profile.focus_domain_vt['class_descriptor']:
         return None, False
     it_ptr = struct.unpack('<Q', it_raw)[0]
     if not it_ptr or (it_ptr & 7):
@@ -202,11 +209,9 @@ def _resolve_singleton_manager(
         (it_ptr, 8, desc + 0xd8, it_ptr, 0xf0),
         (it_ptr + 0xa8, 8, desc + 0xd8, it_ptr, 0xf0),
     ))
-    if struct.unpack('<Q', it_vt_raw)[0] != module_base + _FM_DOMAIN_VT['instance_traits']:
+    if struct.unpack('<Q', it_vt_raw)[0] != module_base + profile.focus_domain_vt['instance_traits']:
         return None, False
-    _bid = getattr(getattr(io, 'session', None), 'build_id', None)
-    if resolve_scaleform_profile(_bid) is None:
-        return None, False
+    _bid = profile.build_id
     qname = _qualified_class_name(
         io.read, build_id=_bid, module_base=module_base,
         traits=it_ptr, traits_owner_slot=desc + 0xd8,
@@ -221,7 +226,7 @@ def _resolve_singleton_manager(
         (cls_ptr, 8, cls_slot, cls_ptr, 4096),
         (cls_ptr + 0x28, 8, cls_slot, cls_ptr, 4096),
     ))
-    if (struct.unpack('<Q', cls_vt_raw)[0] != module_base + _FM_VT_CLASS
+    if (struct.unpack('<Q', cls_vt_raw)[0] != module_base + profile.vt_class
             or struct.unpack('<Q', cls_desc_raw)[0] != desc):
         return None, False
     read_many_fn = getattr(io, 'read_many', None)

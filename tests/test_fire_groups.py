@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from elite_access.i18n import use_language
 from elite_access.line_reader import LineReader
 from elite_access.ui import UIProvider
-from native.hubs.scaleform.constants import VECTOR_OBJECT_VTABLE, VECTOR_STORAGE_VTABLE
+from native.hubs.scaleform.constants import BUILD_ID, VECTOR_OBJECT_VTABLE, VECTOR_STORAGE_VTABLE
 from native.hubs.scaleform.focus_format import format_ui_focus
 from native.hubs.scaleform.focus_walk import _walk_focus_tree
 from native.hubs.scaleform.models import UIFocusSnapshot
@@ -155,7 +155,7 @@ class RendererOrderTests(unittest.TestCase):
         values = b''.join(struct.pack('<QQQQ', kind, 0, ptr, 0) for ptr in rows)
         memory = {self.VECTOR: bytes(head), self.VALUES: values}
         graph = SimpleNamespace(base=self.BASE, ensure_catalog=None, io=SimpleNamespace(
-            read=lambda address, size, *_owner: memory[address][:size]))
+            session=SimpleNamespace(build_id=BUILD_ID), read=lambda address, size, *_owner: memory[address][:size]))
         original = fire_groups._read_plain_ref_ptr
         fire_groups._read_plain_ref_ptr = lambda *_a: (self.VECTOR, 0x10008)
         self.addCleanup(setattr, fire_groups, '_read_plain_ref_ptr', original)

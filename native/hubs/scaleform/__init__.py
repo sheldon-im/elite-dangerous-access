@@ -3,8 +3,6 @@ from __future__ import annotations
 
 from native.collector.packet_session import PacketAnchorChanged
 from .constants import (
-    BUILD_ID,
-    IMAGE_SIZE,
     KNOWN_SCALEFORM_PROFILES_BY_BUILD,
     ScaleformBuildProfile,
     is_scaleform_build_supported,
@@ -62,7 +60,6 @@ from .models import (
 from .screens.map_focus_zones import compute_map_boundary_flags
 
 __all__ = [
-    'BUILD_ID',
     'CONTROL_FALLBACK_LABELS',
     'CombatHudSnapshot',
     'CompassSnapshot',
@@ -70,7 +67,6 @@ __all__ = [
     'HudTelemetrySnapshot',
     'HyperspaceSystemInfo',
     'ICON_CLASS_LABELS',
-    'IMAGE_SIZE',
     'KNOWN_SCALEFORM_PROFILES_BY_BUILD',
     'NON_UI_HUD_APPS',
     'OrbitalHudSnapshot',

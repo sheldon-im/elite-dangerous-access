@@ -17,9 +17,9 @@ from native.hubs.scaleform.dom import (
     _read_ref_or_child_text,
     _safe_from_display,
 )
+from native.hubs.scaleform.constants import scaleform_profile_for
 from native.hubs.scaleform.labels import _short_class_name
 from native.hubs.scaleform.memory import (
-    _AS3_DISPLAY_INSTANCE_VTABLES,
     _cached_class_name,
     _display_node_with_name,
     _from_displays_batch,
@@ -32,7 +32,6 @@ from native.hubs.scaleform.memory import (
 from native.hubs.scaleform.models import UIReadAborted, UISessionCache
 
 
-_TEXT_INSTANCE_VTABLE_RVA = 0x04eca5e0
 _AS3_USER_LIMIT = 1 << 47
 
 
@@ -250,8 +249,10 @@ def _read_refs_or_child_texts_batch(
             unresolved.append(name)
 
         if non_null:
+            profile = scaleform_profile_for(io)
             try:
-                vt_raws = _read_many_chunked(io, tuple((child, 8, slot, child, 0x90) for _n, child, slot in non_null))
+                vt_raws = _read_many_chunked(io, tuple(
+                    (child, 8, slot, child, 0x90) for _n, child, slot in non_null)) if profile is not None else ()
             except (NativeReadError, UIReadAborted, PacketAnchorChanged):
                 raise
             except Exception:
@@ -262,9 +263,9 @@ def _read_refs_or_child_texts_batch(
                         unresolved.append(name)
                         continue
                     vt_rva = struct.unpack('<Q', vt_raw)[0] - base
-                    if vt_rva == _TEXT_INSTANCE_VTABLE_RVA:
+                    if vt_rva == profile.text_instance_vtable:
                         is_text = True
-                    elif vt_rva in _AS3_DISPLAY_INSTANCE_VTABLES:
+                    elif vt_rva in profile.display_as3_vtables:
                         is_text = False
                     else:
                         unresolved.append(name)

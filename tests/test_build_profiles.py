@@ -37,8 +37,7 @@ from native.hubs.ship_state.bridges.docking import KNOWN_SHIP_DOCKING_POOLS_BY_B
 from native.core.localisation import KNOWN_LOCALISATION_PROFILES_BY_BUILD
 from native.hubs.ship_state.bridges.radar_models import RADAR_VISIBLE_OFFSET_BY_BUILD
 from native.core.singleton_recipes import KNOWN_SINGLETON_VTABLES_BY_BUILD
-from native.hubs.scaleform.focus_manager import _DISPLAY_AS3_VTABLES
-from native.hubs.scaleform.memory import _CONTAINER_VTABLE_RVA, _MOVIECLIP_BRIDGE_VTABLE_RVA
+from native.hubs.scaleform.constants import DISPLAY_AS3_VTABLES as _DISPLAY_AS3_VTABLES, VT as _SF_VT
 from native.hubs.ship_state.bridges.sensor_recipes import KNOWN_SENSOR_RECIPES_BY_BUILD
 from native.hubs.ship_state.constants import (
     KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD,
@@ -123,8 +122,8 @@ class BuildProfilesTests(unittest.TestCase):
         self.assertEqual(profile.bridges['localisation'], _dc_ints(KNOWN_LOCALISATION_PROFILES_BY_BUILD[BUILD_4502]))
 
         # Scaleform vtables parity
-        self.assertEqual(profile.scaleform_vtables['ScaleformContainer'], _CONTAINER_VTABLE_RVA)
-        self.assertEqual(profile.scaleform_vtables['ScaleformMovieClipBridge'], _MOVIECLIP_BRIDGE_VTABLE_RVA)
+        self.assertEqual(profile.scaleform_vtables['ScaleformContainer'], _SF_VT['container'])
+        self.assertEqual(profile.scaleform_vtables['ScaleformMovieClipBridge'], _SF_VT['movieclip_bridge'])
         self.assertEqual(profile.scaleform_vtables['display_as3_vtables'], _DISPLAY_AS3_VTABLES)
         self.assertEqual(profile.scaleform_vtables['as3_traits_vtable'], 0x04EAA590)
 

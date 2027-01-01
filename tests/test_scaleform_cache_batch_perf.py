@@ -5,13 +5,12 @@ import struct
 import unittest
 
 from elite_access.native_client import NativeReadError
-from native.hubs.scaleform.as3_catalog import BUILD_ID, catalog_slots
+from native.hubs.scaleform.as3_catalog import catalog_slots
 from native.collector.packet_session import Limits
-from native.hubs.scaleform.constants import VT
+from native.hubs.scaleform.constants import AS3_DYNAMIC_OBJECT_VTABLE_RVA as _AS3_DYNAMIC_OBJECT_VTABLE_RVA, BUILD_ID, VT
 from native.hubs.scaleform.discovery_packet import DiscoveryPacket
 from native.collector.packet_session import PacketAnchorChanged
 from native.hubs.scaleform.memory import (
-    _AS3_DYNAMIC_OBJECT_VTABLE_RVA,
     _bulk_cache_catalog,
     _cached_class_name,
     _from_displays_batch,
@@ -519,6 +518,23 @@ class ScaleformCacheAndBatchPerfTests(unittest.TestCase):
             mem.read_many = exc_factory
             with self.assertRaises((UIReadAborted, NativeReadError, PacketAnchorChanged)):
                 _from_displays_batch(DiscoveryPacket(mem, mem.base), items)
+
+    def test_from_displays_batch_without_io_falls_back_to_one_at_a_time(self):
+        class _GraphWithoutIo:
+            def __init__(self) -> None:
+                self.calls: list[tuple[int, int]] = []
+
+            def from_display(self, addr: int, slot: int) -> dict:
+                self.calls.append((addr, slot))
+                return {'address': addr, 'owner_slot': slot}
+
+        graph = _GraphWithoutIo()
+        items = [{'address': 0x2000, 'owner_slot': 0x1000}, (0x2200, 0x1010)]
+        self.assertEqual(
+            _from_displays_batch(graph, items),
+            [{'address': 0x2000, 'owner_slot': 0x1000}, {'address': 0x2200, 'owner_slot': 0x1010}],
+        )
+        self.assertEqual(graph.calls, [(0x2000, 0x1000), (0x2200, 0x1010)])
 
     def test_h3_shared_pending_traits_explicit_holders_and_holder_swap(self):
         cache = UISessionCache(0x140000000)

@@ -7,6 +7,7 @@ import types
 import unittest
 from unittest.mock import patch
 
+from native.hubs.scaleform import constants as sc
 from native.hubs.scaleform import scheduler_discovery as module
 from native.tests.test_ui_scheduler_registry import Memory
 from native.hubs.scaleform.scheduler_registry import UISchedulerRegistryError
@@ -30,11 +31,11 @@ class DiscoveryMemory(Memory):
         self.pack(record + 0x30, '<3Q', 1, 1, dispatch)
         self.pack(dispatch, '<Q', component + 0x80)
         self.write(component, bytes(0x158)); self.write(manager, bytes(0x798))
-        for offset, vt in module.COMPONENT_VTABLES.items():
+        for offset, vt in sc.COMPONENT_VTABLES.items():
             self.pack(component + offset, '<Q', self.base + vt)
         self.pack(component + 0x150, '<Q', manager)
         self.pack(component + 0x80, '<Q', self.handle(1, 0, group=group_id))
-        self.pack(manager, '<Q', self.base + module.MANAGER_VTABLE_RVA)
+        self.pack(manager, '<Q', self.base + sc.MANAGER_VTABLE_RVA)
         self.pack(manager + 0x760, '<Q', component)
         self.pack(manager + 0x790, '<Q', component + 0x58)
         return {'component': component, 'manager': manager, 'pair': pair,
@@ -42,7 +43,7 @@ class DiscoveryMemory(Memory):
 
     def run(self, **kwargs):
         return module.read_ui_scheduler_components(self.read, self.module_read,
-            build_id=module.BUILD_ID, module_base=self.base, **kwargs)
+            build_id=sc.BUILD_ID, module_base=self.base, **kwargs)
 
 
 class UISchedulerDiscoveryTests(unittest.TestCase):
@@ -128,7 +129,7 @@ class UISchedulerDiscoveryTests(unittest.TestCase):
     def test_descriptor_callback_binding_is_required(self):
         for address in ('key_object', 'callback'):
             m = DiscoveryMemory()
-            m.pack(m.k - 8 if address == 'key_object' else m.base + module.DESCRIPTOR_VTABLE_RVA, '<Q', 0)
+            m.pack(m.k - 8 if address == 'key_object' else m.base + sc.DESCRIPTOR_VTABLE_RVA, '<Q', 0)
             with self.subTest(address=address), self.assertRaisesRegex(ValueError, 'descriptor_callback_type_mismatch'):
                 m.run()
 
@@ -253,7 +254,7 @@ class UISchedulerDiscoveryTests(unittest.TestCase):
             def change(memory, key):
                 if memory.counts[key] != 2: return
                 reader, args = key
-                if kind == 'module' and reader == 'module' and args[0] == module.REGISTRY_RVA + 0x30:
+                if kind == 'module' and reader == 'module' and args[0] == sc.REGISTRY_RVA + 0x30:
                     memory.pack(memory.g + 0x30, '<Q', 2)
                 elif kind == 'component' and reader == 'read' and args[0] == memory.component:
                     memory.pack(memory.component, '<Q', 0)
@@ -303,7 +304,7 @@ class UISchedulerDiscoveryTests(unittest.TestCase):
                        {'max_seconds': float('nan')}, {'max_seconds': 3.1}, {'max_seconds': False},
                        {'read': None}, {'module_read': None}):
             m = DiscoveryMemory()
-            args = dict(read=m.read, module_read=m.module_read, build_id=module.BUILD_ID, module_base=m.base)
+            args = dict(read=m.read, module_read=m.module_read, build_id=sc.BUILD_ID, module_base=m.base)
             args.update(kwargs)
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError): module.read_ui_scheduler_components(**args)
             self.assertEqual(m.calls, [])

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 
 from elite_access.i18n import use_language
 from native.hubs.scaleform.models import UIFocusSnapshot, UISessionCache
@@ -1083,6 +1084,7 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         serial_calls = [0]
 
         class _BatchMemory:
+            build_id = __import__('native.hubs.scaleform.constants', fromlist=['BUILD_ID']).BUILD_ID
             module_base = memory.module_base
             supports_read_batch = True
             max_read_batch_items = 64
@@ -1158,6 +1160,7 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         orig_read = mem.read
 
         class _BatchHelpSession:
+            build_id = __import__('native.hubs.scaleform.constants', fromlist=['BUILD_ID']).BUILD_ID
             module_base = mem.module_base
             supports_read_batch = True
             max_read_batch_items = 64
@@ -1358,6 +1361,7 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         orig_read = gm.read
 
         class _BatchGroupSession:
+            build_id = __import__('native.hubs.scaleform.constants', fromlist=['BUILD_ID']).BUILD_ID
             module_base = gm.base
             supports_read_batch = True
             max_read_batch_items = 64
@@ -1389,6 +1393,7 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         orig_rom_read = rom.read
 
         class _BatchRomSession:
+            build_id = __import__('native.hubs.scaleform.constants', fromlist=['BUILD_ID']).BUILD_ID
             module_base = rom.module_base
             supports_read_batch = True
             max_read_batch_items = 64
@@ -1464,6 +1469,7 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         orig_read = mem.read
 
         class _TrackHelpSession:
+            build_id = __import__('native.hubs.scaleform.constants', fromlist=['BUILD_ID']).BUILD_ID
             module_base = mem.module_base
             supports_read_batch = True
             max_read_batch_items = 64
@@ -1528,6 +1534,7 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
                 orig_rom = rom.read
 
                 class _TrackRomSession:
+                    build_id = __import__('native.hubs.scaleform.constants', fromlist=['BUILD_ID']).BUILD_ID
                     module_base = rom.module_base
                     supports_read_batch = True
                     max_read_batch_items = 64
@@ -1744,6 +1751,7 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         memory.pack(c1 + 0x38, '<Q', 0xdeadbeef)
 
         class _BatchMem:
+            build_id = __import__('native.hubs.scaleform.constants', fromlist=['BUILD_ID']).BUILD_ID
             module_base = memory.module_base
             supports_read_batch = True
             max_read_batch_items = 64
@@ -3007,14 +3015,12 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
     def test_orbital_hud_rate_of_descent_movieclip_frame_4_gating(self):
         """Verified RateOfDescentGauge MovieClip frame semantics: frame 2 (unlit red zone) is safe; only descent frame 4 is danger."""
         import struct
-        from native.hubs.scaleform.hud.orbital import (
-            _ORBITAL_MOVIECLIP_DISPLAY_VTABLE_RVA,
-            _has_visible_red_descent_pip,
-        )
+        from native.hubs.scaleform.constants import VT
+        from native.hubs.scaleform.hud.orbital import _has_visible_red_descent_pip
         from unittest.mock import Mock
 
         module_base = 0x140000000
-        vt_bytes = struct.pack('<Q', module_base + _ORBITAL_MOVIECLIP_DISPLAY_VTABLE_RVA)
+        vt_bytes = struct.pack('<Q', module_base + VT['container'])
         pip_cont_node = {'address': 0x5000, 'owner_slot': 0x5000, 'kind': 'container', 'name': 'pipContainer', 'own_visible': True}
 
         def _eval_stack(frames_one_based: list[int]) -> bool:
@@ -3028,6 +3034,7 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
                 mem[(pip['address'] + 0x110, 16)] = struct.pack('<QII', 0x9000, 0, frame_1b - 1)
 
             io = Mock()
+            io.session.build_id = __import__('native.hubs.scaleform.constants', fromlist=['BUILD_ID']).BUILD_ID
             io.read.side_effect = lambda addr, size, *_a: mem[(addr, size)]
             io.read_many.side_effect = lambda keys: [mem[(k[0], k[1])] for k in keys]
 
@@ -3823,7 +3830,8 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
 
         # 6. Toggled Map mode LHSMenuButton reads own Button._data dynamic properties (subLabel, label)
         #    even when tooltip is hidden and no LHS header is visible; and binary AS3 dynamic table reader works.
-        from native.hubs.scaleform.memory import _AS3_DYNAMIC_OBJECT_VTABLE_RVA, _read_dynamic_object_strings
+        from native.hubs.scaleform.constants import AS3_DYNAMIC_OBJECT_VTABLE_RVA as _AS3_DYNAMIC_OBJECT_VTABLE_RVA
+        from native.hubs.scaleform.memory import _read_dynamic_object_strings
         import struct
 
         d_nodes = {
@@ -3917,6 +3925,8 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         mem[vals_addr] = bytes(vrows)
 
         class _MemIO:
+            session = SimpleNamespace(build_id=__import__('native.hubs.scaleform.constants', fromlist=['BUILD_ID']).BUILD_ID)
+
             def read(self, addr, size, _slot, _owner, _span):
                 return mem[addr][:size]
 

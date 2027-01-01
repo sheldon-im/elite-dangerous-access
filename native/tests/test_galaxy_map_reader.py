@@ -6,7 +6,7 @@ import struct
 import unittest
 
 from elite_access.native_client import NativeReadError
-from native.hubs.scaleform.as3_catalog import BUILD_ID as CURRENT_MENU_BUILD_ID
+from native.hubs.scaleform.constants import BUILD_ID as CURRENT_MENU_BUILD_ID
 from native.hubs.data_flow import DataFlowHub
 from native.hubs.data_flow.galaxy_map_reader import (
     GALAXY_MAP_VERIFIED_BUILD_ID as BUILD_ID,

@@ -25,7 +25,7 @@ from elite_access.runtime.speech_delivery import SpeechDeliveryMixin
 from elite_access.speech_service import SpeechService
 from elite_access.ui.provider import UIProvider
 from elite_access.windows_input_observer import _KEYBOARD_NEUTRAL_VKS
-from native.hubs.scaleform.as3_catalog import BUILD_ID
+from native.hubs.scaleform.constants import BUILD_ID
 from native.hubs.data_flow.hub import DataFlowHub
 from native.hubs.scaleform.models import UIFocusSnapshot
 from native.hubs.scaleform.resources import _read_registered_resources_fast
@@ -665,6 +665,8 @@ class Beta2HotfixRegressionTests(unittest.TestCase):
             mem[(comp + off, 8)] = struct.pack('<Q', module_base + vt)
 
         class _FakeIO:
+            session = SimpleNamespace(build_id=BUILD_ID)
+
             def read(self, addr, size, *_args):
                 if (addr, size) in mem:
                     return mem[(addr, size)]

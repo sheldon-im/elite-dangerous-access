@@ -5,7 +5,7 @@ import math
 from typing import Any
 
 from elite_access.native_client import NativeReadError
-from native.hubs.scaleform.constants import BUILD_ID, is_scaleform_build_supported
+from native.hubs.scaleform.constants import is_scaleform_build_supported
 from native.collector.packet_session import Limits, identity_key, number
 from native.hubs.scaleform.discovery_packet import DiscoveryPacket
 from native.collector.packet_session import PacketAnchorChanged

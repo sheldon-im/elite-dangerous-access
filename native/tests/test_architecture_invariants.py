@@ -146,6 +146,39 @@ class NativeArchitectureInvariantsTests(unittest.TestCase):
         )
         self._assert_no_forbidden('src/elite_access', _iter_py(SRC_ROOT), forbidden)
 
+    def test_scaleform_runtime_takes_per_build_values_only_from_the_profile(self) -> None:
+        """Menu readers must read vtables/RVAs from the session's ScaleformBuildProfile."""
+        from native.hubs.scaleform import constants
+
+        shared = {'FIELD_TYPES', 'HEAD_FIELDS', 'HINT_NAMES', 'MAX_NODES', 'KNOWN_SCALEFORM_PROFILES_BY_BUILD'}
+        per_build = {name for name in constants.__all__ if name.isupper()} - shared
+        self.assertTrue({'VT', 'BUILD_ID', 'IMAGE_SIZE', 'MANAGER_VTABLE_RVA', 'DISPLAY_AS3_VTABLES'} <= per_build)
+        scaleform_root = NATIVE_ROOT / 'hubs' / 'scaleform'
+        offenders: list[str] = []
+        for py_file in _iter_py(scaleform_root):
+            if py_file.name == 'constants.py' or 'tests' in py_file.parts[len(scaleform_root.parts):]:
+                continue
+            rel = py_file.relative_to(REPO_ROOT).as_posix()
+            for node in ast.walk(ast.parse(py_file.read_text(encoding='utf-8'), filename=str(py_file))):
+                if isinstance(node, ast.ImportFrom):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.Attribute):
+                    names = [node.attr]
+                elif isinstance(node, ast.Name):
+                    names = [node.id]
+                elif (isinstance(node, ast.Constant) and type(node.value) is int
+                        and 0x01000000 <= node.value < constants.IMAGE_SIZE):
+                    # An integer inside the game image is a hard-coded RVA of one build.
+                    offenders.append(f'{rel}:{node.lineno}: literal {node.value:#x}')
+                    continue
+                else:
+                    continue
+                offenders.extend(f'{rel}:{node.lineno}: {name}' for name in names if name in per_build)
+        self.assertEqual(
+            offenders, [],
+            'Scaleform runtime modules must not use fixed per-build constants:\n' + '\n'.join(offenders),
+        )
+
     def test_universe_hub_exposes_fss_reader(self) -> None:
         from native.hubs.universe import UniverseHub
 

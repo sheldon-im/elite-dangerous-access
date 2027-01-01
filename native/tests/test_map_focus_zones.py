@@ -583,7 +583,7 @@ class MapFocusZonesTest(unittest.TestCase):
 
     def test_lhs_header_live_reads_and_verified_null_focus_manager_skip_walk(self) -> None:
         from unittest import mock
-        from native.hubs.scaleform import focus as sf_focus
+        from native.hubs.scaleform import constants as sf_constants, focus as sf_focus
         from native.hubs.scaleform.models import UISessionCache
         from native.hubs.scaleform.screens.map_panels import _read_lhs_header_texts
 
@@ -605,7 +605,7 @@ class MapFocusZonesTest(unittest.TestCase):
         # 2. Verified-null FocusManager on MapUIApp skips _walk_focus_tree completely.
         class _DummySess:
             game = {'pid': 1, 'creation': 1, 'path': r'C:\synthetic\EliteDangerous64.exe'}
-            build_id = sf_focus.BUILD_ID
+            build_id = sf_constants.BUILD_ID
             module_base = 0x1000
             supports_fast_packet = False
 

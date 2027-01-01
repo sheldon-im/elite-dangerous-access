@@ -8,9 +8,10 @@ from native.hubs.scaleform.discovery_packet import DiscoveryPacket
 from native.collector.packet_session import PacketAnchorChanged
 from native.hubs.scaleform._i18n import _pick
 from native.hubs.scaleform.dom import _safe_from_display
+from native.hubs.scaleform.constants import scaleform_profile_for
 from native.hubs.scaleform.labels import _short_class_name
 from native.hubs.scaleform.memory import (
-    _AS3_ARRAY_VTABLE_RVA, _AS3_USER_LIMIT, _read_dynamic_object_strings, _read_plain_ref_ptr,
+    _AS3_USER_LIMIT, _read_dynamic_object_strings, _read_plain_ref_ptr,
 )
 from native.hubs.scaleform.models import UIReadAborted, UISessionCache
 
@@ -81,7 +82,8 @@ def _list_row_reader(graph: DiscoveryPacket, list_obj: dict, count: int, cache: 
         return None
     addr, slot = array
     module_base = getattr(graph, 'base', 0) or (cache.module_base if cache is not None else 0)
-    if not module_base or not 0x10000 <= addr < _AS3_USER_LIMIT or addr & 7:
+    profile = scaleform_profile_for(io)
+    if profile is None or not module_base or not 0x10000 <= addr < _AS3_USER_LIMIT or addr & 7:
         return None
     try:
         head = io.read(addr, _AS3_ARRAY_SPAN, slot, addr, _AS3_ARRAY_SPAN)
@@ -89,7 +91,7 @@ def _list_row_reader(graph: DiscoveryPacket, list_obj: dict, count: int, cache: 
         values = struct.unpack_from('<Q', head, _AS3_ARRAY_VALUES_OFFSET)[0]
         dense_count = struct.unpack_from('<Q', head, _AS3_ARRAY_DENSE_COUNT_OFFSET)[0]
         if (
-            struct.unpack_from('<Q', head)[0] != module_base + _AS3_ARRAY_VTABLE_RVA
+            struct.unpack_from('<Q', head)[0] != module_base + profile.as3_array_vtable_rva
             or not count <= dense_count <= length <= _MAX_LIST_ROWS
             or not 0x10000 <= values < _AS3_USER_LIMIT or values & 7
         ):

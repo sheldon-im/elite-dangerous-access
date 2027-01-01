@@ -7,9 +7,8 @@ import struct
 
 from elite_access.native_client import NativeReadError
 from native.hubs.scaleform.constants import (
-    VECTOR_OBJECT_VTABLE,
-    VECTOR_STORAGE_VTABLE,
     is_scaleform_build_supported,
+    scaleform_profile_for,
 )
 from native.collector.packet_session import Limits, identity_key, number
 from native.hubs.scaleform.discovery_packet import DiscoveryPacket
@@ -87,7 +86,6 @@ def parse_gravity_g(text: str | None) -> float | None:
         return None
 
 
-_ORBITAL_MOVIECLIP_DISPLAY_VTABLE_RVA = 0x4E9D4C8
 _ORBITAL_MOVIECLIP_FRAME_UNLIT_DANGER = 2
 _ORBITAL_MOVIECLIP_FRAME_LIT_DANGER = 4
 _SIGNAL_VALUE_KIND_OBJECT = 0x0C
@@ -102,11 +100,12 @@ def _read_orbital_pip_frames(
     """Read 1-based MovieClip.currentFrame for RateOfDescentGaugePip nodes (fail-closed)."""
     io = getattr(graph, 'io', None)
     module_base = getattr(graph, 'base', None)
-    if (io is None
+    profile = scaleform_profile_for(io)
+    if (io is None or profile is None
             or type(module_base) is not int or module_base <= 0
             or not pip_nodes):
         return [None] * len(pip_nodes)
-    expected_vt = struct.pack('<Q', module_base + _ORBITAL_MOVIECLIP_DISPLAY_VTABLE_RVA)
+    expected_vt = struct.pack('<Q', module_base + profile.vt['container'])
     valid_indices: list[int] = []
     read_keys: list[tuple[int, int, int, int, int]] = []
     for idx, node in enumerate(pip_nodes):
@@ -313,7 +312,8 @@ def _read_spectrometer_signals(
     if vector is None:
         return ()
     vec_addr, vec_slot = vector
-    if not 0x10000 <= vec_addr < _AS3_USER_LIMIT or (vec_addr & 7):
+    profile = scaleform_profile_for(io)
+    if profile is None or not 0x10000 <= vec_addr < _AS3_USER_LIMIT or (vec_addr & 7):
         return ()
     try:
         head = io.read(vec_addr, 0x78, vec_slot, vec_addr, 0x78)
@@ -322,7 +322,7 @@ def _read_spectrometer_signals(
         vt = struct.unpack_from('<Q', head, 0)[0]
         storage_vt = struct.unpack_from('<Q', head, 0x40)[0]
         values_ptr, length = struct.unpack_from('<2Q', head, 0x58)
-        if vt != module_base + VECTOR_OBJECT_VTABLE or storage_vt != module_base + VECTOR_STORAGE_VTABLE:
+        if vt != module_base + profile.vector_object_vtable or storage_vt != module_base + profile.vector_storage_vtable:
             return ()
         if length == 0:
             return ()

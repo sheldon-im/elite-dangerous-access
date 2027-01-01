@@ -20,7 +20,7 @@ from native.hubs.scaleform.models import UISessionCache
 from native.hubs.scaleform.resources import _read_resource_chain_fast
 from native.tests.fixtures_scaleform import RegisteredOptionsMemory
 from native.hubs.scaleform.constants import BUTTON_GROUP_VTABLE_RVA
-from native.hubs.scaleform.scheduler_registry import REGISTRY_RVA as _SCHEDULER_REGISTRY_RVA
+from native.hubs.scaleform.constants import REGISTRY_RVA as _SCHEDULER_REGISTRY_RVA
 
 
 class _BatchMemoryGraph:

@@ -5,7 +5,7 @@ import struct
 from typing import Any
 
 from elite_access.native_client import NativeReadError
-from native.hubs.scaleform.constants import DISPLAY_AS3_VTABLES as _DISPLAY_AS3_VTABLES, VT
+from native.hubs.scaleform.constants import scaleform_profile_for
 from native.collector.packet_session import number
 from native.hubs.scaleform.discovery_packet import DiscoveryPacket
 from native.collector.packet_session import PacketAnchorChanged
@@ -64,6 +64,9 @@ def _resolve_ancestors_fast(
     """
     io = graph.io
     module_base = graph.base
+    profile = scaleform_profile_for(io)
+    if profile is None:
+        return None
     parent_addr = foc_node.get('parent') or 0
     if foc_node['address'] == root_display:
         return (), None, None, None, None
@@ -168,7 +171,7 @@ def _resolve_ancestors_fast(
     seen: set[int] = {foc_node['address']}
     cur = parent_addr
     slot = first_owner_slot
-    expected_vt = module_base + VT['container']
+    expected_vt = module_base + profile.vt['container']
     reached_root = False
     while cur and len(raw_chain) < 32:
         if (cur & 7) or cur in seen:
@@ -193,7 +196,7 @@ def _resolve_ancestors_fast(
         raw_chain.append({
             'address': cur,
             'owner_slot': slot,
-            'vtable_rva': VT['container'],
+            'vtable_rva': profile.vt['container'],
             'parent': par,
             'bridge_index': b_idx,
             'extra': extra,
@@ -253,7 +256,7 @@ def _resolve_ancestors_fast(
                 s8 = struct.unpack_from('<Q', braw, 8)[0]
                 s_ptr = s16 or s8
                 s_slot = iface + (16 if s16 else 8)
-                if (struct.unpack_from('<Q', braw, 0)[0] == module_base + VT['movieclip_bridge']
+                if (struct.unpack_from('<Q', braw, 0)[0] == module_base + profile.vt['movieclip_bridge']
                         and struct.unpack_from('<Q', braw, 24)[0] == addr
                         and s_ptr and not (s_ptr & 7)):
                     raw_chain[i]['as3'] = s_ptr
@@ -269,7 +272,7 @@ def _resolve_ancestors_fast(
                     avt = struct.unpack_from('<Q', araw, 0)[0] - module_base
                     tr = struct.unpack_from('<Q', araw, 0x28)[0]
                     disp = struct.unpack_from('<Q', araw, 0x88)[0]
-                    if avt not in _DISPLAY_AS3_VTABLES or not tr or (tr & 7) or disp != raw_chain[i]['address']:
+                    if avt not in profile.display_as3_vtables or not tr or (tr & 7) or disp != raw_chain[i]['address']:
                         raw_chain[i]['as3'] = 0
                         raw_chain[i]['as3_slot'] = 0
                         continue

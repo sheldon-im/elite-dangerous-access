@@ -2,7 +2,8 @@
 import struct
 import unittest
 
-from native.hubs.scaleform.as3_catalog import BUILD_ID, catalog_slots, decode_slot_rows, qualified_class_name
+from native.hubs.scaleform.as3_catalog import catalog_slots, decode_slot_rows, qualified_class_name
+from native.hubs.scaleform.constants import BUILD_ID
 
 
 class MemoryFixture:

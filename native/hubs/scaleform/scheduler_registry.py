@@ -40,19 +40,9 @@ import struct
 import time
 from typing import Callable
 
-from native.hubs.scaleform.constants import (
-    BUILD_ID,
-    CALLBACK_RVA,
-    COMPONENT_VTABLES,
-    DESCRIPTOR_RVA,
-    DESCRIPTOR_VTABLE_RVA,
-    IMAGE_SIZE,
-    REGISTRY_LOCKS_REQUEST,
-    REGISTRY_RVA,
-    resolve_scaleform_profile,
-)
+from native.hubs.scaleform.constants import resolve_scaleform_profile
 
-MANAGER_VTABLE_RVA = 0x05695230
+REGISTRY_LOCKS_SIZE = 8  # byte length of every profile's registry_locks_request
 MAX_GROUPS, MAX_PAIRS, MAX_VECTOR = 64, 128, 128
 MAX_USER_ADDRESS = 0x00007FFFFFFFFFFF
 Reader = Callable[[int, int, int, int, int], bytes]
@@ -105,7 +95,7 @@ def _lock(value, label, *, readers_allowed):
 def _same_unlocked_registry_locks(previous, current):
     """Only the fast lookup's low 28 reader bits may differ at an endpoint."""
     for raw in (previous, current):
-        if type(raw) is not bytes or len(raw) != REGISTRY_LOCKS_REQUEST[1]:
+        if type(raw) is not bytes or len(raw) != REGISTRY_LOCKS_SIZE:
             return False
         fast, slow = struct.unpack('<2I', raw)
         if fast & 0xf0000000 or slow != 0:
@@ -114,7 +104,7 @@ def _same_unlocked_registry_locks(previous, current):
 
 
 class _Reads:
-    def __init__(self, read, module_read, base, max_reads, max_seconds, *, image_size=IMAGE_SIZE):
+    def __init__(self, read, module_read, base, max_reads, max_seconds, *, image_size):
         self.read, self.module_read, self.base = read, module_read, base
         self.image_size = image_size
         self.max_reads, self.max_seconds = max_reads, max_seconds

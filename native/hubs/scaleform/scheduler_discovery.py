@@ -30,9 +30,7 @@ import struct
 import time
 
 from native.hubs.scaleform.scheduler_registry import (
-    BUILD_ID, CALLBACK_RVA, COMPONENT_VTABLES, DESCRIPTOR_RVA,
-    DESCRIPTOR_VTABLE_RVA, IMAGE_SIZE, MANAGER_VTABLE_RVA, MAX_GROUPS,
-    MAX_PAIRS, MAX_USER_ADDRESS, MAX_VECTOR, REGISTRY_LOCKS_REQUEST, REGISTRY_RVA,
+    MAX_GROUPS, MAX_PAIRS, MAX_USER_ADDRESS, MAX_VECTOR,
     ModuleReader, Reader, UISchedulerRegistryError, _Reads, _handle,
     _integer, _lock, _pointer, _q, _range, resolve_scaleform_profile,
 )
@@ -50,7 +48,7 @@ def _fail(reason):
 
 
 def _component(io, base, handle_address, handle_slot, handle, group, record, *,
-               manager_vtable_rva=MANAGER_VTABLE_RVA, component_vtables=COMPONENT_VTABLES):
+               manager_vtable_rva, component_vtables):
     # Only reads at or AFTER the anchored H pointer are allowed here.
     manager_slot = handle_address + 0xd0
     manager = _pointer(_q(io.heap(manager_slot, 8, handle_slot,

@@ -3,6 +3,7 @@ import struct
 import unittest
 from unittest.mock import patch
 
+from native.hubs.scaleform import constants as sc
 from native.hubs.scaleform import scheduler_registry as module
 from native.hubs.scaleform.scheduler_registry import UISchedulerRegistryError, read_ui_scheduler_registry
 
@@ -16,19 +17,19 @@ class Memory:
         self.pending, self.dispatch = 0x3300000 + shift, 0x3400000 + shift
         self.other_pending, self.other_dispatch = 0x3500000 + shift, 0x3600000 + shift
         self.group, self.state = group, state
-        self.g, self.k = base + module.REGISTRY_RVA, base + module.DESCRIPTOR_RVA
+        self.g, self.k = base + sc.REGISTRY_RVA, base + sc.DESCRIPTOR_RVA
         self.write(self.component, bytes(0x158)); self.write(self.manager, bytes(0x798))
         self.pack(self.owner, '<Q', self.component)
-        for offset, vt in module.COMPONENT_VTABLES.items():
+        for offset, vt in sc.COMPONENT_VTABLES.items():
             self.pack(self.component + offset, '<Q', base + vt)
         self.pack(self.component + 0x150, '<Q', self.manager)
-        self.pack(self.manager, '<Q', base + module.MANAGER_VTABLE_RVA)
+        self.pack(self.manager, '<Q', base + sc.MANAGER_VTABLE_RVA)
         self.pack(self.manager + 0x760, '<Q', self.component)
         self.pack(self.manager + 0x790, '<Q', self.component + 0x58)
-        self.pack(self.k - 8, '<Q', base + module.DESCRIPTOR_VTABLE_RVA)
+        self.pack(self.k - 8, '<Q', base + sc.DESCRIPTOR_VTABLE_RVA)
         # This is a neighboring descriptor, deliberately NOT the callback vptr.
         self.pack(self.k, '<Q', base + 0x56032a0)
-        self.pack(base + module.DESCRIPTOR_VTABLE_RVA, '<Q', base + module.CALLBACK_RVA)
+        self.pack(base + sc.DESCRIPTOR_VTABLE_RVA, '<Q', base + sc.CALLBACK_RVA)
         self.pack(self.g + 0x30, '<2Q', 3, self.groups)
         self.pack(self.g + 0x60, '<2I', 0, 0)
         self.write(self.groups, bytes(3 * 40))
@@ -84,7 +85,7 @@ class Memory:
 
     def read(self, address, size, owner_slot, owner, span):
         def action():
-            assert not self.base <= address < self.base + module.IMAGE_SIZE
+            assert not self.base <= address < self.base + sc.IMAGE_SIZE
             if self.q(owner_slot) != owner:
                 raise ValueError('fixture_owner_changed')
             assert owner <= address and address + size <= owner + span
@@ -92,12 +93,12 @@ class Memory:
         return self.invoke('read', (address, size, owner_slot, owner, span), action)
 
     def module_read(self, rva, size):
-        assert 0 <= rva and 0 < size <= 4096 and rva + size <= module.IMAGE_SIZE
+        assert 0 <= rva and 0 < size <= 4096 and rva + size <= sc.IMAGE_SIZE
         return self.invoke('module', (rva, size), lambda: self.get(self.base + rva, size))
 
     def run(self, **kwargs):
         return read_ui_scheduler_registry(self.read, self.module_read,
-            build_id=module.BUILD_ID, module_base=self.base, component=self.component,
+            build_id=sc.BUILD_ID, module_base=self.base, component=self.component,
             component_owner_slot=self.owner, **kwargs)
 
 
@@ -154,7 +155,7 @@ class UISchedulerRegistryTests(unittest.TestCase):
     def test_descriptor_key_is_not_the_callback_vptr_slot(self):
         for address_kind in ('object_vptr', 'first_function'):
             m = Memory()
-            address = m.k - 8 if address_kind == 'object_vptr' else m.base + module.DESCRIPTOR_VTABLE_RVA
+            address = m.k - 8 if address_kind == 'object_vptr' else m.base + sc.DESCRIPTOR_VTABLE_RVA
             m.pack(address, '<Q', m.q(m.k))
             with self.subTest(field=address_kind), self.assertRaisesRegex(UISchedulerRegistryError, 'descriptor_callback_type_mismatch'):
                 m.run()
@@ -315,7 +316,7 @@ class UISchedulerRegistryTests(unittest.TestCase):
             with self.subTest(kind=kind),self.assertRaises(RuntimeError if kind=='raise' else UISchedulerRegistryError):m.run()
 
     def test_invalid_api_inputs_fail_before_any_read(self):
-        good={'build_id':module.BUILD_ID,'module_base':0x180000000,'component':0x2300000,'component_owner_slot':0x10000}
+        good={'build_id':sc.BUILD_ID,'module_base':0x180000000,'component':0x2300000,'component_owner_slot':0x10000}
         changes=[('build_id','x'),('module_base',True),('module_base',0x180000008),('component',0),('component',-8),
                  ('component_owner_slot',1),('max_reads',True),('max_reads',0),('max_reads',1025),
                  ('max_seconds',True),('max_seconds',0),('max_seconds',float('nan')),('max_seconds',4)]

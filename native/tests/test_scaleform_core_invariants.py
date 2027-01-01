@@ -4,13 +4,15 @@ from __future__ import annotations
 import math
 import struct
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from native.hubs.scaleform import as3_data, dom, focus, focus_extract, labels, root_managers
 from native.hubs.scaleform.models import UIFocusSnapshot, UISessionCache
-from native.hubs.scaleform.memory import (
-    _AS3_DYNAMIC_OBJECT_VTABLE_RVA,
-    _AS3_EMPTY_DYNAMIC_TABLE_RVA,
+from native.hubs.scaleform.constants import (
+    AS3_DYNAMIC_OBJECT_VTABLE_RVA as _AS3_DYNAMIC_OBJECT_VTABLE_RVA,
+    AS3_EMPTY_DYNAMIC_TABLE_RVA as _AS3_EMPTY_DYNAMIC_TABLE_RVA,
+    BUILD_ID,
 )
 from elite_access.ui.reader import _DefaultScaleformReader
 
@@ -20,6 +22,7 @@ class _MemoryIO:
 
     def __init__(self, base: int = 0x140000000) -> None:
         self.base = base
+        self.session = SimpleNamespace(build_id=BUILD_ID)
         self.mem: dict[int, bytes] = {}
         self.calls: list[tuple[int, int]] = []
 
@@ -347,7 +350,7 @@ class TestDomAndFocusInvariants(unittest.TestCase):
     def test_focus_never_drops_description_only_snapshot_and_promotes_it(self) -> None:
         class _FakeSession:
             game = {'pid': 1, 'creation': 1, 'path': 'C:\\Games\\EliteDangerous64.exe'}
-            build_id = focus.BUILD_ID
+            build_id = BUILD_ID
             module_base = 0x140000000
             supports_fast_packet = False
 

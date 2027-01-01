@@ -9,12 +9,7 @@ from native.collector.packet_session import number
 from native.hubs.scaleform.constants import (
     FIELD_TYPES,
     HEAD_FIELDS,
-    TEXT_BRIDGE_VTABLE,
-    TEXT_INSTANCE_VTABLE,
-    VECTOR_OBJECT_VTABLE,
-    VECTOR_STORAGE_VTABLE,
-    VT,
-    resolve_scaleform_profile,
+    require_scaleform_profile,
 )
 
 
@@ -25,11 +20,16 @@ class MenuPacket:
         self.catalog_shapes, self.classes = {}, {}
         self.diagnostics = []
 
+    @property
+    def profile(self):
+        # Per-build vtables/RVAs of the session's build; unknown builds fail closed.
+        return require_scaleform_profile(self.io)
+
     def typed(self, address, slot, span, kind):
         if not address:
             raise ValueError(f'{kind}_null')
         raw = self.io.read(address, 8, slot, address, span)
-        if u64(raw) != self.base + VT[kind]:
+        if u64(raw) != self.base + self.profile.vt[kind]:
             raise ValueError(f'{kind}_vtable_unverified')
 
     def pointer(self, owner, offset, slot, span):
@@ -39,9 +39,9 @@ class MenuPacket:
         return value
 
     def chain(self, activity):
-        fields = self.io.object_fields(activity, VT['activity'], HEAD_FIELDS)
-        if (u64(fields[(0x80, 8)]) != self.base + VT['activity_80'] or
-                u64(fields[(0xa8, 8)]) != self.base + VT['activity_a8']):
+        fields = self.io.object_fields(activity, self.profile.vt['activity'], HEAD_FIELDS)
+        if (u64(fields[(0x80, 8)]) != self.base + self.profile.vt['activity_80'] or
+                u64(fields[(0xa8, 8)]) != self.base + self.profile.vt['activity_a8']):
             raise ValueError('activity_secondary_vtable_mismatch')
         latch = fields[(0x79, 1)][0]
         if latch not in (0, 1):
@@ -102,10 +102,10 @@ class MenuPacket:
         node = {'address': address, 'owner_slot': slot, 'parent': parent, 'path': path,
                 'vtable_rva': vtable, 'kind': 'unknown', 'name': None, 'own_visible': None}
         self.nodes[address] = node
-        if vtable not in (VT['container'], VT['text']):
+        if vtable not in (self.profile.vt['container'], self.profile.vt['text']):
             self.diagnostics.append({'code': 'uninterpreted_display_type', 'display': hex(address), 'vtable_rva': hex(vtable)})
             return node
-        node['kind'] = 'container' if vtable == VT['container'] else 'text'
+        node['kind'] = 'container' if vtable == self.profile.vt['container'] else 'text'
         if self._can_batch():
             parent_raw, flags_raw, extra_raw = self.io.read_many((
                 (address + 0x38, 8, slot, address, 0xe8),
@@ -174,11 +174,11 @@ class MenuPacket:
                     child_node = {'address': c, 'owner_slot': s, 'parent': address, 'path': child_path,
                                   'vtable_rva': vtable, 'kind': 'unknown', 'name': None, 'own_visible': None}
                     pending_nodes[c] = child_node
-                    if vtable not in (VT['container'], VT['text']):
+                    if vtable not in (self.profile.vt['container'], self.profile.vt['text']):
                         pending_diagnostics.append({'code': 'uninterpreted_display_type',
                                                     'display': hex(c), 'vtable_rva': hex(vtable)})
                     else:
-                        child_node['kind'] = 'container' if vtable == VT['container'] else 'text'
+                        child_node['kind'] = 'container' if vtable == self.profile.vt['container'] else 'text'
                         known_specs.append((c, s))
                 # Wave 2: parent backlink, flags (+0x6a, 4 bytes), and extra pointer (+0x70).
                 if known_specs:
@@ -286,7 +286,7 @@ class MenuPacket:
             return None
         interface = address + 4 * index
         raw = self.io.read(interface, 32, slot, address, 0x500)
-        if u64(raw) != self.base + VT['movieclip_bridge']:
+        if u64(raw) != self.base + self.profile.vt['movieclip_bridge']:
             return None
         if u64(raw, 24) != address:
             raise ValueError('as3_bridge_native_backlink_mismatch')
@@ -298,7 +298,7 @@ class MenuPacket:
             raise ValueError('tagged_or_unaligned_as3_owner_not_supported')
         owner_slot = interface + (16 if strong else 8)
         instance_vtable = u64(self.io.read(instance, 8, owner_slot, instance, 0x90)) - self.base
-        if instance_vtable not in (0x04ec3fe0, 0x04ec3e78):
+        if instance_vtable not in self.profile.display_as3_vtables:
             raise ValueError('as3_instance_type_unverified')
         traits = u64(self.io.read(instance + 0x28, 8, owner_slot, instance, 0x90))
         if u64(self.io.read(instance + 0x88, 8, owner_slot, instance, 0x90)) != address:
@@ -311,10 +311,7 @@ class MenuPacket:
             self.classes[traits] = {'qualified_name': None, 'vtable_rva': hex(traits_vtable),
                                     'reason': 'qualified_name_layout_unverified_for_traits_type'}
             _bid = getattr(getattr(self.io, 'session', None), 'build_id', None)
-            _profile = resolve_scaleform_profile(_bid)
-            if _profile is None:
-                raise ValueError('unsupported_build')
-            if traits_vtable == _profile.as3_traits_vtable:
+            if traits_vtable == self.profile.as3_traits_vtable:
                 self.classes[traits] = qualified_class_name(self.io.read, build_id=_bid,
                     module_base=self.base, traits=traits, traits_owner_slot=instance + 0x28)
             self.catalogs[traits] = catalog_slots(self.io.read, build_id=_bid, instance=instance,
@@ -432,7 +429,7 @@ class HelpPacket:
         key = traits, name, kind
         if key in self.bindings:
             return self.bindings[key]
-        if u64(self.io.read(traits, 8, s + 0x28, traits, 0x48)) != self.base + 0x04eaa590:
+        if u64(self.io.read(traits, 8, s + 0x28, traits, 0x48)) != self.base + self.profile.as3_traits_vtable:
             raise ValueError('current_traits_type_unknown')
         groups = self.plan.catalog(traits)
         found = [(i, group, row) for i, group in enumerate(groups) for row in group['slots'] if row.get('name') == name]
@@ -471,6 +468,10 @@ class HelpPacket:
         self.menu = MenuPacket(io, base, [])
         self.bindings, self.classes, self.nodes, self.parent_paths = {}, {}, {}, {}
 
+    @property
+    def profile(self):
+        return self.menu.profile
+
     def _can_batch(self):
         return (
             callable(getattr(self.io, 'read_many', None))
@@ -481,7 +482,7 @@ class HelpPacket:
         if not address or address & 7:
             raise ValueError('display_reference_null_or_tagged')
         vt = u64(self.io.read(address, 8, owner_slot, address, 0xe8)) - self.base
-        if vt not in (VT['container'], VT['text']) or expected_type is not None and vt != expected_type:
+        if vt not in (self.profile.vt['container'], self.profile.vt['text']) or expected_type is not None and vt != expected_type:
             raise ValueError('display_type_unverified')
         if self._can_batch():
             parent_raw, flags = self.io.read_many((
@@ -494,7 +495,7 @@ class HelpPacket:
             flags = self.io.read(address + 0x6a, 4, owner_slot, address, 0xe8)
         node = {'address': address, 'owner_slot': owner_slot, 'vtable_rva': vt,
                 'parent': parent, 'own_visible': bool(int.from_bytes(flags[:2], 'little') & 0x4000),
-                'bridge_index': flags[3], 'kind': 'text' if vt == VT['text'] else 'container'}
+                'bridge_index': flags[3], 'kind': 'text' if vt == self.profile.vt['text'] else 'container'}
         if address in self.nodes:
             old = self.nodes[address]
             if any(old[key] != node[key] for key in ('vtable_rva', 'parent', 'own_visible', 'bridge_index')):
@@ -504,7 +505,7 @@ class HelpPacket:
         return node
 
     def from_display(self, address, owner_slot, *, expected=None, wanted_class=None):
-        node = self.display(address, owner_slot, expected_type=VT['container'])
+        node = self.display(address, owner_slot, expected_type=self.profile.vt['container'])
         index = node['bridge_index']
         if not index:
             raise ValueError('display_has_no_as3_bridge')
@@ -512,7 +513,7 @@ class HelpPacket:
         raw = self.io.read(interface, 32, owner_slot, address, 0x500)
         s = u64(raw, 16) or u64(raw, 8)
         slot = interface + (16 if u64(raw, 16) else 8)
-        if (u64(raw) != self.base + VT['movieclip_bridge'] or u64(raw, 24) != address or not s or s & 7):
+        if (u64(raw) != self.base + self.profile.vt['movieclip_bridge'] or u64(raw, 24) != address or not s or s & 7):
             raise ValueError('display_as3_bridge_unverified')
         return self.instance(s, slot, expected=expected, wanted_class=wanted_class,
                              expected_display=address, _verified_node=node)
@@ -521,7 +522,7 @@ class HelpPacket:
                  _verified_node=None):
         if not s or s & 7:
             raise ValueError('as3_reference_null_or_tagged')
-        permitted = (TEXT_INSTANCE_VTABLE,) if text else (0x04ec3fe0, 0x04ec3e78)
+        permitted = (self.profile.text_instance_vtable,) if text else self.profile.display_as3_vtables
         vt = u64(self.io.read(s, 8, owner_slot, s, 0x90)) - self.base
         if vt not in permitted:
             raise ValueError('as3_instance_type_unverified')
@@ -547,12 +548,12 @@ class HelpPacket:
             # pointing to s and back to d, and we just verified s + 0x88 == d.
             node = _verified_node
         else:
-            node = self.display(d, s + 0x88, expected_type=VT['text'] if text else VT['container'])
+            node = self.display(d, s + 0x88, expected_type=self.profile.vt['text'] if text else self.profile.vt['container'])
             index = node['bridge_index']
             if not index:
                 raise ValueError('as3_display_bridge_absent')
             bridge = self.io.read(d + index * 4, 32, s + 0x88, d, 0x500)
-            wanted_bridge = TEXT_BRIDGE_VTABLE if text else VT['movieclip_bridge']
+            wanted_bridge = self.profile.text_bridge_vtable if text else self.profile.vt['movieclip_bridge']
             if (u64(bridge) != self.base + wanted_bridge or u64(bridge, 24) != d or
                     (u64(bridge, 16) or u64(bridge, 8)) != s):
                 raise ValueError('as3_display_bridge_backlink_mismatch')
@@ -588,7 +589,7 @@ class HelpPacket:
         return self.instance(child, slot, expected=expected, wanted_class=wanted_class, text=text)
 
     def children(self, node, *, maximum=256):
-        if node['vtable_rva'] != VT['container']:
+        if node['vtable_rva'] != self.profile.vt['container']:
             raise ValueError('child_membership_owner_not_container')
         d, slot = node['address'], node['owner_slot']
         array, count = struct.unpack('<2Q', self.io.read(d + 0xd8, 16, slot, d, 0xe8))
@@ -614,7 +615,7 @@ class HelpPacket:
             raise ValueError('hmenu_renderer_vector_pointer_unaligned')
         vt = u64(self.io.read(pointer, 8, owner_slot, pointer, 0x78)) - self.base
         storage_vt = u64(self.io.read(pointer + 0x40, 8, owner_slot, pointer, 0x78)) - self.base
-        if vt != VECTOR_OBJECT_VTABLE or storage_vt != VECTOR_STORAGE_VTABLE:
+        if vt != self.profile.vector_object_vtable or storage_vt != self.profile.vector_storage_vtable:
             raise ValueError('hmenu_renderer_vector_type_unverified')
         # Other consumers use the full qword length; reject a nonzero upper
         # dword rather than silently truncating an unsupported representation.
@@ -646,7 +647,7 @@ class HelpPacket:
                 raise ValueError('hmenu_logical_renderer_not_unique_current_display_member')
             seen_displays.add(d)
             slot, display_index = members[d]
-            node = self.display(d, slot, expected_type=VT['container'])
+            node = self.display(d, slot, expected_type=self.profile.vt['container'])
             if node['parent'] != renderer['display']:
                 raise ValueError('renderer_parent_backlink_changed')
             rows.append((row, slot, display_index))
@@ -661,7 +662,7 @@ class HelpPacket:
         for d, (slot, display_index) in members.items():
             if d in seen_displays:
                 continue
-            node = self.display(d, slot, expected_type=VT['container'])
+            node = self.display(d, slot, expected_type=self.profile.vt['container'])
             if node['parent'] != renderer['display'] or node['own_visible'] is not False:
                 raise ValueError('hmenu_unlisted_child_not_verified_hidden')
             excluded.append({'display': hex(d), 'owner_slot': hex(slot),
@@ -690,7 +691,7 @@ class HelpPacket:
                 parent = current['parent']
                 if not parent or parent == d:
                     raise ValueError('display_not_under_expected_current_owner')
-                parent_node = self.display(parent, d + 0x38, expected_type=VT['container'])
+                parent_node = self.display(parent, d + 0x38, expected_type=self.profile.vt['container'])
                 membership = [(value, slot) for value, slot in self.children(parent_node) if value == d]
                 if len(membership) != 1:
                     raise ValueError('current_parent_child_membership_missing')

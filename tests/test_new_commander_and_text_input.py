@@ -575,7 +575,7 @@ class TextInputAndWizardExtractorTests(unittest.TestCase):
         from native.hubs.scaleform.constants import VT
         from native.hubs.scaleform import focus_manager as _fm, root_select as _rs
         from native.hubs.scaleform.constants import BUTTON_GROUP_VTABLE_RVA
-        from native.hubs.scaleform.scheduler_registry import REGISTRY_RVA as _SCHEDULER_REGISTRY_RVA
+        from native.hubs.scaleform.constants import REGISTRY_RVA as _SCHEDULER_REGISTRY_RVA
 
         base = 0x140000000
         mem: dict[tuple[int, int], bytes] = {}
@@ -708,7 +708,7 @@ class TextInputAndWizardExtractorTests(unittest.TestCase):
         from native.hubs.scaleform.constants import VT
         from native.hubs.scaleform import focus_manager as _fm, root_select as _rs
         from native.hubs.scaleform.constants import BUTTON_GROUP_VTABLE_RVA
-        from native.hubs.scaleform.scheduler_registry import REGISTRY_RVA as _SCHEDULER_REGISTRY_RVA
+        from native.hubs.scaleform.constants import REGISTRY_RVA as _SCHEDULER_REGISTRY_RVA
 
         base = 0x140000000
         mem: dict[tuple[int, int], bytes] = {}
@@ -753,7 +753,7 @@ class TextInputAndWizardExtractorTests(unittest.TestCase):
         put(row_as3 + 0x58, struct.pack('<i', 2))
 
         class _IO:
-            session = SimpleNamespace(supports_read_batch=True)
+            session = SimpleNamespace(supports_read_batch=True, build_id=BUILD_ID)
 
             def read(self, addr: int, size: int, _slot: int, _owner: int, _span: int) -> bytes:
                 return mem[(addr, size)]
@@ -1105,7 +1105,7 @@ class TextInputAndWizardExtractorTests(unittest.TestCase):
         from native.hubs.scaleform.constants import VT
         from native.hubs.scaleform import focus_manager as _fm, root_select as _rs
         from native.hubs.scaleform.constants import BUTTON_GROUP_VTABLE_RVA
-        from native.hubs.scaleform.scheduler_registry import REGISTRY_RVA as _SCHEDULER_REGISTRY_RVA
+        from native.hubs.scaleform.constants import REGISTRY_RVA as _SCHEDULER_REGISTRY_RVA
         from native.collector.packet_session import PacketAnchorChanged
 
         base = 0x140000000

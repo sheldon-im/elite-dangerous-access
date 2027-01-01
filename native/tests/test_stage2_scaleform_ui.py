@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from elite_access.i18n import use_language
-from native.hubs.scaleform.constants import BUILD_ID
+from native.hubs.scaleform.constants import AS3_ARRAY_VTABLE_RVA, BUILD_ID
 from native.hubs.scaleform.labels import (
     CONTROL_FALLBACK_LABELS,
     GUI_FOCUS_TO_ROOT,
@@ -701,7 +701,7 @@ class Part2OriginalGameStringsTests(unittest.TestCase):
 
         base, array, values = 0x140000000, 0x20001000, 0x20002000
         head = bytearray(0x88)
-        struct.pack_into('<Q', head, 0, base + nav._AS3_ARRAY_VTABLE_RVA)
+        struct.pack_into('<Q', head, 0, base + AS3_ARRAY_VTABLE_RVA)
         struct.pack_into('<II', head, 0x40, 2, 0xDEAD)  # the upper half is not part of the length
         struct.pack_into('<QQ', head, 0x78, values, 2)
         body = bytearray(64)
@@ -710,6 +710,8 @@ class Part2OriginalGameStringsTests(unittest.TestCase):
             struct.pack_into('<Q', body, i * 32 + 16, 0x20003000 + i * 0x100)
 
         class _IO:
+            session = SimpleNamespace(build_id=BUILD_ID)
+
             def read(self, addr, size, _slot, _owner, _span):
                 return bytes({array: head, values: body}[addr][:size])
 

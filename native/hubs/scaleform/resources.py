@@ -5,12 +5,11 @@ import struct
 from typing import Any
 
 from elite_access.native_client import NativeReadError
-from native.hubs.scaleform.constants import VT
 from native.collector.packet_session import number
 from native.collector.packet_session import PacketAnchorChanged
 from native.hubs.scaleform.memory import _io_read_many, _valid_ptr
 from native.hubs.scaleform.models import UIReadAborted, UISessionCache
-from native.hubs.scaleform.constants import BUTTON_GROUP_VTABLE_RVA, COMPONENT_VTABLE_RVAS, MANAGER_VTABLE_RVA, MAX_NODES as MAX_BUTTON_NODES, RESOURCE_VTABLE_RVA
+from native.hubs.scaleform.constants import MAX_NODES as MAX_BUTTON_NODES, require_scaleform_profile
 
 
 def _scaleform_hash24(data: bytes) -> int:
@@ -21,9 +20,6 @@ def _scaleform_hash24(data: bytes) -> int:
     return hval & 0xFFFFFF
 
 
-_STAGE_VTABLE_RVA = 0x04EA1958
-
-
 def _read_registered_resources_fast(io, module_base: int, component: dict) -> dict:
     """Fast equivalent of read_registered_buttons using span 0x3b0 and batched resource reads.
 
@@ -31,12 +27,13 @@ def _read_registered_resources_fast(io, module_base: int, component: dict) -> di
     redundant manager/component re-reads via resource+0x100 while preserving all
     vtable, backlink, doubly-linked list, cycle, and target_count checks.
     """
+    profile = require_scaleform_profile(io)
     manager = _valid_ptr(number(component['manager']), 'manager')
     manager_slot = _valid_ptr(number(component['manager_owner_slot']), 'manager_slot')
     expected_component = _valid_ptr(number(component['component']), 'component')
 
     mgr_vt_raw = io.read(manager, 8, manager_slot, manager, 0x798)
-    if struct.unpack('<Q', mgr_vt_raw)[0] != module_base + MANAGER_VTABLE_RVA:
+    if struct.unpack('<Q', mgr_vt_raw)[0] != module_base + profile.manager_vtable_rva:
         raise ValueError('registered_ui_manager_type_mismatch')
     mgr_comp_raw, mgr_iface_raw, group_raw = _io_read_many(io, (
         (manager + 0x760, 8, manager_slot, manager, 0x798),
@@ -49,16 +46,16 @@ def _read_registered_resources_fast(io, module_base: int, component: dict) -> di
 
     comp_vt_raws = _io_read_many(io, tuple(
         (expected_component + offset, 8, manager + 0x760, expected_component, 0x158)
-        for offset, _vt in COMPONENT_VTABLE_RVAS
+        for offset, _vt in profile.component_vtable_rvas
     ))
-    for raw_vt, (_offset, expected_vt) in zip(comp_vt_raws, COMPONENT_VTABLE_RVAS):
+    for raw_vt, (_offset, expected_vt) in zip(comp_vt_raws, profile.component_vtable_rvas):
         if struct.unpack('<Q', raw_vt)[0] != module_base + expected_vt:
             raise ValueError('registered_ui_component_type_mismatch')
     comp_mgr_raw = io.read(expected_component + 0x150, 8, manager + 0x760, expected_component, 0x158)
     if struct.unpack('<Q', comp_mgr_raw)[0] != manager:
         raise ValueError('registered_ui_component_manager_backlink_mismatch')
 
-    if struct.unpack_from('<5Q', group_raw) != (module_base + BUTTON_GROUP_VTABLE_RVA, 1, 2, 4, 8):
+    if struct.unpack_from('<5Q', group_raw) != (module_base + profile.button_group_vtable_rva, 1, 2, 4, 8):
         raise ValueError('registered_ui_button_group_type_or_masks_mismatch')
 
     group_addr = manager + 0x5b0
@@ -121,7 +118,7 @@ def _read_registered_resources_fast(io, module_base: int, component: dict) -> di
         raise ValueError('button_list_tail_mismatch')
 
     # Wave 1: verify resource vtables before reading deep fields (+0x100/+0xE0).
-    expected_res_vt = module_base + RESOURCE_VTABLE_RVA
+    expected_res_vt = module_base + profile.resource_vtable_rva
     vt_raws = _io_read_many(io, tuple(
         (item, 8, res_slot, item, 0x3b0)
         for _node_addr, item, res_slot in entries
@@ -182,13 +179,14 @@ def _read_registered_resources_fast(io, module_base: int, component: dict) -> di
 
 def _read_resource_chain_fast(io, module_base: int, resource: int, resource_slot: int, manager: int | None) -> dict[str, Any]:
     """Batched equivalent of RegisteredResourceChain.chain verifying each vtable before reading fields."""
+    profile = require_scaleform_profile(io)
     _valid_ptr(resource, 'resource')
     _valid_ptr(resource_slot, 'resource_slot')
     if manager is not None:
         _valid_ptr(manager, 'manager')
 
     res_vt_raw = io.read(resource, 8, resource_slot, resource, 0x3b0)
-    if struct.unpack('<Q', res_vt_raw)[0] != module_base + VT['resource']:
+    if struct.unpack('<Q', res_vt_raw)[0] != module_base + profile.vt['resource']:
         raise ValueError('resource_vtable_unverified')
     if manager is not None:
         res_mgr_raw, holder_raw = _io_read_many(io, (
@@ -202,19 +200,19 @@ def _read_resource_chain_fast(io, module_base: int, resource: int, resource_slot
     holder = _valid_ptr(struct.unpack('<Q', holder_raw)[0], 'holder')
 
     holder_vt_raw = io.read(holder, 8, resource + 0x3a8, holder, 0x20)
-    if struct.unpack('<Q', holder_vt_raw)[0] != module_base + VT['holder']:
+    if struct.unpack('<Q', holder_vt_raw)[0] != module_base + profile.vt['holder']:
         raise ValueError('holder_vtable_unverified')
     movie_raw = io.read(holder + 0x18, 8, resource + 0x3a8, holder, 0x20)
     movie = _valid_ptr(struct.unpack('<Q', movie_raw)[0], 'movie')
 
     movie_vt_raw = io.read(movie, 8, holder + 0x18, movie, 0x20)
-    if struct.unpack('<Q', movie_vt_raw)[0] != module_base + VT['movie']:
+    if struct.unpack('<Q', movie_vt_raw)[0] != module_base + profile.vt['movie']:
         raise ValueError('movie_vtable_unverified')
     script_raw = io.read(movie + 0x18, 8, holder + 0x18, movie, 0x20)
     script_root = _valid_ptr(struct.unpack('<Q', script_raw)[0], 'script_root')
 
     sr_vt_raw = io.read(script_root, 8, movie + 0x18, script_root, 0x1a0)
-    if struct.unpack('<Q', sr_vt_raw)[0] != module_base + VT['script_root']:
+    if struct.unpack('<Q', sr_vt_raw)[0] != module_base + profile.vt['script_root']:
         raise ValueError('script_root_vtable_unverified')
     sr_movie_raw, stage_raw = _io_read_many(io, (
         (script_root + 0x10, 8, movie + 0x18, script_root, 0x1a0),
@@ -225,13 +223,13 @@ def _read_resource_chain_fast(io, module_base: int, resource: int, resource_slot
     stage = _valid_ptr(struct.unpack('<Q', stage_raw)[0], 'stage')
 
     stage_vt_raw = io.read(stage, 8, script_root + 0x198, stage, 0x118)
-    if struct.unpack('<Q', stage_vt_raw)[0] != module_base + _STAGE_VTABLE_RVA:
+    if struct.unpack('<Q', stage_vt_raw)[0] != module_base + profile.stage_vtable_rva:
         raise ValueError('registered_ui_stage_type_unknown')
     root_raw = io.read(stage + 0x110, 8, script_root + 0x198, stage, 0x118)
     root = _valid_ptr(struct.unpack('<Q', root_raw)[0], 'root')
 
     root_vt_raw = io.read(root, 8, stage + 0x110, root, 0xe8)
-    if struct.unpack('<Q', root_vt_raw)[0] != module_base + VT['container']:
+    if struct.unpack('<Q', root_vt_raw)[0] != module_base + profile.vt['container']:
         raise ValueError('container_vtable_unverified')
     root_stage_raw, _root_flags_raw = _io_read_many(io, (
         (root + 0x38, 8, stage + 0x110, root, 0xe8),

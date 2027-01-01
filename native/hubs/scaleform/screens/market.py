@@ -17,9 +17,10 @@ from native.hubs.scaleform.dom import (
     _collect_named_texts, _find_ancestor, _find_visible_child, _read_ref_or_child_node, _safe_from_display,
 )
 from native.hubs.scaleform.focus_format import _clean_text_token
+from native.hubs.scaleform.constants import scaleform_profile_for
 from native.hubs.scaleform.labels import _STEPPER_CLASSES
 from native.hubs.scaleform.memory import (
-    _AS3_ARRAY_VTABLE_RVA, _AS3_DYNAMIC_OBJECT_VTABLE_RVA, _AS3_USER_LIMIT, _read_dynamic_object_strings,
+    _AS3_USER_LIMIT, _read_dynamic_object_strings,
     _read_field_fast, _read_fields_fast, _read_many_chunked, _read_plain_ref_ptr, _read_string_field_fast,
 )
 from native.hubs.scaleform.models import UISessionCache
@@ -162,7 +163,8 @@ def _list_items(graph: Any, list_obj: dict, cache: UISessionCache | None) -> tup
     length = struct.unpack_from('<I', head, _AS3_ARRAY_LENGTH_OFFSET)[0]
     values = struct.unpack_from('<Q', head, _AS3_ARRAY_VALUES_OFFSET)[0]
     count = struct.unpack_from('<Q', head, _AS3_ARRAY_DENSE_COUNT_OFFSET)[0]
-    if (struct.unpack_from('<Q', head)[0] != graph.base + _AS3_ARRAY_VTABLE_RVA
+    profile = scaleform_profile_for(graph.io)
+    if (profile is None or struct.unpack_from('<Q', head)[0] != graph.base + profile.as3_array_vtable_rva
             or not 0 < count <= length <= _MAX_LIST_ROWS or not 0x10000 <= values < _AS3_USER_LIMIT or values & 7):
         return None
     raw = graph.io.read(values, count * 32, addr + _AS3_ARRAY_VALUES_OFFSET, values, count * 32)
@@ -189,7 +191,8 @@ def _headings(graph: Any, list_obj: dict, cache: UISessionCache | None) -> tuple
         rows.append((ptr, values + i * 32 + 16))
     heads = _read_many_chunked(graph.io, tuple((p, 0x38, s, p, 0x38) for p, s in rows))
     tables = [struct.unpack_from('<Q', head, 0x30)[0] for head in heads]
-    if any(struct.unpack_from('<Q', head)[0] != graph.base + _AS3_DYNAMIC_OBJECT_VTABLE_RVA for head in heads) \
+    profile = scaleform_profile_for(graph.io)
+    if profile is None or any(struct.unpack_from('<Q', head)[0] != graph.base + profile.as3_dynamic_object_vtable_rva for head in heads) \
             or any(not 0x10000 <= t < _AS3_USER_LIMIT or t & 7 for t in tables):
         return ()
     sizes = _read_many_chunked(graph.io, tuple((t, 64, p + 0x30, t, 64) for t, (p, _s) in zip(tables, rows)))

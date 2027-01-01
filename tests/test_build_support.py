@@ -19,7 +19,7 @@ from elite_access.product_provider import HostContextProof
 from elite_access.product_provider import ProductContext, ProviderStopProof
 from elite_access.runtime.poll_loop import PollLoopMixin
 from elite_access.ui import UIProvider
-from native.hubs.scaleform.as3_catalog import BUILD_ID
+from native.hubs.scaleform.constants import BUILD_ID
 from native.hubs.build_support import FEATURES, supported_features
 from native.hubs.data_flow import KNOWN_ROUTE_POOLS_BY_BUILD
 from native.hubs.data_flow.route_reader import ROUTE_SENTINEL_OFFSET_BY_BUILD

@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import struct
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -11,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from elite_access.cargo_names import CargoNames
 from elite_access.i18n import use_language
-from native.hubs.scaleform import memory
+from native.hubs.scaleform import constants as sf_constants
 from native.hubs.scaleform.focus_extract import _extract_focused_node_hit
 from native.hubs.scaleform.focus_format import format_ui_focus
 from native.hubs.scaleform.models import UIFocusSnapshot, UISessionCache
@@ -163,10 +164,11 @@ class _Memory:
     def __init__(self, entries):
         self.blocks, self.next, self.reads = {}, 0x20000, 0
         self.base, self.io, self.ensure_catalog = self.BASE, self, None
+        self.session = SimpleNamespace(build_id=sf_constants.BUILD_ID)
         objects = [self.dynamic(entry) for entry in entries]
         self.values = self.block(b''.join(struct.pack('<IIQQQ', 0x0C, 0, 0, o, 0) for o in objects))
         head = bytearray(0x88)
-        struct.pack_into('<Q', head, 0, self.base + memory._AS3_ARRAY_VTABLE_RVA)
+        struct.pack_into('<Q', head, 0, self.base + sf_constants.AS3_ARRAY_VTABLE_RVA)
         struct.pack_into('<I', head, 0x40, len(objects))
         struct.pack_into('<QQ', head, 0x78, self.values, len(objects))
         self.array = self.block(bytes(head))
@@ -190,7 +192,7 @@ class _Memory:
         table = self.next
         self.block(struct.pack('<QIIQIIQQ', 0, len(entry), 0, table + 0x48, room, 0, keys, cells).ljust(0x40, b'\0')
                    + struct.pack('<Q', (1 << len(entry)) - 1))
-        return self.block(struct.pack('<Q', self.base + memory._AS3_DYNAMIC_OBJECT_VTABLE_RVA).ljust(0x30, b'\0')
+        return self.block(struct.pack('<Q', self.base + sf_constants.AS3_DYNAMIC_OBJECT_VTABLE_RVA).ljust(0x30, b'\0')
                           + struct.pack('<Q', table))
 
     def read(self, address, size, *_owner):

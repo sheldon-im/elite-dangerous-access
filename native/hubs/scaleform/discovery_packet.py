@@ -4,7 +4,6 @@ from __future__ import annotations
 from native.hubs.scaleform.as3_catalog import catalog_slots, qualified_class_name
 from native.collector.packet_session import number
 from native.hubs.scaleform.menu_packet import HelpPacket
-from native.hubs.scaleform.constants import TEXT_BRIDGE_VTABLE
 
 ARTIFACT_NAMES = ('panel-summary.json', 'renderer-summary.json', 'skin-summary.json', 'catalogs.json')
 TEXT_COLLECTION_CONTRACT = 'late_after_structure_recheck_v1'
@@ -232,7 +231,7 @@ class DiscoveryPacket(HelpPacket):
             skin_out['controls'].append({'as3': hex(row['as3']), 'display': hex(display),
                 'skin': hex(skin['as3']), 'skin_traits': hex(skin['traits']), 'skin_class': self.classes[skin['traits']],
                 'texts': [{'field': 'labelField', 'as3': hex(label['as3']), 'display': hex(label['display']),
-                           'bridge_vtable_rva': hex(TEXT_BRIDGE_VTABLE), 'text': text,
+                           'bridge_vtable_rva': hex(self.profile.text_bridge_vtable), 'text': text,
                            'own_visible': self.nodes[label['display']]['own_visible']}], **values})
             if defer_text:
                 label_path = self.ascend(label['display'], root['display'], required=display)

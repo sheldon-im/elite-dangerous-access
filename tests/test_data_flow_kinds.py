@@ -17,7 +17,7 @@ from elite_access.runtime.native_data_readers import (
     NativeCompanionFlowReader,
     NativeStatusFlowReader,
 )
-from native.hubs.scaleform.as3_catalog import BUILD_ID
+from native.hubs.scaleform.constants import BUILD_ID
 from native.core.build_profiles import _LEGACY_CARGO_BAY_OFFSETS_BY_BUILD, resolve_cargo_bay_offsets
 from native.hubs.build_support import (
     DATA_FLOW_KINDS,
