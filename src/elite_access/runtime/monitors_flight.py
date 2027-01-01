@@ -518,6 +518,12 @@ class FlightMonitorsMixin:
             if isinstance(body_name_val, str) and body_name_val.strip()
             else None
         )
+        dest_val = _val('navigation.destination')
+        destination_name = (
+            dest_val.strip()
+            if isinstance(dest_val, str) and dest_val.strip()
+            else None
+        )
         alt_val = _val('position.altitude')
         altitude_m = float(alt_val) if isinstance(alt_val, (int, float)) and not isinstance(alt_val, bool) else None
         alt_mean_radius = _val('position.altitude_mean_radius') is True
@@ -580,6 +586,7 @@ class FlightMonitorsMixin:
             cue_res = self.planetary_monitor.update(
                 snap,
                 body_name=body_name,
+                destination_name=destination_name,
                 altitude_m=altitude_m,
                 altitude_from_mean_radius=alt_mean_radius,
                 planet_radius_m=planet_radius_m,
@@ -610,6 +617,7 @@ class FlightMonitorsMixin:
             cue_res = self.planetary_monitor.update(
                 None,
                 body_name=body_name,
+                destination_name=destination_name,
                 altitude_m=altitude_m,
                 altitude_from_mean_radius=alt_mean_radius,
                 planet_radius_m=planet_radius_m,
