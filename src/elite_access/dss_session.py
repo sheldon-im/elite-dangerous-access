@@ -24,6 +24,7 @@ from .dss_aim import (
     compute_dss_aim_error,
     has_non_finite_dot_fields,
     is_ring_body_name,
+    lock_thresholds_for_efficiency,
     ring_parent_body_name,
 )
 from .dss_guide import DSS_COVERAGE_MILESTONES, DssAudioBackend
@@ -397,12 +398,15 @@ class DssSessionGuide:
             return said
 
         prefer_planet = self._prefer_planet_mode()
+        lock_enter, lock_exit = lock_thresholds_for_efficiency(self._efficiency_target)
         aim = compute_dss_aim_error(
             hud_snap,
             self.current_target,
             is_ring=is_ring,
             prefer_planet=prefer_planet,
             was_locked=self._locked,
+            lock_enter_deg=lock_enter,
+            lock_exit_deg=lock_exit,
         )
         if aim is None:
             self.silence()
@@ -609,5 +613,6 @@ __all__ = [
     'compute_dss_aim_error',
     'has_non_finite_dot_fields',
     'is_ring_body_name',
+    'lock_thresholds_for_efficiency',
     'ring_parent_body_name',
 ]

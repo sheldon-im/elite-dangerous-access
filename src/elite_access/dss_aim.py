@@ -193,17 +193,44 @@ def _format_side_label(side: str) -> str:
     return pick('면 미확인', 'Side unknown')
 
 
+def lock_thresholds_for_efficiency(efficiency_target: int | None) -> tuple[float, float]:
+    """Return adaptive ``(enter_deg, exit_deg)`` lock tolerances scaled to body size."""
+    if type(efficiency_target) is int and 0 < efficiency_target <= 3:
+        return (15.0, 20.0)
+    if type(efficiency_target) is int and 4 <= efficiency_target <= 8:
+        return (10.0, 14.0)
+    if type(efficiency_target) is int and efficiency_target >= 9:
+        return (8.0, 11.0)
+    return (10.0, 14.0)
+
+
+def _compute_aim_audio(err_right: float, err_up: float, off_axis_deg: float) -> tuple[float, float, float]:
+    """Compute proportional stereo pan, pitch bend, and gain that converge smoothly to center."""
+    err_mag = math.hypot(err_right, err_up)
+    if err_mag <= 1e-6:
+        return (0.0, 1.0, 0.0)
+    ux = err_right / err_mag
+    uy = err_up / err_mag
+    clamped_off = min(90.0, max(0.0, float(off_axis_deg)))
+    mag_shaped = (clamped_off / 90.0) ** 0.72
+    pan = max(-1.0, min(1.0, ux * mag_shaped))
+    vert_deg = uy * clamped_off
+    pitch_bend = _elevation_pitch_bend(vert_deg)
+    gain = round(DSS_AIM_MAX_GAIN * min(1.0, 0.32 + 0.68 * (clamped_off / 90.0)), 4)
+    return (round(pan, 4), round(pitch_bend, 4), gain)
+
+
 def _format_direction_words(err_right: float, err_up: float) -> str:
-    """Decompose a (right, up) steering vector into concise KO/EN words."""
+    """Decompose a (right, up) steering vector into concise KO/EN words (8-way cones)."""
     parts: list[str] = []
     abs_r, abs_u = abs(err_right), abs(err_up)
     dom = max(abs_r, abs_u)
     if dom <= 1e-6:
         return pick('중앙', 'center')
-    # Suppress minor orthogonal drift below 20% of the dominant axis so speech stays concise.
-    if abs_r >= dom * 0.2:
+    # Standard 8-way compass cone (~±22.5 deg, tan(22.5°) ≈ 0.414) avoids diagonal chatter.
+    if abs_r >= dom * 0.4:
         parts.append(pick('오른쪽', 'right') if err_right > 0 else pick('왼쪽', 'left'))
-    if abs_u >= dom * 0.2:
+    if abs_u >= dom * 0.4:
         parts.append(pick('위', 'up') if err_up > 0 else pick('아래', 'down'))
     return ' '.join(parts) if parts else pick('중앙', 'center')
 
@@ -310,9 +337,7 @@ def compute_dss_aim_error(
             rad = math.radians(screen_ang)
             err_right = math.sin(rad)
             err_up = math.cos(rad)
-            pan = max(-1.0, min(1.0, err_right))
-            elev_deg = math.degrees(math.atan2(err_up, max(abs(err_right), 1e-6)))
-            pitch_bend = _elevation_pitch_bend(elev_deg)
+            pan, pitch_bend, gain = _compute_aim_audio(err_right, err_up, 180.0)
             dir_words = _format_direction_words(err_right, err_up)
             return DssSessionAim(
                 off_axis_deg=180.0,
@@ -323,9 +348,9 @@ def compute_dss_aim_error(
                 is_ring=True,
                 is_miss=False,
                 locked=False,
-                pan=round(pan, 4),
-                pitch_bend=round(pitch_bend, 4),
-                gain=DSS_AIM_MAX_GAIN,
+                pan=pan,
+                pitch_bend=pitch_bend,
+                gain=gain,
                 direction_text=t('고리 위, {dir} 방향', 'Over ring, steer {dir}', dir=dir_words),
             )
         return DssSessionAim(
@@ -349,9 +374,7 @@ def compute_dss_aim_error(
             rad = math.radians(screen_ang)
             err_right = math.sin(rad)
             err_up = math.cos(rad)
-            pan = max(-1.0, min(1.0, err_right))
-            elev_deg = math.degrees(math.atan2(err_up, max(abs(err_right), 1e-6)))
-            pitch_bend = _elevation_pitch_bend(elev_deg)
+            pan, pitch_bend, gain = _compute_aim_audio(err_right, err_up, 180.0)
             dir_words = _format_direction_words(err_right, err_up)
             return DssSessionAim(
                 off_axis_deg=180.0,
@@ -362,9 +385,9 @@ def compute_dss_aim_error(
                 is_ring=False,
                 is_miss=True,
                 locked=False,
-                pan=round(pan, 4),
-                pitch_bend=round(pitch_bend, 4),
-                gain=DSS_AIM_MAX_GAIN,
+                pan=pan,
+                pitch_bend=pitch_bend,
+                gain=gain,
                 direction_text=t('빗나감, {dir} 방향', 'Miss, steer {dir}', dir=dir_words),
             )
         return DssSessionAim(
@@ -461,10 +484,7 @@ def compute_dss_aim_error(
         pitch_bend = 1.0
         gain = 0.0
     else:
-        pan = max(-1.0, min(1.0, err_right / err_mag))
-        elev_deg = math.degrees(math.atan2(err_up, max(abs(err_right), 1e-6)))
-        pitch_bend = _elevation_pitch_bend(elev_deg)
-        gain = round(DSS_AIM_MAX_GAIN * min(1.0, 0.32 + 0.68 * (off_axis_deg / 90.0)), 4)
+        pan, pitch_bend, gain = _compute_aim_audio(err_right, err_up, off_axis_deg)
 
     over_ring = bool(ring_hit and prefer_planet)
     is_ring_out = bool(ring_lock_mode or ring_hit)
@@ -502,5 +522,6 @@ __all__ = [
     'compute_dss_aim_error',
     'has_non_finite_dot_fields',
     'is_ring_body_name',
+    'lock_thresholds_for_efficiency',
     'ring_parent_body_name',
 ]

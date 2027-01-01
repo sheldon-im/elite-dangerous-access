@@ -11,6 +11,7 @@ from elite_access.dss_session import (
     build_probe_pattern,
     compute_dss_aim_error,
     is_ring_body_name,
+    lock_thresholds_for_efficiency,
     ring_parent_body_name,
 )
 from native.hubs.scaleform.hud.saa import SaaHudSnapshot
@@ -838,6 +839,138 @@ class DssSessionTests(unittest.TestCase):
                 hud_other = SaaHudSnapshot(active=True, target_name='Other Body', remaining_probes=3, total_probes=3, efficiency_target=7, angle_kind='angle')
                 guide_ring.update(None, hud_other)
                 self.assertFalse(guide_ring.state()['is_ring'])
+
+    def test_proportional_pan_and_pitch_smooth_near_center_and_continuous_at_miss_edge(self) -> None:
+        center = ProbePatternTarget('앞면 중앙', 'front center', 0.0, 0.0, 'front')
+        px_6 = 817.4 * (6.0 / 30.0)
+
+        # 6 deg pure right vs 6 deg pure left -> gentle proportional pan near 0 (not +-1.0 cliff).
+        right_6 = compute_dss_aim_error(
+            SaaHudSnapshot(
+                active=True, angle_kind='angle', angle_deg=6.0, screen_angle_deg=90.0,
+                target_dot_visible=True, target_dot_x_px=px_6, target_dot_y_px=0.0,
+                target_dot_dist_px=px_6, tick_distances_px=LIVE_TICKS,
+            ),
+            center,
+        )
+        left_6 = compute_dss_aim_error(
+            SaaHudSnapshot(
+                active=True, angle_kind='angle', angle_deg=6.0, screen_angle_deg=270.0,
+                target_dot_visible=True, target_dot_x_px=-px_6, target_dot_y_px=0.0,
+                target_dot_dist_px=px_6, tick_distances_px=LIVE_TICKS,
+            ),
+            center,
+        )
+        self.assertGreater(right_6.pan, 0.0)
+        self.assertLess(right_6.pan, 0.25)
+        self.assertLess(left_6.pan, 0.0)
+        self.assertGreater(left_6.pan, -0.25)
+        self.assertLess(right_6.pan - left_6.pan, 0.4)
+
+        # 6 deg pure up vs 6 deg pure down -> smooth pitch bend near 1.0 (not 0.68 / 1.42 cliff).
+        up_6 = compute_dss_aim_error(
+            SaaHudSnapshot(
+                active=True, angle_kind='angle', angle_deg=6.0, screen_angle_deg=0.0,
+                target_dot_visible=True, target_dot_x_px=0.0, target_dot_y_px=-px_6,
+                target_dot_dist_px=px_6, tick_distances_px=LIVE_TICKS,
+            ),
+            center,
+        )
+        down_6 = compute_dss_aim_error(
+            SaaHudSnapshot(
+                active=True, angle_kind='angle', angle_deg=6.0, screen_angle_deg=180.0,
+                target_dot_visible=True, target_dot_x_px=0.0, target_dot_y_px=px_6,
+                target_dot_dist_px=px_6, tick_distances_px=LIVE_TICKS,
+            ),
+            center,
+        )
+        self.assertGreater(up_6.pitch_bend, 1.0)
+        self.assertLess(up_6.pitch_bend, 1.1)
+        self.assertLess(down_6.pitch_bend, 1.0)
+        self.assertGreater(down_6.pitch_bend, 0.9)
+
+        # Continuous transition across miss edge: 135 deg hidden-dot miss == 135 deg 90-deg on-planet.
+        miss_135 = compute_dss_aim_error(
+            SaaHudSnapshot(active=True, angle_kind='miss', target_dot_visible=False, screen_angle_deg=135.0),
+            center,
+        )
+        rad = 135.0 * (3.141592653589793 / 180.0)
+        import math
+        edge_d = 1575.6
+        edge_135 = compute_dss_aim_error(
+            SaaHudSnapshot(
+                active=True, angle_kind='angle', angle_deg=90.0, screen_angle_deg=135.0,
+                target_dot_visible=True,
+                target_dot_x_px=math.sin(rad) * edge_d,
+                target_dot_y_px=-math.cos(rad) * edge_d,
+                target_dot_dist_px=edge_d,
+                tick_distances_px=LIVE_TICKS,
+            ),
+            center,
+        )
+        self.assertAlmostEqual(miss_135.pan, edge_135.pan, places=3)
+        self.assertAlmostEqual(miss_135.pitch_bend, edge_135.pitch_bend, places=3)
+
+    def test_adaptive_lock_thresholds_by_efficiency_target_in_both_languages(self) -> None:
+        self.assertEqual(lock_thresholds_for_efficiency(2), (15.0, 20.0))
+        self.assertEqual(lock_thresholds_for_efficiency(7), (10.0, 14.0))
+        self.assertEqual(lock_thresholds_for_efficiency(22), (8.0, 11.0))
+        self.assertEqual(lock_thresholds_for_efficiency(None), (10.0, 14.0))
+
+        px_12 = 817.4 * (12.0 / 30.0)
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang):
+                i18n.set_language(lang)
+                # Small 2-probe moon (21 Eridani ABCD 2 a): 12 deg locks cleanly.
+                moon_audio = _FakeAudio()
+                moon_guide = DssSessionGuide(audio=moon_audio, clock=_FakeClock(10.0))
+                nat_moon = DssNativeSnapshot(target_body_id=1, remaining_probes=3, total_probes=3, planet_side=0)
+                hud_moon = SaaHudSnapshot(
+                    active=True, target_name='21 Eridani ABCD 2 a',
+                    remaining_probes=3, total_probes=3, efficiency_target=2,
+                    planet_side='front', angle_kind='angle', angle_deg=12.0,
+                    screen_angle_deg=135.0, target_dot_visible=True,
+                    target_dot_x_px=px_12 * 0.7071, target_dot_y_px=px_12 * 0.7071,
+                    target_dot_dist_px=px_12, tick_distances_px=LIVE_TICKS,
+                )
+                ev_moon = dict(moon_guide.update(nat_moon, hud_moon))
+                self.assertTrue(moon_guide.state()['locked'])
+                self.assertIn('dss:locked', ev_moon)
+
+                # Large 22-probe gas giant: 12 deg does NOT lock yet (threshold 8 deg).
+                giant_guide = DssSessionGuide(audio=_FakeAudio(), clock=_FakeClock(10.0))
+                hud_giant = SaaHudSnapshot(
+                    active=True, target_name='21 Eridani ABCD 2',
+                    remaining_probes=3, total_probes=3, efficiency_target=22,
+                    planet_side='front', angle_kind='angle', angle_deg=12.0,
+                    screen_angle_deg=135.0, target_dot_visible=True,
+                    target_dot_x_px=px_12 * 0.7071, target_dot_y_px=px_12 * 0.7071,
+                    target_dot_dist_px=px_12, tick_distances_px=LIVE_TICKS,
+                )
+                ev_giant = dict(giant_guide.update(nat_moon, hud_giant))
+                self.assertFalse(giant_guide.state()['locked'])
+                self.assertNotIn('dss:locked', ev_giant)
+
+    def test_direction_words_suppress_diagonal_chatter_near_axes_in_both_languages(self) -> None:
+        center = ProbePatternTarget('앞면 중앙', 'front center', 0.0, 0.0, 'front')
+        for ang in (170.0, 190.0):
+            i18n.set_language('ko')
+            aim_ko = compute_dss_aim_error(
+                SaaHudSnapshot(active=True, angle_kind='miss', target_dot_visible=False, screen_angle_deg=ang),
+                center,
+            )
+            self.assertIn('아래', aim_ko.direction_text)
+            self.assertNotIn('오른쪽', aim_ko.direction_text)
+            self.assertNotIn('왼쪽', aim_ko.direction_text)
+
+            i18n.set_language('en')
+            aim_en = compute_dss_aim_error(
+                SaaHudSnapshot(active=True, angle_kind='miss', target_dot_visible=False, screen_angle_deg=ang),
+                center,
+            )
+            self.assertIn('down', aim_en.direction_text)
+            self.assertNotIn('right', aim_en.direction_text)
+            self.assertNotIn('left', aim_en.direction_text)
 
 
 if __name__ == '__main__':

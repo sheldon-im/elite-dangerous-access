@@ -6,8 +6,8 @@ import time
 from . import collector_loader as _loader
 
 DSS_GUI_FOCUS = 10
-DSS_POLL_SECONDS = 0.10
-DSS_HUD_SECONDS = 0.10
+DSS_POLL_SECONDS = 0.05
+DSS_HUD_SECONDS = 0.05
 DSS_MENU_SECONDS = 0.50
 
 
