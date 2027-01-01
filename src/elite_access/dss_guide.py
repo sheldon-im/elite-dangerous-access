@@ -12,7 +12,13 @@ import threading
 import time
 from typing import Any, Callable, Mapping
 
-from ._spatial_synth import _elevation_pitch_bend, _encode_wav_mono, synth_ascending_two_tone
+from ._spatial_synth import (
+    _elevation_pitch_bend,
+    _encode_wav_mono,
+    synth_ascending_two_tone,
+    synth_dss_entry_pip,
+    synth_dss_ring_tone,
+)
 from .fss_tone import TunerTone
 from .i18n import pick, plural_en, t
 from .spatial_beacon import acquire_synthizer_context, release_synthizer_context
@@ -31,6 +37,7 @@ DSS_REANNOUNCE_MIN_DELTA_DEG = 8.0
 DSS_AIM_HZ = 220.0
 DSS_AIM_MAX_GAIN = 0.42
 DSS_LOCK_CHIME_GAIN = 0.50
+DSS_ENTRY_PIP_GAIN = 0.36
 
 Vec3 = tuple[float, float, float]
 
@@ -336,9 +343,14 @@ class DssAudioBackend:
         self._sy: Any = None
         self._ctx: Any = None
         self._aim_buf: Any = None
+        self._ring_buf: Any = None
         self._chime_buf: Any = None
+        self._entry_buf: Any = None
         self._src: Any = None
         self._gen: Any = None
+        self._ring_src: Any = None
+        self._ring_gen: Any = None
+        self._surface_mode: str = 'planet'
         self._oneshots: list[tuple[float, Any, Any]] = []
         self._tone = tone if tone is not None else TunerTone()
         self._owns_tone = tone is None
@@ -351,13 +363,21 @@ class DssAudioBackend:
         self._sy, self._ctx = sy, ctx
         try:
             self._aim_buf = sy.Buffer.from_encoded_data(_synth_dss_aim_tone())
+            self._ring_buf = sy.Buffer.from_encoded_data(synth_dss_ring_tone())
             self._chime_buf = sy.Buffer.from_encoded_data(synth_ascending_two_tone())
+            self._entry_buf = sy.Buffer.from_encoded_data(synth_dss_entry_pip())
             self._src = sy.ScalarPannedSource(ctx, panning_scalar=0.0)
             self._src.gain.value = 0.0
             self._gen = sy.BufferGenerator(ctx)
             self._gen.buffer.value = self._aim_buf
             self._gen.looping.value = True
             self._src.add_generator(self._gen)
+            self._ring_src = sy.ScalarPannedSource(ctx, panning_scalar=0.0)
+            self._ring_src.gain.value = 0.0
+            self._ring_gen = sy.BufferGenerator(ctx)
+            self._ring_gen.buffer.value = self._ring_buf
+            self._ring_gen.looping.value = True
+            self._ring_src.add_generator(self._ring_gen)
         except Exception:
             self._close_locked(mark_closed=False)
             raise
@@ -379,6 +399,12 @@ class DssAudioBackend:
                 keep.append((expire_at, src, gen))
         self._oneshots = keep
 
+    def set_surface(self, mode: str) -> None:
+        """Select tactile aim timbre: ``'planet'`` (smooth) or ``'ring'`` (pulsed)."""
+        target = 'ring' if mode == 'ring' else 'planet'
+        with self._lock:
+            self._surface_mode = target
+
     def set_aim(self, pan: float, gain: float, pitch_bend: float) -> None:
         with self._lock:
             if self._closed or self.error is not None:
@@ -386,20 +412,37 @@ class DssAudioBackend:
             try:
                 self._open_locked()
                 self._reap_oneshots_locked(time.monotonic())
-                self._src.panning_scalar.value = max(-1.0, min(1.0, float(pan)))
-                self._src.gain.value = max(0.0, min(1.0, float(gain)))
-                self._gen.pitch_bend.value = max(0.65, min(1.5, float(pitch_bend)))
+                clamped_pan = max(-1.0, min(1.0, float(pan)))
+                clamped_gain = max(0.0, min(1.0, float(gain)))
+                clamped_bend = max(0.65, min(1.5, float(pitch_bend)))
+                if self._surface_mode == 'ring' and self._ring_src is not None and self._ring_gen is not None:
+                    self._src.gain.value = 0.0
+                    self._ring_src.panning_scalar.value = clamped_pan
+                    self._ring_src.gain.value = clamped_gain * 0.85
+                    self._ring_gen.pitch_bend.value = clamped_bend
+                else:
+                    if self._ring_src is not None:
+                        self._ring_src.gain.value = 0.0
+                    self._src.panning_scalar.value = clamped_pan
+                    self._src.gain.value = clamped_gain
+                    self._gen.pitch_bend.value = clamped_bend
             except Exception as exc:
                 self.error = type(exc).__name__
 
     def silence(self) -> None:
         with self._lock:
-            if self._closed or self._src is None:
+            if self._closed:
                 return
-            try:
-                self._src.gain.value = 0.0
-            except Exception:
-                pass
+            if self._src is not None:
+                try:
+                    self._src.gain.value = 0.0
+                except Exception:
+                    pass
+            if self._ring_src is not None:
+                try:
+                    self._ring_src.gain.value = 0.0
+                except Exception:
+                    pass
 
     def play_lock_chime(self) -> None:
         with self._lock:
@@ -414,6 +457,22 @@ class DssAudioBackend:
                 gen.buffer.value = self._chime_buf
                 src.add_generator(gen)
                 self._oneshots.append((time.monotonic() + 0.65, src, gen))
+            except Exception as exc:
+                self.error = type(exc).__name__
+
+    def play_entry_pip(self) -> None:
+        with self._lock:
+            if self._closed or self.error is not None:
+                return
+            try:
+                self._open_locked()
+                self._reap_oneshots_locked(time.monotonic())
+                src = self._sy.ScalarPannedSource(self._ctx, panning_scalar=0.0)
+                src.gain.value = DSS_ENTRY_PIP_GAIN
+                gen = self._sy.BufferGenerator(self._ctx)
+                gen.buffer.value = self._entry_buf
+                src.add_generator(gen)
+                self._oneshots.append((time.monotonic() + 0.25, src, gen))
             except Exception as exc:
                 self.error = type(exc).__name__
 
@@ -437,7 +496,19 @@ class DssAudioBackend:
                         self._src.remove_generator(self._gen)
                 except Exception:
                     pass
-            for obj in (self._gen, self._src, self._aim_buf, self._chime_buf):
+            if self._ring_src is not None:
+                try:
+                    self._ring_src.gain.value = 0.0
+                    if self._ring_gen is not None:
+                        self._ring_src.remove_generator(self._ring_gen)
+                except Exception:
+                    pass
+            for obj in (
+                self._gen, self._src,
+                self._ring_gen, self._ring_src,
+                self._aim_buf, self._ring_buf,
+                self._chime_buf, self._entry_buf,
+            ):
                 if obj is not None:
                     try:
                         obj.dec_ref()
@@ -445,8 +516,12 @@ class DssAudioBackend:
                         pass
             self._gen = None
             self._src = None
+            self._ring_gen = None
+            self._ring_src = None
             self._aim_buf = None
+            self._ring_buf = None
             self._chime_buf = None
+            self._entry_buf = None
             self._ctx = None
             self._sy = None
             release_synthizer_context()
