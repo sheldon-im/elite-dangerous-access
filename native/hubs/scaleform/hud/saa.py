@@ -182,6 +182,42 @@ def interpolate_incidence_deg(
     return round(min(180.0, prev_deg), 2)
 
 
+def extrapolate_incidence_deg(
+    dist_px: float,
+    ticks: tuple[tuple[float, float], ...],
+) -> float | None:
+    """Like ``interpolate_incidence_deg``, but extrapolates linearly past the outer tick."""
+    if isinstance(dist_px, bool) or not isinstance(dist_px, (int, float)) or not math.isfinite(dist_px):
+        return None
+    d = abs(float(dist_px))
+    if d == 0.0:
+        return 0.0
+    pts = _normalize_ticks(ticks)
+    if not pts:
+        return None
+    prev_deg, prev_d = 0.0, 0.0
+    for deg, tick_d in pts:
+        if d <= tick_d:
+            span = tick_d - prev_d
+            if span <= 1e-9:
+                return deg
+            ratio = (d - prev_d) / span
+            return round(prev_deg + ratio * (deg - prev_deg), 2)
+        prev_deg, prev_d = deg, tick_d
+    # Extrapolate using the outermost segment slope so outer-ring steering never freezes at 180 deg.
+    if len(pts) >= 2:
+        p0_deg, p0_d = pts[-2]
+        p1_deg, p1_d = pts[-1]
+    else:
+        p0_deg, p0_d = 0.0, 0.0
+        p1_deg, p1_d = pts[-1]
+    span = p1_d - p0_d
+    if span <= 1e-9:
+        return round(min(360.0, p1_deg), 2)
+    slope = (p1_deg - p0_deg) / span
+    return round(min(360.0, p1_deg + (d - p1_d) * slope), 2)
+
+
 def interpolate_angle_to_px(
     angle_deg: float,
     ticks: tuple[tuple[float, float], ...],
@@ -707,6 +743,7 @@ __all__ = [
     'SaaHudSnapshot',
     'classify_saa_angle_text',
     'classify_saa_status_text',
+    'extrapolate_incidence_deg',
     'interpolate_angle_to_px',
     'interpolate_incidence_deg',
     'read_saa_hud',
