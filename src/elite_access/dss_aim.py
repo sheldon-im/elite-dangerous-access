@@ -193,6 +193,21 @@ def _format_side_label(side: str) -> str:
     return pick('면 미확인', 'Side unknown')
 
 
+def _format_direction_words(err_right: float, err_up: float) -> str:
+    """Decompose a (right, up) steering vector into concise KO/EN words."""
+    parts: list[str] = []
+    abs_r, abs_u = abs(err_right), abs(err_up)
+    dom = max(abs_r, abs_u)
+    if dom <= 1e-6:
+        return pick('중앙', 'center')
+    # Suppress minor orthogonal drift below 20% of the dominant axis so speech stays concise.
+    if abs_r >= dom * 0.2:
+        parts.append(pick('오른쪽', 'right') if err_right > 0 else pick('왼쪽', 'left'))
+    if abs_u >= dom * 0.2:
+        parts.append(pick('위', 'up') if err_up > 0 else pick('아래', 'down'))
+    return ' '.join(parts) if parts else pick('중앙', 'center')
+
+
 def _format_steering_text(
     err_right: float,
     err_up: float,
@@ -211,21 +226,12 @@ def _format_steering_text(
     if mag <= 1e-6:
         base = pick('거의 중앙', 'almost centred')
         return t('고리 위, {dir}', 'Over ring, {dir}', dir=base) if over_ring else base
-    parts: list[str] = []
+    direction = _format_direction_words(err_right, err_up)
     if is_miss:
-        parts.append(pick('빗나감', 'Miss'))
-    # Decompose screen-space steering vector into crisp directional components.
-    # Suppress minor orthogonal drift below 20% of the dominant axis so speech stays concise.
-    abs_r, abs_u = abs(err_right), abs(err_up)
-    dom = max(abs_r, abs_u)
-    if abs_r >= dom * 0.2:
-        parts.append(pick('오른쪽', 'right') if err_right > 0 else pick('왼쪽', 'left'))
-    if abs_u >= dom * 0.2:
-        parts.append(pick('위', 'up') if err_up > 0 else pick('아래', 'down'))
+        direction = f"{pick('빗나감', 'Miss')} {direction}"
     deg_val = round(off_axis_deg, 1 if off_axis_deg < 5.0 else None)
     if isinstance(deg_val, float) and deg_val.is_integer():
         deg_val = int(deg_val)
-    direction = ' '.join(parts) if parts else pick('중앙', 'center')
     text = t('{dir} {deg}도', '{dir} {deg} degrees', dir=direction, deg=deg_val) if off_axis_deg > 0.0 else direction
     if over_ring:
         return t('고리 위, {dir}', 'Over ring, {dir}', dir=text)
@@ -297,7 +303,31 @@ def compute_dss_aim_error(
         )
 
     # Branch B: crossing a ring in planet-priority mode without a visible dot.
+    # Per Reticle.setTargetData bytecode, direction.rotation (screen_ang) still points
+    # from the crosshair (0, 0) toward the planet center (0=up, 90=right, 180=down, 270=left).
     if ring_hit and prefer_planet and not has_dot:
+        if screen_ang is not None:
+            rad = math.radians(screen_ang)
+            err_right = math.sin(rad)
+            err_up = math.cos(rad)
+            pan = max(-1.0, min(1.0, err_right))
+            elev_deg = math.degrees(math.atan2(err_up, max(abs(err_right), 1e-6)))
+            pitch_bend = _elevation_pitch_bend(elev_deg)
+            dir_words = _format_direction_words(err_right, err_up)
+            return DssSessionAim(
+                off_axis_deg=180.0,
+                err_right_px=round(err_right, 4),
+                err_up_px=round(err_up, 4),
+                cur_incidence_deg=None,
+                cur_screen_angle_deg=screen_ang,
+                is_ring=True,
+                is_miss=False,
+                locked=False,
+                pan=round(pan, 4),
+                pitch_bend=round(pitch_bend, 4),
+                gain=DSS_AIM_MAX_GAIN,
+                direction_text=t('고리 위, {dir} 방향', 'Over ring, steer {dir}', dir=dir_words),
+            )
         return DssSessionAim(
             off_axis_deg=180.0,
             err_right_px=0.0,
@@ -313,8 +343,30 @@ def compute_dss_aim_error(
             direction_text=pick('고리 위, 행성 쪽으로 이동하세요', 'Over ring, aim toward planet'),
         )
 
-    # Branch C: explicit miss without a visible dot.
+    # Branch C: explicit miss without a visible dot (use direction arrow when available).
     if is_miss and not has_dot:
+        if screen_ang is not None:
+            rad = math.radians(screen_ang)
+            err_right = math.sin(rad)
+            err_up = math.cos(rad)
+            pan = max(-1.0, min(1.0, err_right))
+            elev_deg = math.degrees(math.atan2(err_up, max(abs(err_right), 1e-6)))
+            pitch_bend = _elevation_pitch_bend(elev_deg)
+            dir_words = _format_direction_words(err_right, err_up)
+            return DssSessionAim(
+                off_axis_deg=180.0,
+                err_right_px=round(err_right, 4),
+                err_up_px=round(err_up, 4),
+                cur_incidence_deg=None,
+                cur_screen_angle_deg=screen_ang,
+                is_ring=False,
+                is_miss=True,
+                locked=False,
+                pan=round(pan, 4),
+                pitch_bend=round(pitch_bend, 4),
+                gain=DSS_AIM_MAX_GAIN,
+                direction_text=t('빗나감, {dir} 방향', 'Miss, steer {dir}', dir=dir_words),
+            )
         return DssSessionAim(
             off_axis_deg=180.0,
             err_right_px=0.0,
@@ -335,6 +387,9 @@ def compute_dss_aim_error(
         return None
 
     # Branch E: visible finite dot.
+    # Verified Reticle.setTargetData convention (Flash +X right, +Y down):
+    # crosshair is at (0, 0), and targetDot (dot_x, dot_y) is the PLANET CENTER
+    # relative to the crosshair.
     dot_x = float(dot_x)
     dot_y = float(dot_y)
     if dot_dist is None:
@@ -350,32 +405,41 @@ def compute_dss_aim_error(
     if cur_inc is None:
         cur_inc = interpolate_incidence_deg(dot_dist, ticks)
 
-    cur_ang = screen_ang
-    if cur_ang is None and dot_dist > 1e-6:
-        cur_ang = math.degrees(math.atan2(dot_x, -dot_y)) % 360.0
+    cur_planet_ang = screen_ang
+    if cur_planet_ang is None and dot_dist > 1e-6:
+        cur_planet_ang = math.degrees(math.atan2(dot_x, -dot_y)) % 360.0
 
-    # Steer to center (0, 0) only on miss, ring-lock mode, or center target.
+    # Crosshair polar angle on the planet sphere is opposite the planet center direction.
+    if cur_planet_ang is not None:
+        aim_ang: float | None = (cur_planet_ang + 180.0) % 360.0
+    elif cur_inc == 0.0:
+        aim_ang = 0.0
+    else:
+        aim_ang = None
+
+    # Target offset (ox, oy) relative to planet center in Flash coords (+X right, +Y down).
     if is_miss or ring_lock_mode or target.incidence_deg <= 0.0:
-        tx, ty = 0.0, 0.0
+        ox, oy = 0.0, 0.0
         tgt_inc, tgt_ang = 0.0, 0.0
     else:
         tgt_px = interpolate_angle_to_px(target.incidence_deg, ticks)
         if tgt_px is None:
-            tx, ty = 0.0, 0.0
+            ox, oy = 0.0, 0.0
             tgt_inc, tgt_ang = 0.0, 0.0
         else:
             rad = math.radians(target.screen_angle_deg)
-            tx = math.sin(rad) * tgt_px
-            ty = -math.cos(rad) * tgt_px
+            ox = math.sin(rad) * tgt_px
+            oy = -math.cos(rad) * tgt_px
             tgt_inc, tgt_ang = target.incidence_deg, target.screen_angle_deg
 
-    # Flash +X is right, +Y is down -> steering up is (dot_y - ty).
-    err_right = tx - dot_x
-    err_up = dot_y - ty
+    # Target position relative to crosshair (0, 0) in Flash coords is (dot_x + ox, dot_y + oy).
+    # Convert to (right, up) steering vector.
+    err_right = dot_x + ox
+    err_up = -(dot_y + oy)
     err_mag = math.hypot(err_right, err_up)
 
-    if cur_inc is not None and cur_ang is not None:
-        off_axis_deg = _great_circle_deg(cur_inc, cur_ang, tgt_inc, tgt_ang)
+    if cur_inc is not None and aim_ang is not None:
+        off_axis_deg = _great_circle_deg(cur_inc, aim_ang, tgt_inc, tgt_ang)
     elif ticks:
         est = interpolate_incidence_deg(err_mag, ticks)
         off_axis_deg = est if est is not None else 0.0
@@ -418,7 +482,7 @@ def compute_dss_aim_error(
         err_right_px=round(err_right, 2),
         err_up_px=round(err_up, 2),
         cur_incidence_deg=cur_inc,
-        cur_screen_angle_deg=cur_ang,
+        cur_screen_angle_deg=cur_planet_ang,
         is_ring=is_ring_out,
         is_miss=is_miss,
         locked=locked,

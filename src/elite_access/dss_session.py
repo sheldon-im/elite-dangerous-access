@@ -141,14 +141,7 @@ class DssSessionGuide:
 
     def _prefer_planet_mode(self, eff_target: int | None = None, body_name: str | None = None) -> bool:
         eff = eff_target if (type(eff_target) is int and eff_target > 0) else self._efficiency_target
-        if not (type(eff) is int and eff > 0):
-            return False
-        return bool(
-            self._mapped_rings_for_body(body_name)
-            or self._pattern_idx > 0
-            or (type(self._num_impacts) is int and self._num_impacts > 0)
-            or self._coverage_pct > 0
-        )
+        return bool(type(eff) is int and eff > 0)
 
     def _reset_for_body(self, *, body_id: int | None, body_name: str | None, eff_target: int | None) -> None:
         self._body_id = body_id

@@ -77,7 +77,9 @@ class DssSessionTests(unittest.TestCase):
         self.assertEqual(len(build_probe_pattern(None)), 7)
 
     def test_aim_error_matches_flash_y_down_convention(self) -> None:
-        # Live-verified dot (-317.15, +403.0) is down-left of center; steering to center is RIGHT + UP.
+        # Proven Reticle.setTargetData convention (Flash +X right, +Y down):
+        # crosshair is at (0, 0) and targetDot is the PLANET CENTER relative to crosshair.
+        # So dot (-317.15, +403.0) means planet center is DOWN-LEFT -> steer LEFT + DOWN.
         hud = SaaHudSnapshot(
             active=True,
             target_dot_visible=True,
@@ -90,11 +92,47 @@ class DssSessionTests(unittest.TestCase):
         center = ProbePatternTarget('앞면 중앙', 'front center', 0.0, 0.0, 'front')
         aim = compute_dss_aim_error(hud, center)
         self.assertIsNotNone(aim)
-        self.assertGreater(aim.err_right_px, 0.0)
-        self.assertGreater(aim.err_up_px, 0.0)
-        self.assertGreater(aim.pan, 0.0)
-        self.assertGreater(aim.pitch_bend, 1.0)
+        self.assertLess(aim.err_right_px, 0.0)
+        self.assertLess(aim.err_up_px, 0.0)
+        self.assertLess(aim.pan, 0.0)
+        self.assertLess(aim.pitch_bend, 1.0)
         self.assertFalse(aim.locked)
+
+        # Off-center target (top 75 deg): from planet center (0, 0), steer UP.
+        top_75 = ProbePatternTarget('상단 75도', 'top 75 degrees', 0.0, 75.0, 'front')
+        hud_center = SaaHudSnapshot(
+            active=True,
+            angle_kind='angle',
+            angle_deg=0.0,
+            target_dot_visible=True,
+            target_dot_x_px=0.0,
+            target_dot_y_px=0.0,
+            target_dot_dist_px=0.0,
+            tick_distances_px=LIVE_TICKS,
+        )
+        aim_up = compute_dss_aim_error(hud_center, top_75)
+        self.assertIsNotNone(aim_up)
+        self.assertGreater(aim_up.err_up_px, 0.0)
+        self.assertGreater(aim_up.pitch_bend, 1.0)
+        self.assertFalse(aim_up.locked)
+
+        # When crosshair reaches top 75 deg, planet center shifts DOWN to (0, +tgt_px), screenAngle=180.
+        tgt_px = (1215.65 + 1575.6) / 2.0
+        hud_on_top_75 = SaaHudSnapshot(
+            active=True,
+            angle_kind='angle',
+            angle_deg=75.0,
+            screen_angle_deg=180.0,
+            target_dot_visible=True,
+            target_dot_x_px=0.0,
+            target_dot_y_px=tgt_px,
+            target_dot_dist_px=tgt_px,
+            tick_distances_px=LIVE_TICKS,
+        )
+        aim_locked = compute_dss_aim_error(hud_on_top_75, top_75)
+        self.assertIsNotNone(aim_locked)
+        self.assertAlmostEqual(aim_locked.off_axis_deg, 0.0, places=2)
+        self.assertTrue(aim_locked.locked)
 
     def test_lock_hysteresis_and_ring_and_miss(self) -> None:
         center = ProbePatternTarget('앞면 중앙', 'front center', 0.0, 0.0, 'front')
@@ -120,7 +158,7 @@ class DssSessionTests(unittest.TestCase):
         self.assertTrue(ring_aim.locked)
         self.assertTrue(ring_aim.is_ring)
 
-        # Miss never locks
+        # Miss never locks; planet center at +1200 px (RIGHT) -> pan > 0.
         hud_miss = SaaHudSnapshot(
             active=True,
             angle_kind='miss',
@@ -133,7 +171,44 @@ class DssSessionTests(unittest.TestCase):
         miss_aim = compute_dss_aim_error(hud_miss, center)
         self.assertTrue(miss_aim.is_miss)
         self.assertFalse(miss_aim.locked)
-        self.assertLess(miss_aim.pan, 0.0)
+        self.assertGreater(miss_aim.pan, 0.0)
+
+        # Hidden-dot miss uses direction.rotation (screen_angle_deg=135 -> down-right).
+        for lang, expected in (('ko', '오른쪽 아래'), ('en', 'right down')):
+            i18n.set_language(lang)
+            hud_miss_arrow = SaaHudSnapshot(
+                active=True,
+                angle_kind='miss',
+                target_dot_visible=False,
+                screen_angle_deg=135.0,
+            )
+            arrow_aim = compute_dss_aim_error(hud_miss_arrow, center)
+            self.assertIsNotNone(arrow_aim)
+            self.assertTrue(arrow_aim.is_miss)
+            self.assertFalse(arrow_aim.locked)
+            self.assertGreater(arrow_aim.pan, 0.0)
+            self.assertLess(arrow_aim.pitch_bend, 1.0)
+            self.assertGreater(arrow_aim.gain, 0.0)
+            self.assertIn(expected, arrow_aim.direction_text)
+
+        # Hidden-dot ring hit in planet-first mode guides via direction arrow (225 -> down-left).
+        for lang, prefix, dir_word in (('ko', '고리 위', '왼쪽 아래'), ('en', 'Over ring', 'left down')):
+            i18n.set_language(lang)
+            hud_ring_arrow = SaaHudSnapshot(
+                active=True,
+                angle_kind='ring',
+                target_dot_visible=False,
+                screen_angle_deg=225.0,
+            )
+            r_arrow = compute_dss_aim_error(hud_ring_arrow, center, is_ring=True, prefer_planet=True)
+            self.assertIsNotNone(r_arrow)
+            self.assertTrue(r_arrow.is_ring)
+            self.assertFalse(r_arrow.locked)
+            self.assertLess(r_arrow.pan, 0.0)
+            self.assertLess(r_arrow.pitch_bend, 1.0)
+            self.assertGreater(r_arrow.gain, 0.0)
+            self.assertIn(prefix, r_arrow.direction_text)
+            self.assertIn(dir_word, r_arrow.direction_text)
 
     def test_session_lifecycle_events_in_both_languages(self) -> None:
         for lang in ('ko', 'en'):
@@ -339,6 +414,7 @@ class DssSessionTests(unittest.TestCase):
                 guide = DssSessionGuide(audio=audio, clock=clock)
 
                 # 10 Hz replay: enter 21 Eridani ABCD 2 aiming at its ring.
+                # Planet-first default (efficiency_target=22) must NOT emit a fake ring lock chime.
                 nat_ring = DssNativeSnapshot(
                     target_body_id=396316851128177346,
                     remaining_probes=3,
@@ -357,11 +433,29 @@ class DssSessionTests(unittest.TestCase):
                     num_impacts=0,
                     planet_side='front',
                     angle_kind='ring',
+                    screen_angle_deg=90.0,
                 )
                 ev0 = dict(guide.update(nat_ring, hud_ring))
                 self.assertIn('dss:enter', ev0)
                 self.assertIn('22', ev0['dss:enter'])
-                self.assertIn('dss:locked', ev0)
+                self.assertNotIn('dss:locked', ev0)
+                self.assertFalse(guide.state()['locked'])
+                self.assertTrue(guide.state()['prefer_planet'])
+                self.assertTrue(audio.aims)
+                self.assertGreater(audio.aims[-1][0], 0.0)
+
+                # Pure ring target (efficiency_target=0) still emits ring lock cue.
+                pure_ring_guide = DssSessionGuide(audio=_FakeAudio(), clock=_FakeClock(10.0))
+                ev_pure = dict(pure_ring_guide.update(
+                    nat_ring,
+                    SaaHudSnapshot(
+                        active=True, target_name='21 Eridani ABCD 2 B Ring',
+                        remaining_probes=3, total_probes=3, efficiency_target=0,
+                        planet_side='front', angle_kind='ring',
+                    ),
+                ))
+                self.assertIn('dss:locked', ev_pure)
+                self.assertTrue(pure_ring_guide.state()['locked'])
 
                 # Launch 1 probe at ring -> Journal SAAScanComplete arrives for B Ring.
                 clock.now += 0.1
