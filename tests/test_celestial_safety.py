@@ -1749,6 +1749,308 @@ class CelestialSafetyTests(unittest.TestCase):
         self.assertTrue(dec_imp.detour_active)
         self.assertTrue(dec_imp.override_beacon_target)
 
+    def test_20_scooping_preserves_star_detour_emergency_override_and_non_landable_planet(self) -> None:
+        nav_jump = _mk_nav(
+            locked_id=201,
+            name='Nahuatl',
+            type_code=LT_TYPE_NEARBY_SYSTEM,
+            body_id=0,
+            system_address=_SYS_B,
+        )
+        star_ahead = _mk_sphere(
+            -math.sin(math.radians(22.0)), 0.0, math.cos(math.radians(22.0)),
+            radius=math.sin(math.radians(17.5)),
+            body_class='star',
+            is_danger_rgba=False,
+            is_hazard=True,
+        )
+        star_behind = _mk_sphere(
+            0.0, 0.0, -1.0,
+            radius=0.25,
+            body_class='star',
+            is_danger_rgba=False,
+            is_hazard=True,
+        )
+        star_danger_close = _mk_sphere(
+            -math.sin(math.radians(24.0)), 0.0, math.cos(math.radians(24.0)),
+            radius=math.sin(math.radians(19.9)),
+            body_class='star',
+            is_danger_rgba=True,
+            is_hazard=True,
+        )
+        cmp_ahead = _mk_compass(0.0, 0.0, 1.0)
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                # 1. Active star detour is preserved when ScoopingFuel=True (no false path_clear).
+                b = CelestialSituationBuilder()
+                a = CelestialSafetyArbiter()
+                sit_enter, dec_enter = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=1.0,
+                        supercruise=True,
+                        post_jump_arrival_active=True,
+                        beacon_active=True,
+                        heat_pct=46.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_jump,
+                        radar_snap=_mk_radar(star_ahead),
+                        compass_snap=cmp_ahead,
+                    ),
+                    builder=b,
+                    arbiter=a,
+                )
+                self.assertTrue(dec_enter.detour_active)
+
+                sit_sc, dec_sc = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=1.2,
+                        supercruise=True,
+                        fuel_scooping=True,
+                        fuel_pct=85.0,
+                        beacon_active=True,
+                        heat_pct=39.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_jump,
+                        radar_snap=_mk_radar(star_ahead),
+                        compass_snap=cmp_ahead,
+                    ),
+                    builder=b,
+                    arbiter=a,
+                )
+                self.assertEqual(sit_sc.phase, FlightPhase.SUPERCRUISE_SCOOPING)
+                self.assertTrue(dec_sc.detour_active)
+                self.assertTrue(dec_sc.override_beacon_target)
+                self.assertTrue(dec_sc.audio_cue_active)
+                self.assertFalse(dec_sc.detour_exited)
+                self.assertFalse(dec_sc.detour_cleared_geometrically)
+
+                # Once star clears for >= 1.5s, detour exits cleanly with geometric clear and path_clear speech.
+                star_clear = _mk_sphere(
+                    math.sin(math.radians(45.0)), 0.0, math.cos(math.radians(45.0)),
+                    radius=math.sin(math.radians(17.5)),
+                    body_class='star',
+                    is_danger_rgba=False,
+                    is_hazard=True,
+                )
+                sit_clr_hold, dec_clr_hold = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=2.0,
+                        supercruise=True,
+                        fuel_scooping=False,
+                        fuel_pct=86.0,
+                        beacon_active=True,
+                        heat_pct=38.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_jump,
+                        radar_snap=_mk_radar(star_clear),
+                        compass_snap=cmp_ahead,
+                    ),
+                    builder=b,
+                    arbiter=a,
+                )
+                self.assertTrue(dec_clr_hold.detour_active)
+                self.assertFalse(dec_clr_hold.detour_exited)
+                _sit_clr, dec_clr = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=3.6,
+                        supercruise=True,
+                        fuel_scooping=False,
+                        fuel_pct=86.0,
+                        beacon_active=True,
+                        heat_pct=38.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_jump,
+                        radar_snap=_mk_radar(star_clear),
+                        compass_snap=cmp_ahead,
+                    ),
+                    builder=b,
+                    arbiter=a,
+                )
+                self.assertFalse(dec_clr.detour_active)
+                self.assertTrue(dec_clr.detour_exited)
+                self.assertTrue(dec_clr.detour_cleared_geometrically)
+                self.assertEqual(dec_clr.speech_event, 'path_clear')
+
+                # Also verify moving star directly behind marks detour_cleared_geometrically=True (for path-clear chime).
+                b_bh = CelestialSituationBuilder()
+                a_bh = CelestialSafetyArbiter()
+                self._eval_one(
+                    SafetySituationInput(
+                        now_mono=1.0,
+                        supercruise=True,
+                        beacon_active=True,
+                        heat_pct=40.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_jump,
+                        radar_snap=_mk_radar(star_ahead),
+                        compass_snap=cmp_ahead,
+                    ),
+                    builder=b_bh,
+                    arbiter=a_bh,
+                )
+                _sit_bh, dec_bh = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=2.0,
+                        supercruise=True,
+                        beacon_active=True,
+                        heat_pct=38.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_jump,
+                        radar_snap=_mk_radar(star_behind),
+                        compass_snap=cmp_ahead,
+                    ),
+                    builder=b_bh,
+                    arbiter=a_bh,
+                )
+                self.assertFalse(dec_bh.detour_active)
+                self.assertTrue(dec_bh.detour_exited)
+                self.assertTrue(dec_bh.detour_cleared_geometrically)
+
+                # 2. Tier 3 emergency during SUPERCRUISE_SCOOPING activates detour & beacon override.
+                b_em = CelestialSituationBuilder()
+                a_em = CelestialSafetyArbiter()
+                sit_em, dec_em = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=5.0,
+                        supercruise=True,
+                        fuel_scooping=True,
+                        fuel_pct=85.0,
+                        beacon_active=True,
+                        heat_pct=55.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_jump,
+                        radar_snap=_mk_radar(star_danger_close),
+                        compass_snap=cmp_ahead,
+                    ),
+                    builder=b_em,
+                    arbiter=a_em,
+                )
+                self.assertEqual(sit_em.phase, FlightPhase.SUPERCRUISE_SCOOPING)
+                self.assertEqual(dec_em.tier, SafetyTier.EMERGENCY)
+                self.assertEqual(dec_em.reason, 'star_exclusion_imminent')
+                self.assertTrue(dec_em.detour_active)
+                self.assertTrue(dec_em.override_beacon_target)
+                self.assertTrue(dec_em.audio_cue_active)
+                sol_em = build_solution_from_safety_decision(
+                    EnhancedBeaconRouter(),
+                    compass_snap=cmp_ahead,
+                    base_goal=(0.0, 1.0, 0.0),
+                    has_dest=True,
+                    colliders=[],
+                    safety_decision=dec_em,
+                    safety_situation=sit_em,
+                    lookahead_scale=1.0,
+                    has_native_tele=False,
+                    safe_disengage_now=False,
+                    speed_too_fast_now=False,
+                    nav_dist_now=None,
+                    nav_eta_now=None,
+                    heat_pct=55.0,
+                    recent_jump_arrival=False,
+                    now=5.0,
+                )
+                self.assertTrue(sol_em.detour_active)
+
+                # 3. Non-geometric exit (manual yield / SCA) never sets detour_cleared_geometrically.
+                b_ng = CelestialSituationBuilder()
+                a_ng = CelestialSafetyArbiter()
+                self._eval_one(
+                    SafetySituationInput(
+                        now_mono=1.0,
+                        supercruise=True,
+                        beacon_active=True,
+                        heat_pct=40.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_jump,
+                        radar_snap=_mk_radar(star_ahead),
+                        compass_snap=cmp_ahead,
+                    ),
+                    builder=b_ng,
+                    arbiter=a_ng,
+                )
+                sit_sca, dec_sca = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=1.2,
+                        supercruise=True,
+                        sca_active=True,
+                        beacon_active=True,
+                        heat_pct=40.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_jump,
+                        radar_snap=_mk_radar(star_ahead),
+                        compass_snap=cmp_ahead,
+                    ),
+                    builder=b_ng,
+                    arbiter=a_ng,
+                )
+                self.assertTrue(dec_sca.detour_exited)
+                self.assertFalse(dec_sca.detour_cleared_geometrically)
+                sol_sca = build_solution_from_safety_decision(
+                    EnhancedBeaconRouter(),
+                    compass_snap=cmp_ahead,
+                    base_goal=(0.0, 1.0, 0.0),
+                    has_dest=True,
+                    colliders=[],
+                    safety_decision=dec_sca,
+                    safety_situation=sit_sca,
+                    lookahead_scale=1.0,
+                    has_native_tele=False,
+                    safe_disengage_now=False,
+                    speed_too_fast_now=False,
+                    nav_dist_now=None,
+                    nav_eta_now=None,
+                    heat_pct=40.0,
+                    recent_jump_arrival=False,
+                    now=1.2,
+                )
+                self.assertFalse(sol_sca.path_just_cleared)
+
+                # 4. Non-landable planet target (LT_TYPE_PLANET) is intended body directly ahead,
+                #    but a star blocking that same target still triggers star detour.
+                nav_planet = _mk_nav(
+                    locked_id=202,
+                    name='ICZ AV-X b1-4 3',
+                    type_code=LT_TYPE_PLANET,
+                    body_id=10,
+                    system_address=_SYS_A,
+                )
+                planet_ahead = _mk_sphere(
+                    math.sin(math.radians(4.5)), 0.0, math.cos(math.radians(4.5)),
+                    radius=0.0,
+                    body_class='planet',
+                    is_danger_rgba=False,
+                )
+                sit_pl, dec_pl = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=10.0,
+                        supercruise=True,
+                        beacon_active=True,
+                        heat_pct=21.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_planet,
+                        radar_snap=_mk_radar(planet_ahead),
+                        compass_snap=cmp_ahead,
+                    )
+                )
+                self.assertTrue(sit_pl.is_intended_body)
+                self.assertFalse(dec_pl.detour_active)
+
+                sit_st, dec_st = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=10.5,
+                        supercruise=True,
+                        beacon_active=True,
+                        heat_pct=40.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_planet,
+                        radar_snap=_mk_radar(star_ahead),
+                        compass_snap=cmp_ahead,
+                    )
+                )
+                self.assertFalse(sit_st.is_intended_body)
+                self.assertTrue(dec_st.detour_active)
+
 
 if __name__ == '__main__':
     unittest.main()

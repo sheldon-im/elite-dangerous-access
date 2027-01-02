@@ -6,6 +6,7 @@ from typing import Any
 
 from native.core.location_types import (
     LT_TYPE_NEARBY_SYSTEM,
+    LT_TYPE_PLANET,
     LT_TYPE_STAR,
     is_orbital_station_target_type,
     is_ring_or_res_target_type,
@@ -457,6 +458,15 @@ class CelestialSituationBuilder:
             )
         )
 
+        is_non_landable_planet_target = bool(
+            target_type_code == LT_TYPE_PLANET
+            or (target_type_code is None and target_type_name.casefold() == 'planet_non_landable')
+        )
+        threat_name_cf = threat_m['body_name'].casefold() if (threat_m is not None and threat_m.get('body_name')) else ''
+        target_name_cf = target_name.casefold()
+        threat_matches_target_name = bool(threat_name_cf and target_name_cf and threat_name_cf == target_name_cf)
+        threat_conflicts_target_name = bool(threat_name_cf and target_name_cf and threat_name_cf != target_name_cf)
+
         is_intended_body = False
         if target_intent == TargetIntent.SURFACE_LANDING and threat_body_class != 'star':
             if bid_match or token_match:
@@ -478,6 +488,18 @@ class CelestialSituationBuilder:
                     is_intended_body = True
         elif target_intent in (TargetIntent.RING_OR_RES_DROP, TargetIntent.ORBITAL_STATION_APPROACH):
             if (
+                threat_present
+                and threat_body_class in ('planet', 'moon')
+                and not threat_is_danger_rgba
+                and in_cone
+                and not inp.target_obscured
+                and not inp.impact_warning
+            ):
+                is_intended_body = True
+        elif is_non_landable_planet_target and threat_body_class != 'star' and not threat_conflicts_target_name:
+            if (bid_match or token_match or threat_matches_target_name) and not inp.target_obscured and not inp.impact_warning:
+                is_intended_body = True
+            elif (
                 threat_present
                 and threat_body_class in ('planet', 'moon')
                 and not threat_is_danger_rgba

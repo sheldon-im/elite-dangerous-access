@@ -429,7 +429,21 @@ class CelestialSafetyArbiter:
         policy_allows_detour = (cfg.beacon_detour_policy == 'auto') or (
             cfg.beacon_detour_policy == 'emergency_only' and thermal_tier == SafetyTier.EMERGENCY
         )
-        phase_allows_detour = phase in (FlightPhase.SUPERCRUISE_CRUISE, FlightPhase.POST_JUMP_ARRIVAL)
+        scooping_preserves_detour = bool(
+            phase == FlightPhase.SUPERCRUISE_SCOOPING
+            and (
+                thermal_tier == SafetyTier.EMERGENCY
+                or (
+                    self._detour_active
+                    and situation.threat_body_class == 'star'
+                    and not situation.is_intended_body
+                )
+            )
+        )
+        phase_allows_detour = bool(
+            phase in (FlightPhase.SUPERCRUISE_CRUISE, FlightPhase.POST_JUMP_ARRIVAL)
+            or scooping_preserves_detour
+        )
         intent_blocks_detour = bool(
             situation.is_intended_body
             and not (
@@ -495,6 +509,21 @@ class CelestialSafetyArbiter:
                     geometric_exit = True
             else:
                 self._detour_clear_since_mono = None
+
+        detour_cleared_geometrically = bool(
+            geometric_exit
+            or (
+                detour_exited
+                and mode_allows_detour
+                and policy_allows_detour
+                and phase_allows_detour
+                and situation.beacon_active
+                and not situation.docking_released
+                and not intent_blocks_detour
+                and not self._manual_yielded
+                and (not situation.threat_present or not situation.threat_in_front)
+            )
+        )
 
         detour_local_ruf: tuple[float, float, float] | None = None
         detour_code: str | None = None
@@ -572,6 +601,7 @@ class CelestialSafetyArbiter:
             detour_active=self._detour_active,
             detour_entered=detour_entered,
             detour_exited=detour_exited,
+            detour_cleared_geometrically=detour_cleared_geometrically,
             detour_local_ruf=detour_local_ruf,
             detour_direction_code=detour_code,
             detour_slew_converged=detour_slew_converged,
