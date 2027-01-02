@@ -1772,7 +1772,7 @@ class CelestialSafetyRuntimeTests(unittest.TestCase):
                 self.assertIsNot(synced_off, fresh_ship)
 
     def test_body_self_normal_space_silences_beacon_align_and_countdown_ko_en(self):
-        from native.core.location_types import LT_TYPE_PLANET, LT_TYPE_SURFACE_SETTLEMENT
+        from native.core.location_types import LT_TYPE_LANDABLE_PLANET, LT_TYPE_SURFACE_SETTLEMENT
 
         cmp_down = CompassSnapshot(
             active=True,
@@ -1829,7 +1829,7 @@ class CelestialSafetyRuntimeTests(unittest.TestCase):
                 rt_body._latest_ship_state_snapshot = lambda: SimpleNamespace(
                     physics=None,
                     nav_target=ShipNavTargetView(
-                        target_type_code=LT_TYPE_PLANET,
+                        target_type_code=LT_TYPE_LANDABLE_PLANET,
                         target_type_name='planet',
                         target_name='21 Eridani ABCD 4 a',
                         body_address=(28 << 55) | 83919573698,
@@ -1878,7 +1878,7 @@ class CelestialSafetyRuntimeTests(unittest.TestCase):
                 rt_sc._latest_ship_state_snapshot = lambda: SimpleNamespace(
                     physics=None,
                     nav_target=ShipNavTargetView(
-                        target_type_code=LT_TYPE_PLANET,
+                        target_type_code=LT_TYPE_LANDABLE_PLANET,
                         target_type_name='planet',
                         target_name='21 Eridani ABCD 4 a',
                         body_address=(28 << 55) | 83919573698,

@@ -2125,10 +2125,29 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
 
     def test_is_body_self_target_helper(self):
         from elite_access.planetary_monitor import is_body_self_target
-        from native.core.location_types import LT_TYPE_PLANET, LT_TYPE_SURFACE_SETTLEMENT
+        from native.core.location_types import (
+            LT_TYPE_LANDABLE_PLANET,
+            LT_TYPE_PLANET,
+            LT_TYPE_SURFACE_PORT,
+            LT_TYPE_SURFACE_SETTLEMENT,
+        )
 
         self.assertTrue(is_body_self_target(body_name='21 Eridani ABCD 4 a', destination_name='21 Eridani ABCD 4 a'))
         self.assertTrue(is_body_self_target(body_name='Dromi 3 a', hud_target_name='  dromi 3 a  '))
+        # Live landable moons report LT_TYPE_LANDABLE_PLANET (2) and MUST be treated as body-self.
+        self.assertTrue(is_body_self_target(
+            body_name='21 Eridani ABCD 2 a',
+            destination_name='21 Eridani ABCD 2 a',
+            nav_target=SimpleNamespace(target_type_code=LT_TYPE_LANDABLE_PLANET, target_type_name='planet', target_name='21 Eridani ABCD 2 a'),
+            approach_body_id=14,
+            dest_body_id=14,
+        ))
+        self.assertTrue(is_body_self_target(
+            body_name='21 Eridani ABCD 2 a',
+            nav_target=SimpleNamespace(target_type_code=LT_TYPE_LANDABLE_PLANET, target_type_name='planet', target_name=''),
+            approach_body_id=14,
+            dest_body_id=14,
+        ))
         self.assertFalse(is_body_self_target(
             body_name='Dromi 3 a',
             destination_name='Farseer Inc',
@@ -2138,6 +2157,11 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
             body_name='Dromi 3 a',
             destination_name='Dromi 3 a',
             nav_target=SimpleNamespace(target_type_code=LT_TYPE_SURFACE_SETTLEMENT, target_type_name='surface_settlement', target_name='Dromi 3 a'),
+        ))
+        self.assertFalse(is_body_self_target(
+            body_name='Dromi 3 a',
+            destination_name='Surface Port',
+            nav_target=SimpleNamespace(target_type_code=LT_TYPE_SURFACE_PORT, target_type_name='surface_port', target_name='Surface Port'),
         ))
         self.assertFalse(is_body_self_target(body_name='Dromi 3 a', destination_name='Mawson Dock'))
         self.assertTrue(is_body_self_target(
