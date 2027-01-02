@@ -540,6 +540,10 @@ class LifecycleMixin:
                             self.post_jump_avoidance.set_bindings(self.bindings)
                         if self.compass_align is not None and hasattr(self.compass_align, 'set_bindings'):
                             self.compass_align.set_bindings(self.bindings)
+                        from ..onfoot_steering import resolve_onfoot_walk_vks
+                        obs = getattr(self, 'input_observer', None)
+                        if obs is not None and callable(getattr(obs.gate, 'set_onfoot_walk_vks', None)):
+                            obs.gate.set_onfoot_walk_vks(resolve_onfoot_walk_vks(self.bindings))
                     except OSError:
                         pass
                 changed = True

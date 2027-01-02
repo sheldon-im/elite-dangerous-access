@@ -233,6 +233,12 @@ class LauncherSettingsTests(unittest.TestCase):
         self.assertEqual(m1.beacon_detour_policy, 'emergency_only')
         self.assertEqual(m1.celestial_audio_mode, 'emergency_only')
 
+    def test_legacy_on_foot_auto_steer_key_ignored_on_load(self):
+        loaded = LauncherSettings.from_mapping({'on_foot_auto_steer_enabled': True, 'verbosity': 'verbose'})
+        self.assertEqual(loaded.verbosity, 'verbose')
+        self.assertFalse(hasattr(loaded, 'on_foot_auto_steer_enabled'))
+        self.assertNotIn('on_foot_auto_steer_enabled', loaded.to_dict())
+
 
 if __name__ == '__main__':
     unittest.main()

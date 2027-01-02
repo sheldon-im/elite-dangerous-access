@@ -125,6 +125,8 @@ class StatusManagerFieldOffsets:
     legal_state_i32: int
     min_read_size: int
     read_size: int
+    gravity_f32: int | None = None
+    temperature_f32: int | None = None
 
 
 _CORE_STATUS_FIELD_SIZES: dict[str, int] = {
@@ -209,9 +211,25 @@ def resolve_status_manager_offsets(
             if not _is_valid_field_offset(alt_val) or alt_val == parsed['heading_i32']:
                 return None
             altitude_f32 = alt_val
+        gravity_f32: int | None = None
+        if 'gravity_f32' in sm:
+            grav_val = sm['gravity_f32']
+            if not _is_valid_field_offset(grav_val) or grav_val == parsed['heading_i32']:
+                return None
+            gravity_f32 = grav_val
+        temperature_f32: int | None = None
+        if 'temperature_f32' in sm:
+            temp_val = sm['temperature_f32']
+            if not _is_valid_field_offset(temp_val) or temp_val == parsed['heading_i32']:
+                return None
+            temperature_f32 = temp_val
         ends = [parsed[k] + sz for k, sz in _CORE_STATUS_FIELD_SIZES.items()]
         if altitude_f32 is not None:
             ends.append(altitude_f32 + 4)
+        if gravity_f32 is not None:
+            ends.append(gravity_f32 + 4)
+        if temperature_f32 is not None:
+            ends.append(temperature_f32 + 4)
         min_read_size = max(ends)
         read_size = max(0x150, (min_read_size + 0x0F) & ~0x0F)
         return StatusManagerFieldOffsets(
@@ -235,6 +253,8 @@ def resolve_status_manager_offsets(
             legal_state_i32=parsed['legal_state_i32'],
             min_read_size=min_read_size,
             read_size=read_size,
+            gravity_f32=gravity_f32,
+            temperature_f32=temperature_f32,
         )
     if isinstance(build_id, str) and resolve_status_profile_for_build(build_id) is not None:
         return _LEGACY_UNVERIFIED_ALTITUDE_OFFSETS
@@ -263,6 +283,9 @@ class LiveStatusSnapshot:
     status_mgr_addr: int
     oxygen: float | None = None
     health: float | None = None
+    temperature: float | None = None
+    gravity: float | None = None
+    status_mgr_slab_base: int = 0
 
     @property
     def is_transient_zero_frame(self) -> bool:
@@ -307,6 +330,10 @@ class LiveStatusSnapshot:
                 out['Oxygen'] = round(self.oxygen, 6)
             if self.health is not None and math.isfinite(self.health) and 0.0 <= self.health <= 1.0:
                 out['Health'] = round(self.health, 6)
+            if self.temperature is not None and math.isfinite(self.temperature) and 0.0 < self.temperature < 5000.0:
+                out['Temperature'] = round(self.temperature, 3)
+            if self.gravity is not None and math.isfinite(self.gravity) and 0.0 <= self.gravity <= 100.0:
+                out['Gravity'] = round(self.gravity, 6)
         has_lat_lon = bool(self.flags & (1 << 21))
         if has_lat_lon and self.latitude is not None and self.longitude is not None:
             out['Latitude'] = self.latitude
@@ -372,9 +399,14 @@ class NativeStatusBridge:
         session,
         game: dict[str, Any],
     ) -> tuple[int, int, StatusManagerBuildProfile, StatusManagerFieldOffsets] | None:
-        build_id = getattr(session, 'build_id', None) or game.get('build_id')
-        pid = game.get('pid')
-        creation = str(game.get('creation', ''))
+        s_bid = getattr(session, 'build_id', None)
+        g_bid = game.get('build_id') if isinstance(game, dict) else None
+        if isinstance(s_bid, str) and s_bid and isinstance(g_bid, str) and g_bid and s_bid != g_bid:
+            self.invalidate()
+            return None
+        build_id = s_bid or g_bid
+        pid = game.get('pid') if isinstance(game, dict) else None
+        creation = str(game.get('creation', '')) if isinstance(game, dict) else ''
         mb = getattr(session, 'module_base', None)
         if not isinstance(build_id, str) or type(pid) is not int or not creation or not isinstance(mb, int) or mb <= 0:
             return None
@@ -500,8 +532,18 @@ class NativeStatusBridge:
         fuel_main = struct.unpack_from('<f', raw, offsets.fuel_main_f32)[0]
         fuel_res = struct.unpack_from('<f', raw, offsets.fuel_reservoir_f32)[0]
         cargo = struct.unpack_from('<f', raw, offsets.cargo_f32)[0]
+        gravity_val: float | None = None
+        if offsets.gravity_f32 is not None:
+            gravity_raw = struct.unpack_from('<f', raw, offsets.gravity_f32)[0]
+            if math.isfinite(gravity_raw) and 0.0 <= gravity_raw <= 100.0:
+                gravity_val = float(gravity_raw)
         oxygen_raw = struct.unpack_from('<f', raw, offsets.oxygen_f32)[0]
         health_raw = struct.unpack_from('<f', raw, offsets.health_f32)[0]
+        temp_val: float | None = None
+        if offsets.temperature_f32 is not None:
+            temp_raw = struct.unpack_from('<f', raw, offsets.temperature_f32)[0]
+            if math.isfinite(temp_raw) and 0.0 < temp_raw < 5000.0:
+                temp_val = float(temp_raw)
         altitude: int | None = None
         if offsets.altitude_f32 is not None:
             alt_raw = struct.unpack_from('<f', raw, offsets.altitude_f32)[0]
@@ -537,6 +579,9 @@ class NativeStatusBridge:
             status_mgr_addr=status_mgr,
             oxygen=_clean_unit_float(oxygen_raw),
             health=_clean_unit_float(health_raw),
+            temperature=temp_val,
+            gravity=gravity_val,
+            status_mgr_slab_base=slab_base,
         )
 
     def read_etds_subsystems(self, session, game: dict[str, Any]) -> dict[str, int] | None:

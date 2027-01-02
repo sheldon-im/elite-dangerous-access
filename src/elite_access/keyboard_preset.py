@@ -1,15 +1,18 @@
-"""Mode-managed 3-slot keyboard-only preset for Elite Dangerous Live 4.x.
+"""Mode-managed 4-slot keyboard-only preset for Elite Dangerous Live 4.x.
 
 Generates a non-destructive custom ``.binds`` preset (``EliteAccessKeyboard``)
 in the user's official Elite Dangerous Options/Bindings directory based on the
-active ship bindings (or ``KeyboardMouseOnly.binds``), activating it for the
-``general``, ``ship``, and ``srv`` slots while leaving ``on_foot`` untouched
-and backing up ``StartPreset.4.start`` for one-command restoration.
+active ship bindings (or ``KeyboardMouseOnly.binds``), activating it for all
+four slots (``general``, ``ship``, ``srv``, and ``on_foot``) while backing up
+``StartPreset.4.start`` for one-command restoration.
 
 Covers ship flight/combat/navigation, FSS/DSS exploration, SRV driving/turret
-controls, NVDA key-conflict removal (Insert / Numpad), safety unbinds for
-cargo jettison, and mouse-drift axis disabling. Stick, throttle and gamepad
-inputs are kept, and the preset file is backed up before it is replaced.
+controls, Odyssey on-foot keyboard-only arrow turning (relocating Walk off '/'
+and Item Wheel off Left Alt so the '/' dashboard and Left Alt hotkeys stay
+conflict-free on foot), NVDA key-conflict removal (Insert / Numpad), safety
+unbinds for cargo jettison, and mouse-drift axis disabling. Stick, throttle
+and gamepad inputs are kept, and the preset file is backed up before it is
+replaced.
 
 Never modifies game installation files.
 """
@@ -23,6 +26,7 @@ import xml.etree.ElementTree as ET
 
 from . import i18n
 from .environment import bindings_directory, discover_install, read_bindings
+from .onfoot_preset_specs import ONFOOT_HUMANOID_SENSITIVITY_VALUES, build_onfoot_preset_specs
 from .preset_controllers import ControllerInputs, collect_controller_inputs, restore_controller_inputs
 
 
@@ -32,9 +36,9 @@ PRESET_MINOR = '2'
 PRESET_FILENAME = f'{PRESET_NAME}.{PRESET_MAJOR}.{PRESET_MINOR}.binds'
 BACKUP_FILENAME = 'StartPreset.4.start.elite-access-backup'
 
-# Slots in StartPreset.4.start: 0=general, 1=ship, 2=srv, 3=on_foot (untouched).
-MANAGED_CONTEXTS: tuple[str, ...] = ('general', 'ship', 'srv')
-_MANAGED_SLOT_INDICES: tuple[int, ...] = (0, 1, 2)
+# Slots in StartPreset.4.start: 0=general, 1=ship, 2=srv, 3=on_foot.
+MANAGED_CONTEXTS: tuple[str, ...] = ('general', 'ship', 'srv', 'on_foot')
+_MANAGED_SLOT_INDICES: tuple[int, ...] = (0, 1, 2, 3)
 
 # Mouse axis modes cleared to '' so cursor movement or accidental trackpad touch
 # never causes continuous virtual-joystick drift in keyboard-only play.
@@ -50,6 +54,8 @@ MOUSE_DRIFT_AXIS_TAGS: tuple[str, ...] = (
     'MouseBuggyYMode',
     'MouseTurretXMode',
     'MouseTurretYMode',
+    'MouseHumanoidXMode',
+    'MouseHumanoidYMode',
 )
 
 
@@ -593,7 +599,7 @@ KEYBOARD_PRESET_SPECS: tuple[PresetBindingSpec, ...] = (
         context='srv',
         label_en='SRV Turret Yaw Right',
     ),
-)
+) + build_onfoot_preset_specs(PresetBindingSpec)
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -798,7 +804,7 @@ def _action_label(action: str) -> str:
 
 
 def apply_keyboard_preset(*, directory: Path | None = None, install_root: Path | None = None) -> dict:
-    """Create EliteAccessKeyboard.4.2.binds and activate it for general/ship/srv contexts with backup."""
+    """Create EliteAccessKeyboard.4.2.binds and activate it for general/ship/srv/on_foot contexts with backup."""
     directory = directory or bindings_directory()
     if install_root is None:
         install_root = Path(discover_install()['install_root'])
@@ -827,6 +833,8 @@ def apply_keyboard_preset(*, directory: Path | None = None, install_root: Path |
     # accidental trackpad touch never causes continuous virtual-joystick drift.
     for axis_tag in MOUSE_DRIFT_AXIS_TAGS:
         _set_value_element(root, axis_tag, '')
+    for sens_tag, sens_val in ONFOOT_HUMANOID_SENSITIVITY_VALUES:
+        _set_value_element(root, sens_tag, sens_val)
     lost = restore_controller_inputs(
         root, controllers,
         preset_actions={spec.action for spec in KEYBOARD_PRESET_SPECS},
@@ -849,7 +857,7 @@ def apply_keyboard_preset(*, directory: Path | None = None, install_root: Path |
 
     slots = _read_selector_slots(selector)
     for idx in _MANAGED_SLOT_INDICES:
-        slots[idx] = PRESET_NAME  # general (0), ship (1), srv (2); leave on_foot (3) untouched
+        slots[idx] = PRESET_NAME  # general (0), ship (1), srv (2), on_foot (3)
     selector_text = '\n'.join(slots) + '\n'
     _atomic_write_bytes(selector, selector_text.encode('utf-8'))
 

@@ -16,6 +16,7 @@ from native.core.localisation import NativeLocalisationBridge
 from native.core.status import NativeStatusBridge
 from native.hubs.ui_root.views import KNOWN_UI_COMPONENT_POOLS_BY_BUILD
 from .builders import UIRootViewBuildersMixin
+from .humanoid_builder import HumanoidViewBuilderMixin
 from .outfitting_builder import OutfittingViewBuilderMixin
 from native.core.pools import CobraPoolRegistry
 from .views import ScaleformRootGate, UIRootSnapshot, _clean_ui_text, _safe_int
@@ -55,7 +56,7 @@ def _collect_token_strings(roots: list[Any], *, max_depth: int = 16) -> list[str
     return collected
 
 
-class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin):
+class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin, HumanoidViewBuilderMixin):
     """Single read-only coordinator for native direct-memory UI roots and Scaleform root gates."""
 
     def __init__(
@@ -139,6 +140,7 @@ class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin):
         include_codex: bool = True,
         include_main_menu: bool = True,
         include_powerplay: bool = False,
+        include_humanoid: bool = True,
         include_extra_contexts: bool = True,
         include_components: bool = False,
         preferred_entity: int | None = None,
@@ -187,8 +189,18 @@ class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin):
             sub_specs.append(('/MainMenu', 4, 256))
         if include_powerplay:
             sub_specs.append(('/Powerplay', 4, 512))
+        on_foot_live = bool(live_status is not None and (int(getattr(live_status, 'flags2', 0) or 0) & 1))
+        if include_humanoid and on_foot_live:
+            # Depth 1 on Compass avoids fast-mutating TargetList subnode churn in Hangars
+            # while still reading headingDegrees, body/system names, temperature, and combat state.
+            sub_specs.append(('/HumanoidHUDDataStore/Compass', 1, 32))
+            sub_specs.append(('/HumanoidHUDDataStore/ToolStatus', 2, 32))
+            sub_specs.append(('/HumanoidHUDDataStore/CommanderData', 3, 64))
+            sub_specs.append(('/HumanoidDialogue', 3, 64))
 
-        excluded_extra: set[str] = set()
+        # Always exclude HumanoidHUDDataStore root from generic extra-root walks because fast-mutating
+        # per-frame HUD leaves can trigger owner_anchor_mismatch when read deeply in one shot.
+        excluded_extra: set[str] = {'HumanoidHUDDataStore', 'HumanoidDialogue'}
         if not include_powerplay:
             excluded_extra.add('Powerplay')
         if not include_outfitting:
@@ -359,6 +371,11 @@ class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin):
         raw_pp = trees.get('/Powerplay')
         pp_enabled = raw_pp if (include_powerplay and isinstance(raw_pp, dict) and raw_pp) else None
 
+        raw_hcomp = trees.get('/HumanoidHUDDataStore/Compass')
+        raw_htool = trees.get('/HumanoidHUDDataStore/ToolStatus')
+        raw_hcmdr = trees.get('/HumanoidHUDDataStore/CommanderData')
+        raw_hdlg = trees.get('/HumanoidDialogue')
+
         prefetch = getattr(self.localisation, 'prefetch_texts', None) if self.localisation is not None else None
         if callable(prefetch):
             prefetch_roots = [
@@ -366,6 +383,10 @@ class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin):
                     pd_enabled, outf_enabled, slot_items_lookup, mb_enabled, rp_enabled,
                     ap_enabled, sm_enabled, ep_enabled, map_enabled, codex_enabled,
                     mm_enabled, pp_enabled,
+                    raw_hcomp if (include_humanoid and on_foot_live) else None,
+                    raw_htool if (include_humanoid and on_foot_live) else None,
+                    raw_hcmdr if (include_humanoid and on_foot_live) else None,
+                    raw_hdlg if (include_humanoid and on_foot_live) else None,
                 )
                 if r
             ]
@@ -393,6 +414,16 @@ class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin):
         codex_view = self.build_codex_view(session, game, codex_enabled) if codex_enabled else None
         mm_view = self.build_main_menu_view(session, game, mm_enabled) if mm_enabled else None
         pp_view = self.build_powerplay_view(session, game, pp_enabled) if pp_enabled else None
+        hhud_view = (
+            self.build_humanoid_hud_view(session, game, raw_hcomp, raw_htool, raw_hcmdr)
+            if (include_humanoid and on_foot_live and (raw_hcomp or raw_htool or raw_hcmdr))
+            else None
+        )
+        hdlg_view = (
+            self.build_humanoid_dialogue_view(session, game, raw_hdlg)
+            if (include_humanoid and on_foot_live and isinstance(raw_hdlg, dict) and raw_hdlg)
+            else None
+        )
 
         active_components: tuple[str, ...] = ()
         if include_components:
@@ -420,5 +451,7 @@ class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin):
             codex=codex_view,
             main_menu=mm_view,
             powerplay=pp_view,
+            humanoid_hud=hhud_view,
+            humanoid_dialogue=hdlg_view,
             extra_contexts=extra_contexts,
         )

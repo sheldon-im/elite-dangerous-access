@@ -15,6 +15,7 @@ if TYPE_CHECKING:
         supported_features,
     )
     from .data_flow import DataFlowHub
+    from .humanoid_state import HumanoidStateHub
     from .ship_state import ShipStateHub
     from .ui_root import UIRootHub
     from .universe import UniverseHub
@@ -28,6 +29,7 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     'native_data_flow_kinds': ('.build_support', 'native_data_flow_kinds'),
     'supported_features': ('.build_support', 'supported_features'),
     'DataFlowHub': ('.data_flow', 'DataFlowHub'),
+    'HumanoidStateHub': ('.humanoid_state', 'HumanoidStateHub'),
     'ShipStateHub': ('.ship_state', 'ShipStateHub'),
     'UIRootHub': ('.ui_root', 'UIRootHub'),
     'UniverseHub': ('.universe', 'UniverseHub'),
@@ -38,6 +40,7 @@ __all__ = [
     'DataFlowHub',
     'FEATURES',
     'HUB_BACKED_KINDS',
+    'HumanoidStateHub',
     'ShipStateHub',
     'UIRootHub',
     'UniverseHub',

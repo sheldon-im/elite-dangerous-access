@@ -41,6 +41,9 @@ from native.hubs.scaleform.screens.cockpit_panels import (
 )
 from native.hubs.scaleform.screens.death_rebuy import _peek_death_insurance_context
 from native.hubs.scaleform.screens.generic_layout import enrich_generic_ui_layout
+from native.hubs.scaleform.screens.humanoid import (
+    _peek_humanoid_boarding_context, _peek_humanoid_dialogue_context,
+)
 from native.hubs.scaleform.screens.location_details import _peek_location_details_focus
 from native.hubs.scaleform.screens.map_focus_zones import extract_map_focus_context
 from native.hubs.scaleform.screens.map_panels import _peek_map_button_details, _peek_map_rhs_summary
@@ -489,6 +492,14 @@ def _extract_focused_node_hit(
         )
         if chat_toggled is not None:
             extra_toggled = chat_toggled
+    elif root_class == 'HumanoidBoardingPanelApp' or short_cls in ('HangerButton', 'SeatButton'):
+        section_label, texts, description = _peek_humanoid_boarding_context(
+            graph, node, obj, short_cls, ancestors, section_label, texts, description, cache,
+        )
+    elif root_class == 'HumanoidDialogueApp' or short_cls == 'DialogueOptionBtn':
+        section_label, texts, description = _peek_humanoid_dialogue_context(
+            graph, node, obj, short_cls, ancestors, section_label, texts, description, cache,
+        )
 
     # ComboBox / ComboBoxItemRenderer: surface _menuVisible as expanded/collapsed state.
     if short_cls in ('ComboBox', 'ComboBoxItemRenderer'):

@@ -129,17 +129,22 @@ class RequestPollingMixin:
                         cur_ship = self._last_ship_state_snapshot
                         cur_st = self._last_native_status
                     st_flags = getattr(cur_st, 'flags', 0) if cur_st is not None else 0
-                    in_ship_now = bool(st_flags & (1 << 24))
+                    on_foot_now = bool(cur_st is not None and (int(getattr(cur_st, 'flags2', 0) or 0) & 1))
+                    in_ship_now = bool((st_flags & (1 << 24)) and not on_foot_now)
                     docked_or_landed = bool(st_flags & 3)
                     ship_interval = 5.0 if docked_or_landed else 2.0
                     ship_elapsed = now_ns_poll - loop_state.last_ship_state_poll
                     # Without ship pools, ShipStateHub fails its identity check and
                     # invalidate() wipes the radar, docking and collision caches.
-                    need_ship_refresh = bool(KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD.get(ctx_build)) and (
-                        (cur_ship is None and (in_ship_now or ship_elapsed >= 5.0))
-                        or (in_ship_now and ship_elapsed >= ship_interval)
-                        # Without native status there are no flags to tell "in ship".
-                        or ('status' not in df_kinds and ship_elapsed >= 5.0)
+                    need_ship_refresh = (
+                        not on_foot_now
+                        and bool(KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD.get(ctx_build))
+                        and (
+                            (cur_ship is None and (in_ship_now or ship_elapsed >= 5.0))
+                            or (in_ship_now and ship_elapsed >= ship_interval)
+                            # Without native status there are no flags to tell "in ship".
+                            or ('status' not in df_kinds and ship_elapsed >= 5.0)
+                        )
                     )
                     ship_fn = getattr(reader, 'read_ship_state_snapshot', None) if need_ship_refresh else None
                     if callable(ship_fn):
@@ -164,7 +169,11 @@ class RequestPollingMixin:
                             pass
                         finally:
                             loop_state.last_ship_state_poll = time.monotonic()
-                    df_res = df_fn(self._context, ship_snapshot=cur_ship, status_snapshot=cur_st)
+                    df_res = df_fn(
+                        self._context,
+                        ship_snapshot=(None if on_foot_now else cur_ship),
+                        status_snapshot=cur_st,
+                    )
                     if df_res is not None:
                         df_snap, df_events, df_ns = df_res
                         with self._lock:
@@ -404,6 +413,49 @@ class RequestPollingMixin:
                 except Exception:
                     pass
             self._ship_state_done_event.set()
+            return True
+        onfoot_req_ev = getattr(self, '_onfoot_req_event', None)
+        if onfoot_req_ev is not None and onfoot_req_ev.is_set():
+            onfoot_req_ev.clear()
+            of_fn = getattr(reader, 'read_humanoid_state', None)
+            if callable(of_fn):
+                with self._lock:
+                    st_hint = self._last_native_status
+                    ui_root_cur = self._last_ui_root_snapshot
+                    of_cb = self._onfoot_monitor_callback if self._onfoot_monitor_enabled else None
+                hhud = getattr(ui_root_cur, 'humanoid_hud', None) if ui_root_cur is not None else None
+                hdlg = getattr(ui_root_cur, 'humanoid_dialogue', None) if ui_root_cur is not None else None
+                sub_txt = getattr(hdlg, 'subtitle', '') if hdlg is not None else ''
+                try:
+                    of_res = of_fn(
+                        self._context,
+                        status_hint=st_hint,
+                        humanoid_hud=hhud,
+                        dialogue_subtitle=sub_txt,
+                        read_markers=(not self.has_active_ui_context()),
+                    )
+                    if of_res is not None:
+                        of_snap, of_ns = of_res
+                        with self._lock:
+                            self._last_humanoid_snapshot = of_snap
+                            self._last_humanoid_ns = of_ns
+                            self._onfoot_read_seq += 1
+                            need_nav = (self._last_humanoid_navmesh is None)
+                        if need_nav and of_snap.on_foot and of_snap.pose is not None:
+                            nav_fn = getattr(reader, 'read_humanoid_navmesh', None)
+                            if callable(nav_fn):
+                                try:
+                                    nav_res = nav_fn(self._context, player_pos=of_snap.pose.world_pos)
+                                    if nav_res is not None:
+                                        with self._lock:
+                                            self._last_humanoid_navmesh, self._last_humanoid_navmesh_ns = nav_res
+                                except Exception:
+                                    pass
+                        if callable(of_cb):
+                            of_cb(of_snap)
+                except Exception:
+                    pass
+            self._onfoot_done_event.set()
             return True
         if self._ui_root_req_event.is_set():
             self._ui_root_req_event.clear()

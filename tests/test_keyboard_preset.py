@@ -141,6 +141,53 @@ SAMPLE_BASE_BINDS = """\ufeff<?xml version="1.0" encoding="utf-8"?>
     <Primary Device="Mouse" Key="Mouse_2" />
     <Secondary Device="{NoDevice}" Key="" />
   </SelectTarget_Buggy>
+  <MouseHumanoidXMode Value="Bindings_MouseYaw" />
+  <MouseHumanoidYMode Value="Bindings_MousePitch" />
+  <MouseHumanoidSensitivity Value="3.0" />
+  <HumanoidWalkButton>
+    <Primary Device="Keyboard" Key="Key_Slash" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </HumanoidWalkButton>
+  <HumanoidItemWheelButton>
+    <Primary Device="Keyboard" Key="Key_LeftAlt" />
+    <Secondary Device="Keyboard" Key="Key_LeftAlt" />
+  </HumanoidItemWheelButton>
+  <HumanoidPrimaryFireButton>
+    <Primary Device="Mouse" Key="Mouse_1" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </HumanoidPrimaryFireButton>
+  <HumanoidZoomButton>
+    <Primary Device="Mouse" Key="Mouse_2" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </HumanoidZoomButton>
+  <HumanoidUtilityWheelCycleMode>
+    <Primary Device="Mouse" Key="Mouse_2" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </HumanoidUtilityWheelCycleMode>
+  <HumanoidSelectNextWeaponButton>
+    <Primary Device="Mouse" Key="Neg_Mouse_ZAxis" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </HumanoidSelectNextWeaponButton>
+  <HumanoidSelectPreviousWeaponButton>
+    <Primary Device="Mouse" Key="Pos_Mouse_ZAxis" />
+    <Secondary Device="{NoDevice}" Key="" />
+  </HumanoidSelectPreviousWeaponButton>
+  <HumanoidToggleShieldBoosterModuleButton>
+    <Primary Device="Keyboard" Key="Key_4" />
+    <Secondary Device="Keyboard" Key="Key_LeftArrow" />
+  </HumanoidToggleShieldBoosterModuleButton>
+  <HumanoidToggleJumpAssistModuleButton>
+    <Primary Device="Keyboard" Key="Key_5" />
+    <Secondary Device="Keyboard" Key="Key_UpArrow" />
+  </HumanoidToggleJumpAssistModuleButton>
+  <HumanoidToggleWeaponBoosterModuleButton>
+    <Primary Device="Keyboard" Key="Key_6" />
+    <Secondary Device="Keyboard" Key="Key_RightArrow" />
+  </HumanoidToggleWeaponBoosterModuleButton>
+  <HumanoidPulseScanButton>
+    <Primary Device="Keyboard" Key="Key_B" />
+    <Secondary Device="Keyboard" Key="Key_DownArrow" />
+  </HumanoidPulseScanButton>
 </Root>
 """
 
@@ -229,13 +276,13 @@ class KeyboardPresetTests(unittest.TestCase):
         self.assertTrue(applied['installed'])
         self.assertTrue(applied['active'])
         self.assertTrue(applied['all_managed_active'])
-        self.assertEqual(applied['managed_contexts'], ['general', 'ship', 'srv'])
+        self.assertEqual(applied['managed_contexts'], ['general', 'ship', 'srv', 'on_foot'])
         self.assertTrue(applied['backup_exists'])
         self.assertEqual(applied['ship_preset'], PRESET_NAME)
         self.assertEqual(applied['preset_by_context']['general'], PRESET_NAME)
         self.assertEqual(applied['preset_by_context']['ship'], PRESET_NAME)
         self.assertEqual(applied['preset_by_context']['srv'], PRESET_NAME)
-        self.assertEqual(applied['preset_by_context']['on_foot'], 'KeyboardMouseOnly')
+        self.assertEqual(applied['preset_by_context']['on_foot'], PRESET_NAME)
         self.assertTrue((self.bdir / PRESET_FILENAME).is_file())
         self.assertTrue((self.bdir / BACKUP_FILENAME).is_file())
 
@@ -393,7 +440,7 @@ class KeyboardPresetTests(unittest.TestCase):
             self.assertEqual(applied['preset_by_context']['general'], PRESET_NAME)
             self.assertEqual(applied['preset_by_context']['ship'], PRESET_NAME)
             self.assertEqual(applied['preset_by_context']['srv'], PRESET_NAME)
-            self.assertEqual(applied['preset_by_context']['on_foot'], 'KeyboardMouseOnly')
+            self.assertEqual(applied['preset_by_context']['on_foot'], PRESET_NAME)
 
             xml_root = ET.fromstring((bdir / PRESET_FILENAME).read_text(encoding='utf-8-sig'))
             allowed_stock_pairs = (
@@ -588,6 +635,51 @@ class KeyboardPresetTests(unittest.TestCase):
             self.assertIn('Ctrl+J', txt)
             self.assertIn('Ctrl+U', txt)
             self.assertIn('Shift+V', txt)
+            self.assertNotIn('Shift + 화살표' if lang == 'ko' else 'Shift + Arrows', txt)
+            self.assertNotIn('Ctrl + Home', txt)
+            self.assertIn('Vernier', txt)
+            self.assertIn('60 Hz', txt)
+            self.assertIn('모드 전환 K' if lang == 'ko' else 'cycle mode K', txt)
+            self.assertIn('[ / ]', txt)
+
+    def test_read_bindings_extracts_on_foot_mouse_look_metadata(self) -> None:
+        from elite_access.environment import read_bindings
+
+        stock = read_bindings(directory=self.bdir, install_root=self.install)
+        ml_stock = stock.get('on_foot_mouse_look')
+        self.assertIsInstance(ml_stock, dict)
+        self.assertEqual(ml_stock['x_mode'], 'Bindings_MouseYaw')
+        self.assertEqual(ml_stock['y_mode'], 'Bindings_MousePitch')
+        self.assertAlmostEqual(ml_stock['sensitivity'], 3.0, places=2)
+
+        apply_keyboard_preset(directory=self.bdir, install_root=self.install)
+        parsed = read_bindings(directory=self.bdir, install_root=self.install)
+        ml_kb = parsed.get('on_foot_mouse_look')
+        self.assertIsInstance(ml_kb, dict)
+        self.assertEqual(ml_kb['x_mode'], '')
+        self.assertEqual(ml_kb['y_mode'], '')
+        self.assertAlmostEqual(ml_kb['rotate_sensitivity'], 0.24, places=2)
+        self.assertAlmostEqual(ml_kb['pitch_sensitivity'], 0.25, places=2)
+        xml_root = ET.fromstring((self.bdir / PRESET_FILENAME).read_text(encoding='utf-8-sig'))
+        self.assertEqual(xml_root.find('HumanoidRotateSensitivity').get('Value'), '0.24')
+        self.assertEqual(xml_root.find('HumanoidPitchSensitivity').get('Value'), '0.25')
+        on_foot = parsed['actions_by_context']['on_foot']
+        self.assertEqual(on_foot['HumanoidRotateLeftButton'][0]['key'], 'Key_LeftArrow')
+        self.assertEqual(on_foot['HumanoidRotateRightButton'][0]['key'], 'Key_RightArrow')
+        self.assertEqual(on_foot['HumanoidPitchUpButton'][0]['key'], 'Key_UpArrow')
+        self.assertEqual(on_foot['HumanoidPitchDownButton'][0]['key'], 'Key_DownArrow')
+        self.assertEqual(on_foot['HumanoidWalkButton'][0]['key'], 'Key_Z')
+        self.assertEqual(on_foot['HumanoidItemWheelButton'][0]['key'], 'Key_I')
+        self.assertEqual(len(on_foot['HumanoidItemWheelButton']), 1)
+        self.assertEqual(on_foot['HumanoidZoomButton'][0]['key'], 'Key_O')
+        self.assertEqual(on_foot['HumanoidUtilityWheelCycleMode'][0]['key'], 'Key_K')
+        self.assertEqual(on_foot['HumanoidSelectPreviousWeaponButton'][0]['key'], 'Key_LeftBracket')
+        self.assertEqual(on_foot['HumanoidSelectNextWeaponButton'][0]['key'], 'Key_RightBracket')
+        self.assertEqual(self._slots(xml_root, 'HumanoidUtilityWheelCycleMode')[1][:2], ('Mouse', 'Mouse_2'))
+        self.assertEqual(self._slots(xml_root, 'HumanoidSelectPreviousWeaponButton')[1][:2], ('Mouse', 'Pos_Mouse_ZAxis'))
+        self.assertEqual(self._slots(xml_root, 'HumanoidSelectNextWeaponButton')[1][:2], ('Mouse', 'Neg_Mouse_ZAxis'))
+        self.assertEqual(on_foot['HumanoidPrimaryFireButton'][0]['key'], 'Key_RightControl')
+        self.assertEqual(len(on_foot['HumanoidToggleJumpAssistModuleButton']), 1)
 
     def test_fss_and_srv_vertical_pitch_labels_and_docs_match_uninverted_bindings(self) -> None:
         from elite_access.launcher_controller import shortcut_help_text

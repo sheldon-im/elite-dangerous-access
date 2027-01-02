@@ -63,6 +63,8 @@ class InputEpochGate:
         self._held = set()
         self._flight_held = set()
         self._last_flight_key_ns = -1
+        self._onfoot_walk_vks: frozenset[int] = frozenset({0x57, 0x10, 0xA0, 0xA1})
+        self._last_onfoot_steer_ns = -1
 
     def clock_ns(self) -> int:
         return self._clock()
@@ -148,11 +150,15 @@ class InputEpochGate:
                 if vk not in _NON_FLIGHT_MODIFIER_VKS and not (self._held & _CHORD_MODIFIER_VKS):
                     self._flight_held.add(vk)
                     self._last_flight_key_ns = self._last_time
+                if vk not in self._onfoot_walk_vks:
+                    self._last_onfoot_steer_ns = self._last_time
             else:
                 self._held.discard(vk)
                 if vk in self._flight_held:
                     self._flight_held.discard(vk)
                     self._last_flight_key_ns = self._last_time
+                if vk not in self._onfoot_walk_vks:
+                    self._last_onfoot_steer_ns = self._last_time
             # An unknown initial state is not repaired by a single key-up.
             # Only an independent foreground neutral sample can arm it.
 
@@ -168,6 +174,8 @@ class InputEpochGate:
                 self._keyboard_epoch = self._epoch
                 self._held.discard(vk)
                 self._flight_held.discard(vk)
+                if vk not in self._onfoot_walk_vks:
+                    self._last_onfoot_steer_ns = self._last_time
 
     def arm_neutral(self, expected_epoch):
         # Commit the external neutral sample only if no callback/foreground
@@ -316,6 +324,18 @@ class InputEpochGate:
         """Return (flight_keys_held, last_flight_key_ns), ignoring modifiers/NVDA/HUD chords and neutral-arm ticks."""
         with self._lock:
             return bool(self._flight_held), int(self._last_flight_key_ns)
+
+    def set_onfoot_walk_vks(self, vks: frozenset[int]) -> None:
+        """Configure verified forward-walk + sprint VK set ignored by on-foot magnetic yaw align."""
+        cleaned = frozenset(int(vk) for vk in vks if type(vk) is int and 1 <= vk <= 255)
+        with self._lock:
+            self._onfoot_walk_vks = cleaned
+
+    def onfoot_steer_input_state(self) -> tuple[bool, int]:
+        """Return (non_walk_keys_held, last_non_walk_key_ns) for on-foot yaw fine-alignment."""
+        with self._lock:
+            other_held = bool(self._held - self._onfoot_walk_vks)
+            return other_held, int(self._last_onfoot_steer_ns)
 
     def _ready(self):
         return (self._bound and self._foreground and self._neutral

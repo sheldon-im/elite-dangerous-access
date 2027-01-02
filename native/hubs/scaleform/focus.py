@@ -40,6 +40,7 @@ from native.hubs.scaleform.models import UIFocusSnapshot, UIReadAborted, UISessi
 from native.hubs.scaleform.resources import _finish_packet
 from native.hubs.scaleform.root_select import _select_active_root
 from native.hubs.scaleform.screens._batch import _batch_from_display, _read_refs_or_child_texts_batch
+from native.hubs.scaleform.screens.humanoid_wheel import extract_humanoid_wheel_focus
 from native.hubs.scaleform.screens.map_focus_zones import extract_map_canvas_context
 from native.hubs.scaleform.screens.map_ui import (
     _read_galaxy_map_labels_overlay,
@@ -260,8 +261,14 @@ def _read_active_ui_focus_once(
                     hit = dlg_hit
                     dialog_structured = True
                     start_node = root_node
+            elif cls == 'HumanoidHUDApp':
+                if hit is None:
+                    hit = extract_humanoid_wheel_focus(graph, root, cache)
+                if isinstance(hit, dict) and hit.get('screen_label'):
+                    resolved_screen_label = str(hit['screen_label'])
+                dialog_structured = True
 
-            if hit is None:
+            if hit is None and cls != 'HumanoidHUDApp':
                 # Fast O(1) focus lookup via FocusManager.instance._currentFocus (fail-closed).
                 hit = _read_focus_via_focus_manager(
                     graph, chain=chain, root=root, root_class=cls, cache=cache,

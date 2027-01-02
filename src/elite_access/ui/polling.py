@@ -25,6 +25,7 @@ class _PollLoopState:
     __slots__ = (
         'last_focus_poll',
         'last_focus_epoch',
+        'last_focus_press_epoch',
         'last_hud_monitor_poll',
         'last_sc_monitor_poll',
         'last_orbital_monitor_poll',
@@ -33,6 +34,14 @@ class _PollLoopState:
         'last_cs_monitor_poll',
         'last_collision_monitor_poll',
         'last_radar_monitor_poll',
+        'last_onfoot_monitor_poll',
+        'last_onfoot_navmesh_poll',
+        'last_onfoot_navmesh_zone',
+        'last_onfoot_physics_poll',
+        'last_onfoot_physics_zone',
+        'last_onfoot_physics_fail_mono',
+        'last_onfoot_physics_fail_pos',
+        'last_onfoot_physics_was_pending',
         'last_native_status_poll',
         'last_ship_state_poll',
         'last_data_flow_poll',
@@ -46,6 +55,7 @@ class _PollLoopState:
     def __init__(self) -> None:
         self.last_focus_poll = 0.0
         self.last_focus_epoch = None
+        self.last_focus_press_epoch = None
         self.last_hud_monitor_poll = 0.0
         self.last_sc_monitor_poll = 0.0
         self.last_orbital_monitor_poll = 0.0
@@ -54,6 +64,14 @@ class _PollLoopState:
         self.last_cs_monitor_poll = 0.0
         self.last_collision_monitor_poll = 0.0
         self.last_radar_monitor_poll = 0.0
+        self.last_onfoot_monitor_poll = 0.0
+        self.last_onfoot_navmesh_poll = 0.0
+        self.last_onfoot_navmesh_zone = None
+        self.last_onfoot_physics_poll = 0.0
+        self.last_onfoot_physics_zone = None
+        self.last_onfoot_physics_fail_mono = 0.0
+        self.last_onfoot_physics_fail_pos = None
+        self.last_onfoot_physics_was_pending = False
         self.last_native_status_poll = 0.0
         self.last_ship_state_poll = 0.0
         self.last_data_flow_poll = 0.0
@@ -130,6 +148,9 @@ class PollingMixin:
                             'radar_monitor': self._radar_monitor_enabled,
                             'radar_monitor_cb': self._radar_monitor_callback,
                             'radar_monitor_iv': self._radar_monitor_interval_s,
+                            'onfoot_monitor': getattr(self, '_onfoot_monitor_enabled', False),
+                            'onfoot_monitor_cb': getattr(self, '_onfoot_monitor_callback', None),
+                            'onfoot_monitor_iv': getattr(self, '_onfoot_monitor_interval_s', 0.24),
                         }
                         self._wake.clear()
                     if paused:
@@ -146,9 +167,13 @@ class PollingMixin:
                         gui_focus = self._gui_focus
                         gui_focus_epoch = self._gui_focus_epoch
                         cold_start_ui = not self._cockpit_ui_absent_confirmed
+                        onfoot_ui_hold = bool(
+                            getattr(self, '_onfoot_monitor_enabled', False)
+                            and self._gui_focus is None
+                        )
                     active_ui_mode = (
                         self._input_gate is not None
-                        and (self.has_active_ui_context() or cold_start_ui)
+                        and (self.has_active_ui_context() or cold_start_ui or onfoot_ui_hold)
                         and hasattr(self._input_gate, 'can_observe_ui')
                     )
                     ui_press_epoch = None
@@ -308,6 +333,7 @@ class PollingMixin:
                             'CodexApp',
                             'PowerplayPledgeApp',
                             'NewsApp',
+                            'HumanoidDialogueApp',
                         )
                         _POWERPLAY_UI_APPS = ('PowerplayPledgeApp',)
                         ran_pre_refresh = False
@@ -391,6 +417,7 @@ class PollingMixin:
                                             include_codex=(snap_root_cls == 'CodexApp'),
                                             include_main_menu=False,
                                             include_powerplay=want_pp,
+                                            include_humanoid=(snap_root_cls == 'HumanoidDialogueApp'),
                                             include_player_data=False,
                                             include_audio_player=(snap_root_cls == 'NewsApp'),
                                             include_extra_contexts=is_generic_ui,
@@ -537,6 +564,8 @@ class PollingMixin:
                                 delay = self.SETTLE_POLL_SECONDS
                             elif compass_streaming and gui_focus is None:
                                 delay = self.COMPASS_POLL_SECONDS
+                            elif monitor_cfg.get('onfoot_monitor') and gui_focus is None:
+                                delay = min(self.ABSENT_POLL_SECONDS, float(monitor_cfg.get('onfoot_monitor_iv', 0.12)))
                             else:
                                 delay = self.ABSENT_POLL_SECONDS
                             if (

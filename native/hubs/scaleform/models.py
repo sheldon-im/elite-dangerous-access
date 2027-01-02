@@ -138,6 +138,7 @@ class UISessionCache:
         self.ancestor_chains: dict[tuple[int, int], dict[str, Any]] = {}
         self.generic_sections: dict[tuple[int, int], tuple[float, Any]] = {}
         self.hud_roots_fast: dict[str, dict[str, Any]] = {}
+        self.humanoid_wheel_parts: dict[int, dict[str, Any]] = {}
         # Last reading of all Fire Groups rows: key, time, rows and summary lines (screens/fire_groups.py).
         self.fire_groups: tuple | None = None
         # Last reading of the open mission: details address, time, lines and whether they settled (screens/mission_board.py).
@@ -187,6 +188,7 @@ class UISessionCache:
             self._discard_pending_root(old_root)
             for k in [key for key in self.generic_sections if key[0] == old_root]:
                 self.generic_sections.pop(k, None)
+            self.humanoid_wheel_parts.pop(old_root, None)
 
     def _drop_hud_roots_for(self, *, resource: int | None = None, holder: int | None = None) -> None:
         for k in [
@@ -202,6 +204,7 @@ class UISessionCache:
         for key in [k for k in self.ancestor_chains if k[0] == holder]:
             self.ancestor_chains.pop(key, None)
         self._drop_hud_roots_for(holder=holder)
+        self.humanoid_wheel_parts.clear()
 
     def get_resource_class(self, resource: int, root_addr: int | None = None, holder_addr: int | None = None) -> str | None:
         cls = self.resource_classes.get(resource)
@@ -264,6 +267,7 @@ class UISessionCache:
             self._pending_invalidated_holders, self._pending_unscoped_invalidation = set(), False
             if unscoped or not pending_holders:
                 self.hud_roots_fast.clear()
+                self.humanoid_wheel_parts.clear()
                 for col in (self.class_names, self.unqualified_traits, self.field_offsets, self.cataloged_traits,
                             self.reflected_slot_schemas, self._tick_reflected_traits,
                             self.focus_managers, self.root_managers, self.ancestor_chains, self.generic_sections,
@@ -313,6 +317,7 @@ class UISessionCache:
         self._pending_invalidated_holders.clear()
         self._pending_unscoped_invalidation = False
         self.hud_roots_fast.clear()
+        self.humanoid_wheel_parts.clear()
         self.fire_groups = self.mission_page = None
         self.market_headings = self.market_details = self.market_popup = None
         self.market_categories = {}

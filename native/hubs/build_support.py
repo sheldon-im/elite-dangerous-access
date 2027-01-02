@@ -12,6 +12,7 @@ from native.core.build_profiles import resolve_cargo_bay_offsets
 from native.core.profile_resolvers import (
     _MM_IF_VT_BASELINE,
     _MM_IF_VT_BY_BUILD,
+    resolve_humanoid_recipes,
     resolve_pool_specs,
     resolve_scalar,
     resolve_singleton_vtables,
@@ -127,10 +128,32 @@ def supported_features(build_id: str | None) -> frozenset[str]:
     return frozenset(name for name in FEATURES if checks[name])
 
 
+def humanoid_capabilities(build_id: str | None) -> frozenset[str]:
+    """Return Odyssey on-foot capabilities strictly backed by ``BuildProfile.bridges['humanoid_recipes']``."""
+    recipe = resolve_humanoid_recipes(build_id)
+    if not isinstance(recipe, Mapping) or 'core' not in recipe:
+        return frozenset()
+    if 'xform_dyn_layout' not in recipe:
+        return frozenset()
+    caps = {'pose', 'targets'}
+    if 'navmesh_layout' in recipe:
+        caps.add('navmesh')
+    if 'physics_layout' in recipe:
+        caps.add('physics')
+    return frozenset(caps)
+
+
+def is_humanoid_build_supported(build_id: str | None) -> bool:
+    """Return True only when ``build_id`` has verified Tier 3 humanoid pose/target support."""
+    return bool(humanoid_capabilities(build_id))
+
+
 __all__ = [
     'DATA_FLOW_KINDS',
     'FEATURES',
     'HUB_BACKED_KINDS',
+    'humanoid_capabilities',
+    'is_humanoid_build_supported',
     'is_native_data_flow_build_supported',
     'native_data_flow_kinds',
     'supported_features',

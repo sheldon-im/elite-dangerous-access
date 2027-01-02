@@ -361,7 +361,7 @@ class SpeechDeliveryMixin:
         pending, echo_coalesced = self._coalesce_toggle_echoes(pending)
         pending = self._with_fuel_runtime(pending)
         prepared_at = common.now() if pending else None
-        # Pause non-emergency auto-align pulses before handing speech to NVDA so
+        # Pause non-emergency ship auto-align pulses before handing speech to NVDA so
         # synthetic SendInput keystrokes never trigger NVDA's keyboard hook mid-utterance.
         if pending and self.compass_align is not None:
             total_chars = sum(len(getattr(m, 'text', '') or '') for m in pending)
@@ -470,6 +470,7 @@ class SpeechDeliveryMixin:
                 self.provider.set_combat_survival_monitoring(False)
                 self.provider.set_collision_monitoring(False)
                 self.provider.set_radar_monitoring(False)
+                self.provider.set_onfoot_monitoring(False)
             except Exception:
                 pass
         self._hud_monitor_active = False
@@ -522,11 +523,18 @@ class SpeechDeliveryMixin:
         self._fuel_burn.reset()
         self._prev_fuel_main = None
         self._coalesce_last_mono.clear()
+        deferred_buf = getattr(self, '_deferred_onfoot_speech', None)
+        if isinstance(deferred_buf, list):
+            deferred_buf.clear()
         self._last_sc_destination_drop = False
         self.docking_monitor.reset()
         self.combat_survival_monitor.reset()
         if getattr(self, 'combat_tactical_monitor', None) is not None:
             self.combat_tactical_monitor.reset()
+        reset_of = getattr(self, '_reset_onfoot_runtime_state', None)
+        if callable(reset_of):
+            reset_of()
+        self._onfoot_monitor_active = False
         self.obstacle_advisor.reset()
         self.trajectory_recorder.reset()
         self.star_avoidance.reset()
@@ -552,7 +560,7 @@ class SpeechDeliveryMixin:
         self._current_system_star_class = None
         self._star_blocks_forward_path = False
         self._ship_destroyed = False
-        for q_attr in ('_collision_samples', '_radar_samples'):
+        for q_attr in ('_collision_samples', '_radar_samples', '_onfoot_samples'):
             q = getattr(self, q_attr, None)
             if q is not None:
                 self._drain_queue(q)
@@ -630,6 +638,9 @@ class SpeechDeliveryMixin:
             except Exception:
                 pass
             self.spatial_beacon = None
+        close_of = getattr(self, '_close_onfoot_beacon', None)
+        if callable(close_of):
+            close_of()
         output_complete = True
         if self.speech is not None:
             try:
@@ -669,7 +680,7 @@ class SpeechDeliveryMixin:
         self._drain_queue(self._orbital_samples)
         self._drain_queue(self._docking_samples)
         self._drain_queue(self._combat_survival_samples)
-        for q_attr in ('_collision_samples', '_radar_samples'):
+        for q_attr in ('_collision_samples', '_radar_samples', '_onfoot_samples'):
             q = getattr(self, q_attr, None)
             if q is not None:
                 self._drain_queue(q)

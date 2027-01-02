@@ -19,6 +19,89 @@
       "vt_u64": "0x51c3ec0",
       "vtable_rva": "0x5694b08"
     },
+    "humanoid_recipes": {
+      "core": {
+        "ai_navmesh_pool_rva": "0x6001f80",
+        "ai_navmesh_vtable_rva": "0x51f4aa0",
+        "boardable_vessel_owned_offset": "0x2f8",
+        "boardable_vessel_pool_rva": "0x606ca40",
+        "boardable_vessel_trigger_entity_offset": "0xc8",
+        "boardable_vessel_trigger_holder_offset": "0x310",
+        "boardable_vessel_trigger_volume_offset": "0x0",
+        "boardable_vessel_vtable_rva": "0x53e7740",
+        "conversation_pool_rva": "0x60358e0",
+        "conversation_vendor_type_offset": "0x134",
+        "conversation_vtable_rva": "0x52b4d48",
+        "entity_interface_to_base_offset": "0x30",
+        "entity_vtable_rva": "0x51d9720",
+        "event_interactable_pool_rva": "0x602a3b0",
+        "event_interactable_vtable_rva": "0x5278a90",
+        "event_primary_tag_offset": "0x140",
+        "event_started_tag_offset": "0x150",
+        "eye_ecs_type_id_rva": "0x603cfa8",
+        "eye_matrix_offset": "0x200",
+        "eye_pool_rva": "0x60349c0",
+        "eye_vtable_rva": "0x52b10e0",
+        "humanoid_local_flag_offset": "0x78",
+        "humanoid_pool_rva": "0x6033ac0",
+        "humanoid_vtable_rva": "0x52ad7a8",
+        "identity_name_offset": "0x250",
+        "identity_pool_rva": "0x6035610",
+        "identity_vtable_rva": "0x52b4288",
+        "navmesh_locator_pool_rva": "0x6002250",
+        "navmesh_locator_vtable_rva": "0x51f5488",
+        "navmesh_owner_vtable_rva": "0x51f6be0",
+        "turbolift_name_offset": "0x1a8",
+        "turbolift_pool_rva": "0x603ee90",
+        "turbolift_vtable_rva": "0x52c9780",
+        "visor_pool_rva": "0x6037e80",
+        "visor_vtable_rva": "0x52c0740",
+        "xform_dyn_vel_offset": "0x2b8",
+        "xform_dynamic_vtable_rva": "0x55f5a30",
+        "xform_static_pos_offset": "0x178",
+        "xform_static_vtable_rva": "0x55f5ec0",
+        "xform_type_id_rva": "0x5fcb3b0"
+      },
+      "navmesh_layout": {
+        "dt_link_size": "0x10",
+        "dt_mesh_header_size": "0x64",
+        "dt_mesh_tile_size": "0x68",
+        "dt_navmesh_ptr_off": "0x110",
+        "dt_poly_size": "0x30",
+        "dt_poly_type_off": "0x1d",
+        "dt_poly_vc_off": "0x1c",
+        "hash_entry_count_off": "0xe8",
+        "hash_table_ptr_off": "0xf8",
+        "locator_owner_off": "0x40",
+        "wrap_array_off": "0x1e8"
+      },
+      "physics_layout": {
+        "physics_body_vtables": [
+          "0x5180b40",
+          "0x5180b48"
+        ],
+        "physics_compound_shape_vtable_rva": "0x5180d60",
+        "physics_scene_body_list_offset": "0x70",
+        "physics_scene_body_sentinel_offset": "0x60",
+        "physics_scene_offset": "0x250",
+        "physics_scene_vtable_rva": "0x5180aa0",
+        "physics_trimesh_shape_vtable_rva": "0x5180cf8",
+        "physics_world_pool_rva": "0x6054eb0",
+        "physics_world_vtable_rva": "0x532d3a8",
+        "prop_npc_obstacle_pool_rva": "0x6012bf0",
+        "prop_npc_obstacle_radius_offset": "0xec",
+        "prop_npc_obstacle_vtable_rva": "0x521df38"
+      },
+      "turbolift_button_layout": {
+        "pool_rva": "0x603eda0",
+        "vtable_rva": "0x52c93e8"
+      },
+      "xform_dyn_layout": {
+        "mat_flag_off": "0x410",
+        "mat_off_alt": "0x278",
+        "mat_off_primary": "0x188"
+      }
+    },
     "localisation": {
       "collection_slot1_rva": "0x6f74d0",
       "manager_ptr_rva": "0x5ff1f50",
@@ -66,7 +149,7 @@
     }
   },
   "build_id": "b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae",
-  "content_sha256": "643e0c07a68f1e5ccf40a94b233fbab673885439df0c527c0c8c9d7ee7fc26ed",
+  "content_sha256": "dd81e040cfa7fffc7844be537e46e195f20d854d86e3c285bc154ee3f9ee8c35",
   "game_version": "4.5.0.2",
   "pools": {
     "data_flow": [
@@ -657,6 +740,7 @@
       "flags_base": "0x98",
       "fuel_main_f32": "0x118",
       "fuel_reservoir_f32": "0x11c",
+      "gravity_f32": "0x124",
       "gui_focus_i32": "0xe0",
       "heading_i32": "0x138",
       "health_f32": "0x12c",
@@ -665,7 +749,8 @@
       "longitude_f32": "0x10c",
       "oxygen_f32": "0x128",
       "pips_i32": "0xd4",
-      "planet_radius_f32": "0x114"
+      "planet_radius_f32": "0x114",
+      "temperature_f32": "0x130"
     }
   }
 }

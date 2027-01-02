@@ -4166,6 +4166,454 @@ class CollectorResolutionTests(unittest.TestCase):
                     stop2.set()
                     self.assertTrue(prov2.stop().complete)
 
+    def test_humanoid_dialogue_datastore_pre_refresh_forwarding_and_refresh_gate_ko_en(self):
+        from elite_access.input_observation import InputEpochGate
+        from elite_access.ui.reader import _DefaultScaleformReader
+        from native.hubs.ui_root import (
+            HumanoidDialogueOptionView,
+            HumanoidDialogueRootView,
+            HumanoidHudRootView,
+            OutfittingRootView,
+            ScaleformRootGate,
+            UIRootSnapshot,
+        )
+
+        # 1. _DefaultScaleformReader.read_ui_root_snapshot forwards include_humanoid
+        #    (True by default, False when explicitly disabled) and read_outfitting_root passes False.
+        hub_calls: list[dict] = []
+
+        class _FakeSession:
+            supports_fast_packet = True
+            packet_id = None
+
+            def begin(self, *_args, **_kwargs):
+                self.packet_id = 1
+
+            def end_retry(self):
+                self.packet_id = None
+                return {'validated': True}
+
+            def discard(self):
+                self.packet_id = None
+
+        class _FakeHub:
+            def read_snapshot(self, _sess, _game, **kwargs):
+                hub_calls.append(dict(kwargs))
+                return UIRootSnapshot(
+                    status=None,
+                    active_contexts=(),
+                    game_state={},
+                    gate=ScaleformRootGate(),
+                    outfitting=OutfittingRootView(
+                        ship_name='Sidewinder',
+                        credits_balance=1000,
+                        insurance_cost=50,
+                        stored_modules_count=0,
+                        max_stored_modules=200,
+                        ship_is_hot=False,
+                        invalid_slot_reason='',
+                        groups=(),
+                        items_by_category={},
+                    ),
+                )
+
+        default_reader = _DefaultScaleformReader(Path('C:/synthetic'))
+        fake_sess = _FakeSession()
+        fake_hub = _FakeHub()
+        default_reader._ensure_session = lambda _ctx: (fake_sess, None)
+        default_reader._ensure_root_hub = lambda: fake_hub
+
+        default_reader.read_ui_root_snapshot(CONTEXT)
+        self.assertIs(hub_calls[-1].get('include_humanoid'), True)
+
+        default_reader.read_ui_root_snapshot(CONTEXT, include_humanoid=False)
+        self.assertIs(hub_calls[-1].get('include_humanoid'), False)
+
+        default_reader.read_outfitting_root(CONTEXT)
+        self.assertIs(hub_calls[-1].get('include_humanoid'), False)
+
+        # 2. _needs_intra_screen_ui_root_refresh gates HumanoidDialogueApp cleanly.
+        dlg_opt_1 = UIFocusSnapshot(
+            screen_kind='humanoid_ui',
+            root_class='HumanoidDialogueApp',
+            screen_label='Dialogue',
+            section_name=None,
+            section_label=None,
+            popup_label=None,
+            control_name='opt1',
+            control_class='DialogueOptionBtn',
+            texts=('Accept mission',),
+            focused_index=0,
+            enabled=True,
+        )
+        dlg_opt_2 = UIFocusSnapshot(
+            screen_kind='humanoid_ui',
+            root_class='HumanoidDialogueApp',
+            screen_label='Dialogue',
+            section_name=None,
+            section_label=None,
+            popup_label=None,
+            control_name='opt2',
+            control_class='DialogueOptionBtn',
+            texts=('Decline',),
+            focused_index=1,
+            enabled=True,
+        )
+        dlg_root_snap = UIRootSnapshot(
+            status=None,
+            active_contexts=('HumanoidDialogue',),
+            game_state={},
+            gate=ScaleformRootGate(),
+            humanoid_hud=HumanoidHudRootView(suit_name='Maverick Suit'),
+            humanoid_dialogue=HumanoidDialogueRootView(
+                subtitle='Need a courier.',
+                options=(HumanoidDialogueOptionView(0, 'Accept mission'),),
+            ),
+        )
+        self.assertFalse(UIProvider._needs_intra_screen_ui_root_refresh(
+            'HumanoidDialogueApp', dlg_opt_1, dlg_opt_1, dlg_root_snap, elapsed_since_poll=1.0,
+        ))
+        self.assertFalse(UIProvider._needs_intra_screen_ui_root_refresh(
+            'HumanoidDialogueApp', dlg_opt_2, dlg_opt_1, dlg_root_snap, elapsed_since_poll=0.25,
+        ))
+        self.assertTrue(UIProvider._needs_intra_screen_ui_root_refresh(
+            'HumanoidDialogueApp', dlg_opt_2, dlg_opt_1, dlg_root_snap, elapsed_since_poll=0.40,
+        ))
+
+        # 3. Live polling: HumanoidDialogueApp uses include_humanoid=True and include_extra_contexts=False,
+        #    while MissionBoardApp and generic_ui keep include_humanoid=False.
+        mb_snap = UIFocusSnapshot(
+            screen_kind='station_service',
+            root_class='MissionBoardApp',
+            screen_label='Mission Board',
+            section_name=None,
+            section_label=None,
+            popup_label=None,
+            control_name='cat0',
+            control_class='MissionCategoryButton',
+            texts=('Transport',),
+            enabled=True,
+        )
+        gen_snap = UIFocusSnapshot(
+            screen_kind='generic_ui',
+            root_class='CustomTerminalApp',
+            screen_label='Custom Terminal',
+            section_name=None,
+            section_label=None,
+            popup_label=None,
+            control_name='btn0',
+            control_class='Button',
+            texts=('Open',),
+            enabled=True,
+        )
+        plain_root_snap = UIRootSnapshot(
+            status=None, active_contexts=(), game_state={}, gate=ScaleformRootGate(),
+        )
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                cur_focus = {'snap': dlg_opt_1}
+                root_calls: list[dict] = []
+
+                class _DialogueReader:
+                    def read_focus(self, _ctx, *, gui_focus=None, should_abort=None):
+                        return cur_focus['snap'], time.monotonic_ns()
+
+                    def read_ui_root_snapshot(self, _ctx, **kwargs):
+                        root_calls.append(dict(kwargs))
+                        snap = dlg_root_snap if kwargs.get('include_humanoid') else plain_root_snap
+                        return snap, time.monotonic_ns()
+
+                    def close(self):
+                        return CLOSED
+
+                def _wait_msg(provider):
+                    deadline = time.monotonic() + 1.5
+                    while time.monotonic() < deadline:
+                        msgs = provider.poll_messages(verified_only=True)
+                        if msgs:
+                            return msgs[0]
+                        time.sleep(0.005)
+                    self.fail('Timed out waiting for UIProvider message')
+
+                stop = threading.Event()
+                owned = object()
+                gate = InputEpochGate(CONTEXT, owned)
+                gate.bind()
+                gate.foreground(True, neutral=True)
+                prov = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _DialogueReader(),
+                )
+                prov.bind_input_gate(gate)
+                prov.set_gui_focus(None)
+                prov.start(CONTEXT, owned_handle=owned, stop=stop)
+                try:
+                    m_dlg = _wait_msg(prov)
+                    prov.message_started(m_dlg)
+                    prov.message_finished(m_dlg, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 1)
+                    self.assertIs(root_calls[0].get('include_humanoid'), True)
+                    self.assertIs(root_calls[0].get('include_extra_contexts'), False)
+                    self.assertIsNotNone(prov._last_ui_root_snapshot.humanoid_dialogue)
+                    self.assertIsNotNone(prov._last_ui_root_snapshot.humanoid_hud)
+
+                    cur_focus['snap'] = mb_snap
+                    prov.set_gui_focus(5)
+                    gate.event(ord(' '), True)
+                    gate.event(ord(' '), False)
+                    m_mb = _wait_msg(prov)
+                    prov.message_started(m_mb)
+                    prov.message_finished(m_mb, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 2)
+                    self.assertIs(root_calls[1].get('include_humanoid'), False)
+                    self.assertIs(root_calls[1].get('include_mission_board'), True)
+
+                    cur_focus['snap'] = gen_snap
+                    gate.event(ord('S'), True)
+                    gate.event(ord('S'), False)
+                    m_gen = _wait_msg(prov)
+                    prov.message_started(m_gen)
+                    prov.message_finished(m_gen, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 3)
+                    self.assertIs(root_calls[2].get('include_humanoid'), False)
+                    self.assertIs(root_calls[2].get('include_extra_contexts'), True)
+                finally:
+                    stop.set()
+                    self.assertTrue(prov.stop().complete)
+
+    def test_monitor_polling_invalidates_pending_physics_grid_when_nav_covers_concourse_or_boarding_ko_en(self):
+        from types import SimpleNamespace
+        from elite_access.ui.monitor_polling import MonitorPollingMixin
+        from elite_access.ui.polling import _PollLoopState
+
+        class _Harness(MonitorPollingMixin):
+            IDLE_POLL_SECONDS = 0.22
+
+            def __init__(self) -> None:
+                self._lock = threading.Lock()
+                self._context = CONTEXT
+                self._input_gate = None
+                self._gui_focus = None
+                self._cockpit_ui_absent_confirmed = True
+                self._last_native_status = None
+                self._last_ui_root_snapshot = None
+                self._last_humanoid_snapshot = None
+                self._onfoot_read_seq = 0
+                self._last_humanoid_navmesh = None
+                self._last_humanoid_navmesh_ns = None
+                self._last_humanoid_physics_grid = None
+                self._last_humanoid_physics_grid_ns = None
+                self._onfoot_discovery_mono = 0.0
+                self._onfoot_markers_mono = 0.0
+
+            def has_active_ui_context(self) -> bool:
+                return False
+
+        pose = SimpleNamespace(
+            world_pos=(0.0, 0.0, 0.0),
+            right=(1.0, 0.0, 0.0),
+            up=(0.0, 1.0, 0.0),
+            forward=(0.0, 0.0, 1.0),
+        )
+        cfg = {
+            'input_epoch': 1,
+            'gui_focus': None,
+            'compass_streaming': False,
+            'compass_cb': None,
+            'hud_monitor': False,
+            'hud_monitor_cb': None,
+            'hud_monitor_iv': 0.5,
+            'hud_monitor_topic': 'all',
+            'sc_monitor': False,
+            'sc_monitor_cb': None,
+            'sc_monitor_iv': 0.5,
+            'sc_last_idx': None,
+            'orbital_monitor': False,
+            'orbital_monitor_cb': None,
+            'orbital_monitor_iv': 0.5,
+            'docking_monitor': False,
+            'docking_monitor_cb': None,
+            'docking_monitor_iv': 0.5,
+            'cs_monitor': False,
+            'cs_monitor_cb': None,
+            'cs_monitor_iv': 0.5,
+            'cs_monitor_read_combat': False,
+            'collision_monitor': False,
+            'collision_monitor_cb': None,
+            'collision_monitor_iv': 0.5,
+            'radar_monitor': False,
+            'radar_monitor_cb': None,
+            'radar_monitor_iv': 0.5,
+            'onfoot_monitor': True,
+            'onfoot_monitor_cb': None,
+            'onfoot_monitor_iv': 0.05,
+        }
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                for case_name, of_snap, nav_obj in (
+                    (
+                        'nav_covers',
+                        SimpleNamespace(on_foot=True, zone='hangar', pose=pose, targets=()),
+                        SimpleNamespace(polys=(1,), contains_world_point=lambda *_a, **_k: True),
+                    ),
+                    (
+                        'concourse',
+                        SimpleNamespace(on_foot=True, zone='concourse', pose=pose, targets=()),
+                        None,
+                    ),
+                    (
+                        'boarding',
+                        SimpleNamespace(on_foot=False, zone='', pose=None, targets=()),
+                        None,
+                    ),
+                ):
+                    with self.subTest(case=case_name):
+                        inv_calls = [0]
+
+                        class _PendingPhysReader:
+                            def read_humanoid_state(self, _ctx, **_kw):
+                                return of_snap, time.monotonic_ns()
+
+                            def read_humanoid_navmesh(self, _ctx, **_kw):
+                                return (nav_obj, time.monotonic_ns()) if nav_obj is not None else None
+
+                            def has_pending_humanoid_physics_grid(self):
+                                return True
+
+                            def invalidate_humanoid_physics_grid(self):
+                                inv_calls[0] += 1
+
+                        h = _Harness()
+                        ls = _PollLoopState()
+                        ls.last_onfoot_physics_was_pending = True
+                        h._poll_cockpit_monitors(_PendingPhysReader(), ls, cfg, fg_ns=True)
+                        self.assertEqual(inv_calls[0], 1, f'{case_name} must invalidate pending physics grid')
+                        self.assertFalse(ls.last_onfoot_physics_was_pending)
+
+    def test_onfoot_hold_key_observes_wheel_ignores_autorepeat_and_clears_on_release_ko_en(self):
+        from elite_access.input_observation import InputEpochGate
+
+        for lang, open_expected, next_expected in (
+            ('ko', 'Insight Hub, 중앙', 'Comms'),
+            ('en', 'Insight Hub, Center', 'Comms'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                center_txt = '중앙' if lang == 'ko' else 'Center'
+                s_center = UIFocusSnapshot(
+                    screen_kind='humanoid_hud_overlay', root_class='HumanoidHUDApp',
+                    screen_label='Insight Hub', section_name=None, section_label=None,
+                    popup_label=None, control_name='access_wheel_center',
+                    control_class='components::CentralFocusElement', texts=(center_txt,),
+                )
+                s_comms = UIFocusSnapshot(
+                    screen_kind='humanoid_hud_overlay', root_class='HumanoidHUDApp',
+                    screen_label='Insight Hub', section_name=None, section_label=None,
+                    popup_label=None, control_name='access_wheel_top',
+                    control_class='components::AccessWheelButton', texts=('Comms',),
+                )
+
+                owned = object()
+                gate = InputEpochGate(CONTEXT, owned)
+                gate.bind()
+                gate.foreground(True, neutral=True)
+                gate.set_onfoot_walk_vks(frozenset({ord('W')}))
+
+                state = {'phase': 'closed', 'q_reads': 0, 'w_reads': 0, 'focus_calls': 0}
+
+                class _WheelReader(_FakeReader):
+                    def read_humanoid_state(self, _ctx, **_kw):
+                        return None
+
+                    def read_focus(self, context, *, gui_focus, should_abort=None):
+                        state['focus_calls'] += 1
+                        if state['phase'] == 'w_walk':
+                            state['w_reads'] += 1
+                            return None
+                        if state['phase'] == 'q_hold':
+                            state['q_reads'] += 1
+                            if state['q_reads'] == 1:
+                                return None  # First poll before hold threshold opens wheel.
+                            return s_center, time.monotonic_ns()
+                        if state['phase'] == 'q_d_tap':
+                            return s_comms, time.monotonic_ns()
+                        return None
+
+                prov = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _WheelReader([]),
+                )
+                prov.IDLE_POLL_SECONDS = 0.25
+                prov.ABSENT_POLL_SECONDS = 0.25
+                prov.ONFOOT_HOLD_UI_POLL_SECONDS = 0.02
+                prov.SETTLE_POLL_SECONDS = 0.01
+                prov.bind_input_gate(gate)
+                prov.set_gui_focus(None)
+                prov.set_onfoot_monitoring(True, callback=lambda _s: None, interval_s=0.05)
+
+                stop = threading.Event()
+                prov.start(CONTEXT, owned_handle=owned, stop=stop)
+                try:
+                    # Wait for initial absent confirmation.
+                    deadline = time.monotonic() + 1.0
+                    while time.monotonic() < deadline:
+                        with prov._lock:
+                            if prov._cockpit_ui_absent_confirmed:
+                                break
+                        time.sleep(0.01)
+                    self.assertTrue(prov._cockpit_ui_absent_confirmed)
+
+                    # Pure W walking stays throttled at IDLE_POLL_SECONDS (not fast-polled).
+                    state['phase'] = 'w_walk'
+                    state['w_reads'] = 0
+                    gate.event(ord('W'), True)
+                    time.sleep(0.18)
+                    gate.event(ord('W'), False)
+                    self.assertLessEqual(state['w_reads'], 3)
+
+                    # Hold Q -> gate.can_observe() is False, yet wheel still opens and announces!
+                    state['phase'] = 'q_hold'
+                    state['q_reads'] = 0
+                    prov.publication_ready.clear()
+                    gate.event(ord('Q'), True)
+                    self.assertFalse(gate.can_observe())
+                    self.assertTrue(prov.publication_ready.wait(1.5), 'wheel must publish while Q is held')
+                    m0 = prov.poll_messages(verified_only=True)
+                    self.assertEqual([m.text for m in m0], [open_expected])
+                    prov.message_started(m0[0])
+                    prov.message_finished(m0[0], {'outcome': 'completed', 'status_code': 0}, True)
+
+                    # Simulate OS key-repeat while Q stays held: focus must remain live & not re-announce.
+                    for _ in range(3):
+                        gate.event(ord('Q'), True)
+                    self.assertTrue(prov.has_live_ui_focus_for_cancel())
+                    self.assertEqual(prov.poll_messages(verified_only=True), [])
+
+                    # Tap D while Q is still held -> immediate update to Comms.
+                    state['phase'] = 'q_d_tap'
+                    prov.publication_ready.clear()
+                    gate.event(ord('D'), True)
+                    gate.event(ord('D'), False)
+                    self.assertTrue(prov.publication_ready.wait(1.5), 'wheel navigation must publish while Q is held')
+                    m1 = prov.poll_messages(verified_only=True)
+                    self.assertEqual([m.text for m in m1], [next_expected])
+                    prov.message_started(m1[0])
+                    prov.message_finished(m1[0], {'outcome': 'completed', 'status_code': 0}, True)
+
+                    # Release Q -> wheel closes and live UI focus clears promptly.
+                    state['phase'] = 'closed'
+                    gate.event(ord('Q'), False)
+                    deadline = time.monotonic() + 1.0
+                    while time.monotonic() < deadline and prov.has_live_ui_focus_for_cancel():
+                        time.sleep(0.01)
+                    self.assertFalse(prov.has_live_ui_focus_for_cancel())
+                finally:
+                    stop.set()
+                    self.assertTrue(prov.stop().complete)
+
 
 if __name__ == '__main__':
     unittest.main()

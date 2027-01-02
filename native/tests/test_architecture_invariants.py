@@ -106,6 +106,7 @@ class NativeArchitectureInvariantsTests(unittest.TestCase):
                 'native.hubs.ship_state',
                 'native.hubs.data_flow',
                 'native.hubs.universe',
+                'native.hubs.humanoid_state',
                 'native.hubs.build_support',
                 'native.re',
                 'native.tests',
@@ -113,7 +114,7 @@ class NativeArchitectureInvariantsTests(unittest.TestCase):
         )
 
     def test_domain_hubs_have_zero_cross_hub_imports_and_no_re_imports(self) -> None:
-        domain_hubs = ('ui_root', 'ship_state', 'data_flow', 'universe')
+        domain_hubs = ('ui_root', 'ship_state', 'data_flow', 'universe', 'humanoid_state')
         for hub_name in domain_hubs:
             with self.subTest(hub=hub_name):
                 other_hubs = tuple(f'native.hubs.{other}' for other in domain_hubs if other != hub_name)

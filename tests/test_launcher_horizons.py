@@ -118,7 +118,7 @@ class LauncherHorizonsAndOnFootTests(unittest.TestCase):
             worker._check_odyssey_on_foot_warning('on_foot')
         self.assertEqual(len(notices), 1)
         self.assertIn('Odyssey 도보', notices[0])
-        self.assertIn('Elite Dangerous: Horizons', notices[0])
+        self.assertIn('PageUp', notices[0])
         self.assertEqual(records[0][1], 'odyssey_on_foot_detected')
 
         # Switch to ship, then back to on_foot in EN -> resets and announces in English
@@ -126,8 +126,8 @@ class LauncherHorizonsAndOnFootTests(unittest.TestCase):
         with use_language('en'):
             worker._check_odyssey_on_foot_warning('on_foot')
         self.assertEqual(len(notices), 2)
-        self.assertIn('on foot in Odyssey', notices[1])
-        self.assertIn('Elite Dangerous: Horizons', notices[1])
+        self.assertIn('Odyssey on-foot navigation', notices[1])
+        self.assertIn('PageUp', notices[1])
 
     def test_ensure_live_horizons_wait_for_play_retries_transient_disabled_play(self):
         desktop = Desktop(_ROOT)

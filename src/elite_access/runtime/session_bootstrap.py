@@ -371,6 +371,10 @@ class SessionBootstrapMixin:
             mon = getattr(self, mon_attr, None)
             if mon is not None:
                 mon.reset()
+        reset_of = getattr(self, '_reset_onfoot_runtime_state', None)
+        if callable(reset_of):
+            reset_of()
+        self._onfoot_monitor_active = False
         self._fuel_burn.reset()
         self._prev_fuel_main = None
         self._coalesce_last_mono.clear()
@@ -425,6 +429,7 @@ class SessionBootstrapMixin:
             ship_state_snapshot_getter=getattr(self, '_latest_ship_state_snapshot', None),
             universe_snapshot_getter=getattr(self, '_latest_universe_snapshot', None),
             data_flow_snapshot_getter=getattr(self, '_latest_data_flow_snapshot', None),
+            humanoid_snapshot_getter=getattr(self, '_latest_humanoid_snapshot', None),
         )
         self.cleanup_proof = ProviderStopProof(detail='provider_start_pending')
         toggle_vk, require_alt = self._resolve_toggle_binding('ship')

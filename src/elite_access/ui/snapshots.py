@@ -351,6 +351,107 @@ class SnapshotsMixin:
         pair = self.latest_radar_snapshot_with_timestamp(max_age_s=max_age_s)
         return pair[0] if pair is not None else None
 
+    def set_onfoot_monitoring(
+        self,
+        enabled: bool,
+        *,
+        callback=None,
+        interval_s: float = 0.24,
+        fast_pose_interval_s: float | None = None,
+        discovery_interval_s: float = 0.20,
+        markers_interval_s: float = 0.06,
+    ) -> None:
+        """Enable 3-tier Odyssey on-foot polling (50 Hz fast pose, 5 Hz world discovery, 10-20 Hz markers)."""
+        with self._lock:
+            self._onfoot_monitor_enabled = bool(enabled)
+            req_iv = float(interval_s)
+            if fast_pose_interval_s is not None:
+                self._onfoot_monitor_interval_s = max(0.020, float(fast_pose_interval_s))
+            elif req_iv <= 0.025:
+                self._onfoot_monitor_interval_s = max(0.020, req_iv)
+            else:
+                self._onfoot_monitor_interval_s = max(0.035, req_iv)
+            self._onfoot_discovery_interval_s = max(0.10, float(discovery_interval_s))
+            self._onfoot_markers_interval_s = max(0.05, min(0.10, float(markers_interval_s)))
+            if callback is not None or not enabled:
+                self._onfoot_monitor_callback = callback if enabled else None
+            self._wake.set()
+        if self._input_gate is not None:
+            self._input_gate.wake_waiters()
+
+    def set_onfoot_tracked_target(self, entity_addr: int | None) -> None:
+        """Set the single active tracked target entity address for 50 Hz fast pose tracking."""
+        val = int(entity_addr) if isinstance(entity_addr, int) and entity_addr > 0 else 0
+        with self._lock:
+            self._onfoot_tracked_entity_addr = val
+
+    def set_onfoot_turning_fast(self, active: bool) -> None:
+        """Isolate 1 ms 50 Hz fast pose reads from heavy discovery/markers during active turns (<= 0.45 s)."""
+        want = bool(active)
+        changed = False
+        with self._lock:
+            prev = bool(getattr(self, '_onfoot_turning_fast', False))
+            if want != prev:
+                self._onfoot_turning_fast = want
+                self._onfoot_turning_fast_since = time.monotonic() if want else 0.0
+                changed = True
+            elif not want:
+                self._onfoot_turning_fast_since = 0.0
+        if changed:
+            self._wake.set()
+
+    def set_onfoot_elevator_active(self, active: bool) -> None:
+        """Defer heavy Hangar PhysicsNavGrid rebuilds while elevator entry/exit guidance is active."""
+        want = bool(active)
+        released = False
+        with self._lock:
+            prev = bool(getattr(self, '_onfoot_elevator_active', False))
+            if want != prev:
+                self._onfoot_elevator_active = want
+                released = bool(prev and not want)
+        if released:
+            self._wake.set()
+
+    def request_humanoid_snapshot(self, *, timeout: float = 0.45):
+        """Request one fresh HumanoidStateSnapshot on the single collector worker."""
+        with self._lock:
+            thread = self._thread
+            if (thread is None or not thread.is_alive() or self._cancel.is_set()
+                    or (self._host_stop is not None and self._host_stop.is_set())):
+                return None
+            start_seq = self._onfoot_read_seq
+            self._onfoot_done_event.clear()
+            self._onfoot_req_event.set()
+            self._wake.set()
+        if self._input_gate is not None:
+            self._input_gate.wake_waiters()
+        if not self._onfoot_done_event.wait(timeout):
+            return None
+        with self._lock:
+            if self._onfoot_read_seq <= start_seq:
+                return None
+            return self._last_humanoid_snapshot
+
+    def latest_humanoid_snapshot(self, *, max_age_s: float = 2.5):
+        with self._lock:
+            snap = self._last_humanoid_snapshot
+            ts = self._last_humanoid_ns
+        if snap is None or ts is None:
+            return None
+        if 0 <= time.monotonic_ns() - ts <= int(max_age_s * 1_000_000_000):
+            return snap
+        return None
+
+    def latest_humanoid_navmesh(self):
+        """Return the latest cached Detour v7 NavMeshGraph for the active on-foot zone (or None)."""
+        with self._lock:
+            return self._last_humanoid_navmesh
+
+    def latest_humanoid_physics_grid(self):
+        """Return the latest cached fPhysics 2.5D PhysicsNavGrid for non-NavMesh on-foot zones (or None)."""
+        with self._lock:
+            return self._last_humanoid_physics_grid
+
     def set_galaxy_map_monitoring(
         self,
         enabled: bool,

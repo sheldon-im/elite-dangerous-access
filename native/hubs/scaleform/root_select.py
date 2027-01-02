@@ -37,6 +37,7 @@ from native.hubs.scaleform.resources import (
 )
 from native.hubs.scaleform.constants import BUTTON_GROUP_VTABLE_RVA
 from native.hubs.scaleform.scheduler_discovery import read_ui_scheduler_components
+from native.hubs.scaleform.screens.humanoid_wheel import extract_humanoid_wheel_focus
 
 
 def _is_chat_overlay_active(
@@ -338,6 +339,7 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
 
     checked_closed_roots: dict[int, dict[str, Any]] = {}
     implicit_hits: dict[int, dict[str, Any]] = {}
+    humanoid_wheel_hits: dict[int, dict[str, Any]] = {}
 
     def _probe_root_live_focus(
         graph: DiscoveryPacket,
@@ -400,6 +402,8 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                         return 5  # Known non-UI app (HUD/radar/reticle): check last.
                     if spec0[0] <= 1:
                         return 0  # DialogBoxApp / MainMenuApp always checked first.
+                    if spec0[1] == 'humanoid_hud_overlay' and gui_focus not in (None, 0):
+                        return 5
                     if spec0[1] in ('options', 'insurance_menu', 'dialog_overlay', 'commander_creation', 'avatar_editor'):
                         return 1  # Modal/options/rebuy/creation/avatar screens ahead of station sub-apps.
                     if cached == target_cockpit and gui_focus in (6, 7, 8, 11):
@@ -442,6 +446,8 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                                 break
                             continue
                     elif spec_pre[1] == 'map_ui' and gui_focus is not None and gui_focus not in (6, 7, 8):
+                        continue
+                    elif spec_pre[1] == 'humanoid_hud_overlay' and gui_focus not in (None, 0):
                         continue
                     elif gui_focus in (1, 2, 3, 4):
                         if spec_pre[1] in ('station_menu', 'station_service', 'codex'):
@@ -486,6 +492,8 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                     continue
             if screen_kind == 'cockpit_panel' and cls != target_cockpit:
                 continue
+            if screen_kind == 'humanoid_hud_overlay' and gui_focus not in (None, 0):
+                continue
             if screen_kind == 'map_ui' and gui_focus is not None and gui_focus not in (6, 7, 8):
                 continue
             if screen_kind == 'codex' and gui_focus in (1, 2, 3, 4, 5, 6, 7, 8):
@@ -496,7 +504,28 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
             is_open = fvals['isOpen']
             is_closing = fvals['isClosing']
             implicit_open = False
-            if (is_open is None
+            if screen_kind == 'humanoid_hud_overlay':
+                if is_closing is True or root.get('own_visible') is False or is_open is False:
+                    if is_open is False and holder_addr is not None and cache is not None:
+                        open_off = _resolve_slot_offset(graph, root, 'isOpen', 'boolean', cache)
+                        if open_off is not None:
+                            checked_closed_roots[resource] = {
+                                'resource': resource,
+                                'resource_slot': resource_slot,
+                                'holder': holder_addr,
+                                'prio': prio,
+                                'screen_kind': screen_kind,
+                                'root_as3': root['as3'],
+                                'root_as3_slot': root['owner_slot'],
+                                'is_open_off': open_off,
+                            }
+                    continue
+                wheel_hit = extract_humanoid_wheel_focus(graph, root, cache)
+                if wheel_hit is None:
+                    continue
+                humanoid_wheel_hits[resource] = wheel_hit
+                implicit_open = True
+            elif (is_open is None
                     and is_closing is not True
                     and root.get('own_visible') is True
                     and screen_kind in ('commander_creation', 'avatar_editor', 'generic_ui')):
@@ -543,14 +572,27 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
         candidates.sort(key=lambda item: (item[0], 0 if item[2] != 'station_service' else 1))
         has_generic = any(item[2] == 'generic_ui' for item in candidates)
         if not has_generic or candidates[0][0] == 0:
-            return candidates[0]
+            winner = candidates[0]
+            if winner[2] == 'humanoid_hud_overlay':
+                w_res = number(winner[5]['resource']) if 'resource' in winner[5] else None
+                w_hit = humanoid_wheel_hits.get(w_res) if w_res is not None else None
+                if w_hit is not None:
+                    try:
+                        io._pre_extracted_focus_hit = w_hit
+                    except Exception:
+                        pass
+            return winner
         # Fail-closed live-focus ordering when an unregistered generic_ui root competes with
         # background prio>=2 roots (e.g. Elite4CockpitServicesPanelApp open behind a station app).
         first_registered = candidates[0] if candidates[0][2] != 'generic_ui' else None
         for cand in candidates:
-            _cp, c_cls, _ck, _cl, c_graph, c_chain, c_root = cand
+            _cp, c_cls, c_kind, _cl, c_graph, c_chain, c_root = cand
             c_res = number(c_chain['resource']) if 'resource' in c_chain else None
-            probed_hit = implicit_hits.get(c_res) if c_res is not None else None
+            probed_hit = (
+                humanoid_wheel_hits.get(c_res)
+                if (c_kind == 'humanoid_hud_overlay' and c_res is not None)
+                else (implicit_hits.get(c_res) if c_res is not None else None)
+            )
             if probed_hit is None:
                 probed_hit = _probe_root_live_focus(c_graph, c_chain, c_root, c_cls)
             if probed_hit is not None:
@@ -559,6 +601,14 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                 except Exception:
                     pass
                 return cand
+        if first_registered is not None and first_registered[2] == 'humanoid_hud_overlay':
+            f_res = number(first_registered[5]['resource']) if 'resource' in first_registered[5] else None
+            f_hit = humanoid_wheel_hits.get(f_res) if f_res is not None else None
+            if f_hit is not None:
+                try:
+                    io._pre_extracted_focus_hit = f_hit
+                except Exception:
+                    pass
         return first_registered
 
     chosen = _scan(primary_rows)
@@ -600,7 +650,7 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                     open_off is not None
                     and close_off is not None
                     and isinstance(rnode, dict)
-                    and c_kind != 'chat_overlay'
+                    and c_kind not in ('chat_overlay', 'humanoid_hud_overlay')
                 )
                 if can_cache:
                     for p_res, _p_slot, _p_mgr in primary_rows:
@@ -635,6 +685,11 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                                 continue
                             if p_kind == 'chat_overlay':
                                 if gui_focus in (1, 2, 4, 5, 6, 7, 8, 11):
+                                    continue
+                                can_cache = False
+                                break
+                            if p_kind == 'humanoid_hud_overlay':
+                                if gui_focus not in (None, 0):
                                     continue
                                 can_cache = False
                                 break
