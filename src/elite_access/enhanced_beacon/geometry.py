@@ -745,7 +745,7 @@ def build_solution_from_safety_decision(
     bcls = str(getattr(safety_situation, 'threat_body_class', 'unknown') or 'unknown').casefold()
     detour_active = bool(getattr(safety_decision, 'detour_active', False))
     detour_entered = bool(getattr(safety_decision, 'detour_entered', False))
-    path_just_cleared = bool(getattr(safety_decision, 'detour_exited', False))
+    path_just_cleared = bool(getattr(safety_decision, 'detour_cleared_geometrically', False))
     detour_slew_converged = bool(getattr(safety_decision, 'detour_slew_converged', False))
     detour_kind: str | None = (
         ('planet_body' if bcls in ('planet', 'moon', 'other_celestial') else 'hazard_star')

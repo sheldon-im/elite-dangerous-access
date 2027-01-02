@@ -264,7 +264,11 @@ class SafetyPresentationArbiter:
             return False
         if decision.tier == SafetyTier.CLEAR:
             return False
-        if situation.phase == FlightPhase.SUPERCRUISE_SCOOPING and decision.tier < SafetyTier.EMERGENCY:
+        if (
+            situation.phase == FlightPhase.SUPERCRUISE_SCOOPING
+            and decision.tier < SafetyTier.EMERGENCY
+            and not decision.detour_active
+        ):
             return False
         if not situation.threat_in_front and decision.tier < SafetyTier.EMERGENCY:
             return False
@@ -286,6 +290,7 @@ class SafetyPresentationArbiter:
                 detour_active=False,
                 detour_entered=False,
                 detour_exited=False,
+                detour_cleared_geometrically=False,
                 override_beacon_target=False,
                 suppress_target_beacon=False,
                 speech_event=None,

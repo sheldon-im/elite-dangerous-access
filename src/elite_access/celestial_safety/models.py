@@ -250,6 +250,7 @@ class SafetyDecision:
     detour_active: bool = False
     detour_entered: bool = False
     detour_exited: bool = False
+    detour_cleared_geometrically: bool = False
     detour_local_ruf: tuple[float, float, float] | None = None
     detour_direction_code: str | None = None
     detour_slew_converged: bool = False
