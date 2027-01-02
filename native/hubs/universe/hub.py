@@ -26,6 +26,11 @@ from .constants import (
     UniverseBuildRecipe,
     classify_space_zone,
 )
+from .dss_reader import (
+    DssNativeSnapshot,
+    DssSystemCache,
+    read_dss_native_state,
+)
 from .fss_reader import (
     FssScreen,
     FssSignals,
@@ -71,6 +76,7 @@ class UniverseHub:
         self.macro_reader = macro_reader or MacroSystemReader()
         self.fss_signals = fss_signals if fss_signals is not None else FssSignals()
         self.fss_screen = fss_screen if fss_screen is not None else FssScreen()
+        self.dss_cache = DssSystemCache()
         self._identity: tuple[int | None, str | None, str, int] | None = None
         self._generation: int = 0
         self._latest: UniverseSnapshot | None = None
@@ -85,6 +91,7 @@ class UniverseHub:
         self.resource_table.invalidate()
         self.fss_signals = FssSignals()
         self.fss_screen.invalidate()
+        self.dss_cache.invalidate()
         self._identity = None
         self._latest = None
         self._last_macro_mono = 0.0
@@ -97,6 +104,10 @@ class UniverseHub:
         if snapshot is None or not with_text:
             return snapshot, None
         return snapshot, self.fss_screen.read_text(session)
+
+    def read_dss(self, session) -> DssNativeSnapshot | None:
+        """Read Detailed Surface Scanner native state from SAAModeActivity and ProbeMgr pools."""
+        return read_dss_native_state(session, cache=self.dss_cache)
 
     def _ensure_identity(
         self,

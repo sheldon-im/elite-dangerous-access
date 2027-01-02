@@ -18,6 +18,7 @@ from ..i18n import pick
 from ..input_observation import InputEpochGate, _UIInputStamp
 from ..product_provider import HostContextProof, ProductContext, ProviderStopProof
 from ..protocol import SpeechMessage
+from .dss_polling import DssPollingMixin
 from .fss_polling import FssPollingMixin
 from .messages import MessagesMixin
 from .monitor_polling import MonitorPollingMixin
@@ -36,6 +37,7 @@ class UIProvider(
     SnapshotsMixin,
     MessagesMixin,
     FssPollingMixin,
+    DssPollingMixin,
 ):
     """Single-worker Scaleform UI provider for menus, options, dialogs, and cockpit panels."""
 
@@ -186,6 +188,7 @@ class UIProvider(
         self._docking_req_event = threading.Event()
         self._docking_done_event = threading.Event()
         self._fss_callback = None
+        self._dss_callback = None
         self._docking_monitor_enabled = False
         self._docking_monitor_callback = None
         self._docking_monitor_interval_s = 0.25
@@ -592,6 +595,7 @@ class UIProvider(
             self._docking_monitor_enabled = False
             self._docking_monitor_callback = None
             self._fss_callback = None
+            self._dss_callback = None
             self._cs_monitor_enabled = False
             self._cs_monitor_callback = None
             self._collision_monitor_enabled = False

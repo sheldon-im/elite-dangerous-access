@@ -113,6 +113,7 @@ NON_UI_HUD_APPS: frozenset[str] = frozenset({
     'TutorialApp',
     'LoadingScreenHintsApp',
     'FssHUDApp',
+    'SaaHUDApp',
 })
 
 _FRONTEND_SECONDARY_KINDS: frozenset[str] = frozenset({

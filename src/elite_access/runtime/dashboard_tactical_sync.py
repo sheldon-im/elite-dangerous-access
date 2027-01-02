@@ -273,6 +273,9 @@ class DashboardTacticalSyncMixin:
         sync_fss = getattr(self, '_sync_fss', None)
         if callable(sync_fss):
             sync_fss(gui_focus=gui_focus, in_game=in_game_now, dash_open=dash_open, foreground=beacons_fg)
+        sync_dss = getattr(self, '_sync_dss', None)
+        if callable(sync_dss):
+            sync_dss(gui_focus=gui_focus, in_game=in_game_now, dash_open=dash_open, foreground=beacons_fg)
 
         # Pure-RPM manual docking pad alignment monitor & audio beacon
         want_docking_monitor = (

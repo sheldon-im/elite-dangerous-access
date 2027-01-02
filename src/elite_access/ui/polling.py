@@ -41,6 +41,9 @@ class _PollLoopState:
         'last_fss_poll',
         'last_fss_text_poll',
         'last_fss_menu_poll',
+        'last_dss_poll',
+        'last_dss_hud_poll',
+        'last_dss_menu_poll',
     )
 
     def __init__(self) -> None:
@@ -62,6 +65,9 @@ class _PollLoopState:
         self.last_fss_poll = 0.0
         self.last_fss_text_poll = 0.0
         self.last_fss_menu_poll = 0.0
+        self.last_dss_poll = 0.0
+        self.last_dss_hud_poll = 0.0
+        self.last_dss_menu_poll = 0.0
 
 
 class PollingMixin:
@@ -137,6 +143,9 @@ class PollingMixin:
                         continue
                     poll_fss = getattr(self, '_poll_fss', None)
                     if callable(poll_fss) and poll_fss(reader, loop_state, monitor_cfg['gui_focus'], fg_ns):
+                        continue
+                    poll_dss = getattr(self, '_poll_dss', None)
+                    if callable(poll_dss) and poll_dss(reader, loop_state, monitor_cfg['gui_focus'], fg_ns):
                         continue
                     if self._poll_cockpit_monitors(reader, loop_state, monitor_cfg, fg_ns):
                         continue

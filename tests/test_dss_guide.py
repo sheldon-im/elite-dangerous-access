@@ -389,6 +389,9 @@ class DssGuideLifecycleTests(unittest.TestCase):
             self.assertEqual(acquires[0], 0)  # Lazy init
             backend.set_aim(0.5, 0.3, 1.1)
             self.assertEqual(acquires[0], 1)
+            backend.play_entry_pip()
+            self.assertEqual(acquires[0], 1)
+            self.assertEqual(len(backend._oneshots), 1)
             backend.play_milestone_pip(0.75)
             fake_tone.play.assert_called_with(0.75)
             backend.close()
@@ -398,6 +401,7 @@ class DssGuideLifecycleTests(unittest.TestCase):
             fake_tone.reset_mock()
             backend.set_aim(0.0, 0.3, 1.0)
             backend.play_lock_chime()
+            backend.play_entry_pip()
             backend.play_milestone_pip(1.0)
             self.assertEqual(acquires[0], 1)
             fake_tone.play.assert_not_called()
@@ -527,6 +531,18 @@ class DssGuideLifecycleTests(unittest.TestCase):
             self.assertTrue(cue.in_front)
             self.assertAlmostEqual(cue.azimuth_deg, 0.0, places=6)
             self.assertAlmostEqual(cue.pan, 0.0, places=6)
+
+    def test_dss_ring_tone_wav_and_surface_mode_toggle(self):
+        from elite_access._spatial_synth import synth_dss_ring_tone
+        wav = synth_dss_ring_tone()
+        self.assertTrue(wav.startswith(b'RIFF'))
+        self.assertGreater(len(wav), 44100)
+        backend = DssAudioBackend(tone=mock.Mock())
+        backend.set_surface('ring')
+        self.assertEqual(backend._surface_mode, 'ring')
+        backend.set_surface('planet')
+        self.assertEqual(backend._surface_mode, 'planet')
+        backend.close()
 
 
 if __name__ == '__main__':

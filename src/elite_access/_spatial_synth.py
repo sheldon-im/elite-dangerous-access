@@ -126,3 +126,45 @@ def synth_ascending_two_tone(*, sample_rate: int = SAMPLE_RATE) -> bytes:
             )
             samples[idx] += v * env
     return _encode_wav_mono(samples, sample_rate=sample_rate, peak_target=0.62)
+
+
+def synth_dss_entry_pip(*, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """Synthesize a crisp, soft ~85 ms B4 entry pip when DSS aim enters the planet disc."""
+    dur = 0.085
+    n = max(1, int(sample_rate * dur))
+    f0 = 493.88  # B4 — distinct from G4->D5 lock chime and 220 Hz aim tone.
+    two_pi = 2.0 * math.pi
+    att = max(1, int(0.012 * sample_rate))
+    rel = max(1, int(0.035 * sample_rate))
+    samples = [0.0] * n
+    for j in range(n):
+        t = j / sample_rate
+        env = math.exp(-18.0 * t)
+        if j < att:
+            env *= 0.5 * (1.0 - math.cos(math.pi * j / att))
+        elif j > n - rel:
+            env *= 0.5 * (1.0 - math.cos(math.pi * (n - j) / rel))
+        v = 0.85 * math.sin(two_pi * f0 * t) + 0.15 * math.sin(two_pi * (f0 * 2.0) * t)
+        samples[j] = v * env
+    return _encode_wav_mono(samples, sample_rate=sample_rate, peak_target=0.52)
+
+
+def synth_dss_ring_tone(
+    *,
+    base_hz: float = 175.0,
+    pulse_hz: float = 7.0,
+    sample_rate: int = SAMPLE_RATE,
+) -> bytes:
+    """Synthesize a seamless 1.0s pulsed tone indicating the DSS reticle is over a ring."""
+    n = max(1, sample_rate)
+    two_pi = math.tau
+    samples = [
+        (
+            0.70 * math.sin(two_pi * base_hz * (i / sample_rate))
+            + 0.22 * math.sin(two_pi * (base_hz * 2.0) * (i / sample_rate))
+            + 0.08 * math.sin(two_pi * (base_hz * 3.0) * (i / sample_rate))
+        )
+        * (0.55 + 0.45 * math.sin(two_pi * pulse_hz * (i / sample_rate)))
+        for i in range(n)
+    ]
+    return _encode_wav_mono(samples, sample_rate=sample_rate, peak_target=0.62)

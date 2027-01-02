@@ -11,6 +11,7 @@ import uuid
 from ..product_provider import ProductContext, ProviderStopProof
 from . import collector_loader as _loader
 from .collector_loader import _accepts_kwarg
+from .dss_polling import read_dss_from_reader as _read_dss_from_reader
 from .fss_polling import read_fss_from_reader as _read_fss_from_reader
 
 _UNSET = object()
@@ -280,6 +281,9 @@ class _DefaultScaleformReader:
 
     def read_fss(self, context: ProductContext, *, with_text: bool = True):
         return _read_fss_from_reader(self, context, with_text=with_text)
+
+    def read_dss(self, context: ProductContext, *, with_hud: bool = True):
+        return _read_dss_from_reader(self, context, with_hud=with_hud)
 
     def _ensure_ship_hub(self):
         if self._ship_hub is None:
