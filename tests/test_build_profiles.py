@@ -129,6 +129,19 @@ class BuildProfilesTests(unittest.TestCase):
         self.assertEqual(profile.scaleform_vtables['display_as3_vtables'], _DISPLAY_AS3_VTABLES)
         self.assertEqual(profile.scaleform_vtables['as3_traits_vtable'], 0x04EAA590)
 
+        # Unified scaleform_profile parity
+        from native.hubs.scaleform import constants as sc
+        sf_resolved = sc.resolve_scaleform_profile(BUILD_4502)
+        self.assertIsNotNone(sf_resolved)
+        assert sf_resolved is not None
+        self.assertEqual(profile.scaleform_profile['image_size'], sc.IMAGE_SIZE)
+        self.assertEqual(dict(profile.scaleform_profile['vt']), sc.VT)
+        self.assertEqual(dict(profile.scaleform_profile['focus_domain_vt']), sc.FOCUS_DOMAIN_VT)
+        self.assertEqual(profile.scaleform_profile['component_vtable_rvas'], sc.COMPONENT_VTABLE_RVAS)
+        self.assertEqual(profile.scaleform_profile['display_as3_vtables'], sc.DISPLAY_AS3_VTABLES)
+        self.assertEqual(sf_resolved.registry_rva, sc.REGISTRY_RVA)
+        self.assertEqual(sf_resolved.callback_rva, sc.CALLBACK_RVA)
+
         # PE64-verified 4.5.0.2 inner struct offsets
         self.assertEqual(profile.struct_offsets['radar_visible_offset'], 0x2F0)
         self.assertEqual(profile.struct_offsets['route_sentinel_offset'], 0x180)
@@ -281,6 +294,8 @@ class BuildProfilesTests(unittest.TestCase):
             cached_a.singletons['X'] = 1  # type: ignore[index]
         with self.assertRaises(TypeError):
             cached_a.struct_offsets['cargo_bay']['cap_rel_58'] = 0  # type: ignore[index]
+        with self.assertRaises(TypeError):
+            cached_a.scaleform_profile['vt']['container'] = 0  # type: ignore[index]
         clear_build_profile_cache()
         self.assertIsNone(resolve_cargo_bay_offsets('0' * 64))
         self.assertIsNone(resolve_location_targeting_offsets('0' * 64))
@@ -291,6 +306,31 @@ class BuildProfilesTests(unittest.TestCase):
         inconsistent['content_sha256'] = compute_content_sha256(inconsistent)
         with self.assertRaisesRegex(BuildProfileError, 'inconsistent_radar_visible_offset'):
             validate_profile_dict(inconsistent)
+
+        # Missing or inconsistent scaleform_profile fields fail closed
+        missing_sf_field = copy.deepcopy(base_dict)
+        del missing_sf_field['scaleform_profile']['registry_rva']
+        missing_sf_field['content_sha256'] = compute_content_sha256(missing_sf_field)
+        with self.assertRaisesRegex(BuildProfileError, 'missing_scaleform_profile_field'):
+            validate_profile_dict(missing_sf_field)
+
+        extra_sf_key = copy.deepcopy(base_dict)
+        extra_sf_key['scaleform_profile']['bogus'] = '0x1'
+        extra_sf_key['content_sha256'] = compute_content_sha256(extra_sf_key)
+        with self.assertRaisesRegex(BuildProfileError, 'unexpected_scaleform_profile_key'):
+            validate_profile_dict(extra_sf_key)
+
+        inconsistent_sf = copy.deepcopy(base_dict)
+        inconsistent_sf['scaleform_profile']['vt']['container'] = '0x123456'
+        inconsistent_sf['content_sha256'] = compute_content_sha256(inconsistent_sf)
+        with self.assertRaisesRegex(BuildProfileError, 'inconsistent_scaleform_profile:ScaleformContainer'):
+            validate_profile_dict(inconsistent_sf)
+
+        inconsistent_res = copy.deepcopy(base_dict)
+        inconsistent_res['scaleform_profile']['resource_vtable_rva'] = '0x123456'
+        inconsistent_res['content_sha256'] = compute_content_sha256(inconsistent_res)
+        with self.assertRaisesRegex(BuildProfileError, 'inconsistent_scaleform_profile:resource_vtable_rva'):
+            validate_profile_dict(inconsistent_res)
 
         # Deeply nested struct_offsets rejected cleanly instead of RecursionError
         nested: object = '0x1'
@@ -434,15 +474,18 @@ class BuildProfilesTests(unittest.TestCase):
                     for grp in ('route', 'mission', 'loadout', 'data_flow', 'ship_component', 'ui_component'):
                         self.assertTrue(pr.resolve_pool_specs(json_only_bid, grp), grp)
                     self.assertTrue(build_support.is_native_data_flow_build_supported(json_only_bid))
+                    from native.hubs.scaleform.constants import resolve_scaleform_profile
+                    self.assertIsNotNone(resolve_scaleform_profile(json_only_bid))
                     feats = build_support.supported_features(json_only_bid)
                     self.assertEqual(
                         feats,
-                        frozenset({'radar', 'contacts', 'docking', 'collision', 'ship_readouts', 'live_data'}),
+                        frozenset({'menus', 'radar', 'contacts', 'docking', 'collision', 'ship_readouts', 'live_data'}),
                     )
                     # Unknown build still fails closed completely
                     self.assertEqual(build_support.supported_features('0' * 64), frozenset())
                     self.assertFalse(build_support.is_native_data_flow_build_supported('0' * 64))
                     self.assertIsNone(resolve_cockpit_hud_offsets('0' * 64))
+                    self.assertIsNone(resolve_scaleform_profile('0' * 64))
 
                     # Tampering the JSON fails closed across all resolvers
                     doc['scalars']['radar_visible_offset'] = '0x2e0'
@@ -452,6 +495,7 @@ class BuildProfilesTests(unittest.TestCase):
                         self.assertIsNone(radar_visible_offset(json_only_bid))
                     self.assertIsNone(resolve_cockpit_hud_offsets(json_only_bid))
                     self.assertIsNone(resolve_location_targeting_offsets(json_only_bid))
+                    self.assertIsNone(resolve_scaleform_profile(json_only_bid))
                     self.assertEqual(build_support.supported_features(json_only_bid), frozenset())
                 finally:
                     clear_build_profile_cache()

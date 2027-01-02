@@ -253,6 +253,87 @@ class PRHygieneTests(unittest.TestCase):
             int_viols = check_pr_hygiene.check_hygiene(root, base, head, is_public=False)
             self.assertFalse(any('[public-export-safety]' in v for v in int_viols))
 
+    def test_visibility_cli_flags_and_remote_detection(self) -> None:
+        # 1. Private repo without native/re/ and without remotes defaults to is_public=False.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = _init_repo(root, with_private_re=False)
+            (root / 'src' / 'pkg' / 're_import.py').write_text(
+                'from native.re import native_recipes\n',
+                encoding='utf-8',
+            )
+            _git(root, 'add', 'src/pkg/re_import.py')
+            _git(root, 'commit', '-m', 'add re import')
+            head = _git(root, 'rev-parse', 'HEAD')
+
+            self.assertEqual(check_pr_hygiene.check_hygiene(root, base, head), [])
+            self.assertEqual(
+                check_pr_hygiene.main(['--repo-root', str(root), '--base', base, '--head', head]),
+                0,
+            )
+            self.assertEqual(
+                check_pr_hygiene.main(['--repo-root', str(root), '--base', base, '--head', head, '--public']),
+                1,
+            )
+            self.assertEqual(
+                check_pr_hygiene.main(['--repo-root', str(root), '--base', base, '--head', head, '--private']),
+                0,
+            )
+            with self.assertRaises(SystemExit):
+                check_pr_hygiene.main(
+                    ['--repo-root', str(root), '--base', base, '--head', head, '--public', '--private']
+                )
+
+            # 2. Case sensitivity: EliteDangerousAccess (private) vs elite-dangerous-access (public).
+            for private_url in (
+                'https://github.com/sheldon-im/EliteDangerousAccess.git',
+                'https://github.com/sheldon-im/EliteDangerousAccess',
+                'git@github.com:sheldon-im/EliteDangerousAccess.git',
+                'git@github.com:sheldon-im/EliteDangerousAccess',
+            ):
+                _git(root, 'remote', 'remove', 'origin') if 'origin' in _git(root, 'remote').splitlines() else None
+                _git(root, 'remote', 'add', 'origin', private_url)
+                self.assertEqual(
+                    check_pr_hygiene.check_hygiene(root, base, head),
+                    [],
+                    f'Misclassified private URL as public: {private_url}',
+                )
+
+            # 3. Origin-first precedence: if origin is private, extra public remote does NOT override it.
+            _git(root, 'remote', 'add', 'public', 'https://github.com/sheldon-im/elite-dangerous-access.git')
+            self.assertEqual(check_pr_hygiene.check_hygiene(root, base, head), [])
+            # Explicit --public still overrides git remote detection.
+            self.assertEqual(
+                check_pr_hygiene.main(['--repo-root', str(root), '--base', base, '--head', head, '--public']),
+                1,
+            )
+
+            # 4. Fallback to other remotes only when origin is absent.
+            _git(root, 'remote', 'remove', 'origin')
+            viols = check_pr_hygiene.check_hygiene(root, base, head)
+            self.assertTrue(any('[public-export-safety]' in v for v in viols), viols)
+
+            # 5. HTTPS and SCP public origin URLs detect is_public=True, and --private overrides.
+            _git(root, 'remote', 'remove', 'public')
+            for public_url in (
+                'https://github.com/sheldon-im/elite-dangerous-access.git',
+                'https://github.com/sheldon-im/elite-dangerous-access',
+                'https://github.com/sheldon-im/elite-dangerous-access/',
+                'git@github.com:sheldon-im/elite-dangerous-access.git',
+                'git@github.com:sheldon-im/elite-dangerous-access',
+            ):
+                _git(root, 'remote', 'remove', 'origin') if 'origin' in _git(root, 'remote').splitlines() else None
+                _git(root, 'remote', 'add', 'origin', public_url)
+                viols_pub = check_pr_hygiene.check_hygiene(root, base, head)
+                self.assertTrue(
+                    any('[public-export-safety]' in v for v in viols_pub),
+                    f'Failed to detect public URL: {public_url}',
+                )
+                self.assertEqual(
+                    check_pr_hygiene.main(['--repo-root', str(root), '--base', base, '--head', head, '--private']),
+                    0,
+                )
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -57,6 +57,52 @@ _ROOT_SUBTREE_DEPTH: dict[str, int] = {
     'StarportMenu': 2,
     'ServerStatus': 2,
 }
+_EXTRA_CONTEXT_EXCLUDED: frozenset[str] = frozenset(_DATA_FLOW_ROOT_CONTEXTS) | {'HumanoidHUDDataStore'}
+_EXTRA_CONTEXT_MAX_DEPTH = 2
+_EXTRA_CONTEXT_MAX_NODES = 64
+
+
+def _select_extra_roots(avail_roots: Any, max_extra_roots: int) -> list[str]:
+    cap = max(0, int(max_extra_roots))
+    if cap == 0 or not avail_roots:
+        return []
+    selected: list[str] = []
+    seen: set[str] = set()
+    for raw_name in avail_roots:
+        if not isinstance(raw_name, str) or not raw_name:
+            continue
+        if raw_name in _EXTRA_CONTEXT_EXCLUDED or raw_name in seen:
+            continue
+        seen.add(raw_name)
+        selected.append(raw_name)
+        if len(selected) >= cap:
+            break
+    return selected
+
+
+def _bound_extra_tree(
+    tree: dict[str, Any],
+    *,
+    max_depth: int = _EXTRA_CONTEXT_MAX_DEPTH,
+    max_nodes: int = _EXTRA_CONTEXT_MAX_NODES,
+) -> dict[str, Any]:
+    budget = [max(0, int(max_nodes))]
+
+    def _walk(node: dict[str, Any], depth: int) -> dict[str, Any]:
+        if budget[0] <= 0 or depth > max_depth:
+            return {}
+        out: dict[str, Any] = {}
+        for key, val in node.items():
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
+            if isinstance(val, dict):
+                out[key] = _walk(val, depth + 1) if depth < max_depth else {}
+            else:
+                out[key] = val
+        return out
+
+    return _walk(tree, 1)
 
 
 class DataFlowHub:
@@ -435,6 +481,68 @@ class DataFlowHub:
                 observed_mono=now_mono,
             ))
 
+    def _read_datastore_packet(
+        self,
+        session,
+        game: dict[str, Any],
+        *,
+        include_extra_contexts: bool,
+        max_extra_roots: int,
+    ) -> tuple[list[str] | None, dict[str, Any], dict[str, Any]]:
+        specs = tuple(
+            (ctx_name, _ROOT_SUBTREE_DEPTH.get(ctx_name, 2), 4096)
+            for ctx_name in _DATA_FLOW_ROOT_CONTEXTS
+        )
+        read_capture_fn = getattr(self.datastore, 'read_subtrees_with_capture', None)
+        decode_capture_fn = getattr(self.datastore, 'decode_captured_subtrees', None)
+        batch_fn = getattr(self.datastore, 'read_subtrees', None)
+        extra_trees: dict[str, Any] = {}
+        if callable(read_capture_fn) and callable(decode_capture_fn):
+            capture_res = read_capture_fn(session, game, specs)
+            if capture_res is None:
+                return None, {}, {}
+            avail_roots, trees, capture = capture_res
+            if include_extra_contexts:
+                extra_names = _select_extra_roots(avail_roots, max_extra_roots)
+                if extra_names:
+                    extra_specs = tuple((n, _EXTRA_CONTEXT_MAX_DEPTH, _EXTRA_CONTEXT_MAX_NODES) for n in extra_names)
+                    _, extra_trees = decode_capture_fn(session, capture, extra_specs)
+            return avail_roots, trees, extra_trees
+        if callable(batch_fn):
+            batch_res = batch_fn(session, game, specs)
+            if batch_res is None:
+                return None, {}, {}
+            avail_roots, trees = batch_res
+            if include_extra_contexts:
+                extra_names = _select_extra_roots(avail_roots, max_extra_roots)
+                if extra_names:
+                    extra_specs = tuple((n, _EXTRA_CONTEXT_MAX_DEPTH, _EXTRA_CONTEXT_MAX_NODES) for n in extra_names)
+                    extra_res = batch_fn(session, game, extra_specs)
+                    if extra_res is not None:
+                        _, extra_trees = extra_res
+            return avail_roots, trees, extra_trees
+        avail_roots = self.datastore.list_root_contexts(session, game)
+        if avail_roots is None:
+            return None, {}, {}
+        avail_set = set(avail_roots)
+        trees: dict[str, Any] = {}
+        for ctx_name in _DATA_FLOW_ROOT_CONTEXTS:
+            if ctx_name in avail_set:
+                sub = self.datastore.read_subtree(session, game, ctx_name, max_depth=_ROOT_SUBTREE_DEPTH.get(ctx_name, 2))
+                if sub is not None:
+                    trees[ctx_name] = sub
+        if include_extra_contexts:
+            for name in _select_extra_roots(avail_roots, max_extra_roots):
+                try:
+                    sub = self.datastore.read_subtree(
+                        session, game, name, max_depth=_EXTRA_CONTEXT_MAX_DEPTH, max_properties=_EXTRA_CONTEXT_MAX_NODES,
+                    )
+                except TypeError:
+                    sub = self.datastore.read_subtree(session, game, name, max_depth=_EXTRA_CONTEXT_MAX_DEPTH)
+                if sub is not None:
+                    extra_trees[name] = sub
+        return avail_roots, trees, extra_trees
+
     def read_snapshot(
         self,
         session,
@@ -443,6 +551,8 @@ class DataFlowHub:
         ship_snapshot: Any = None,
         status_snapshot: LiveStatusSnapshot | None = None,
         refresh_etds_subsystems: bool = False,
+        include_extra_contexts: bool = False,
+        max_extra_roots: int = 12,
         now_mono: float | None = None,
     ) -> DataFlowSnapshot | None:
         """Read live DataStore root contexts and synthesize an immutable DataFlowSnapshot."""
@@ -462,6 +572,7 @@ class DataFlowHub:
 
         live_roots: list[str] = []
         staged_subtrees: dict[str, tuple[Any, float]] = {}
+        staged_extra_contexts: dict[str, dict[str, Any]] | None = None
         evicted_roots: list[str] = []
         entity_ctx: NativeEntityContext | None = None
         native_modules: tuple[ModuleItemView, ...] | None = None
@@ -487,38 +598,29 @@ class DataFlowHub:
                 if subs:
                     self._etds_subsystems = subs
 
-            specs = tuple(
-                (ctx_name, _ROOT_SUBTREE_DEPTH.get(ctx_name, 2), 4096)
-                for ctx_name in _DATA_FLOW_ROOT_CONTEXTS
+            avail_roots, trees, extra_trees = self._read_datastore_packet(
+                session,
+                game,
+                include_extra_contexts=include_extra_contexts,
+                max_extra_roots=max_extra_roots,
             )
-            batch_fn = getattr(self.datastore, 'read_subtrees', None)
-            if callable(batch_fn):
-                batch_res = batch_fn(session, game, specs)
-                if batch_res is not None:
-                    avail_roots, trees = batch_res
-                    avail_set = set(avail_roots)
-                    for ctx_name in _DATA_FLOW_ROOT_CONTEXTS:
-                        if ctx_name not in avail_set:
-                            # Stage eviction so unvalidated packets never mutate _cached_subtrees.
-                            evicted_roots.append(ctx_name)
-                            continue
-                        sub = trees.get(ctx_name)
-                        if sub is not None:
-                            staged_subtrees[ctx_name] = (sub, now)
-                            live_roots.append(ctx_name)
-            else:
-                avail_roots = self.datastore.list_root_contexts(session, game)
-                if avail_roots is not None:
-                    avail_set = set(avail_roots)
-                    for ctx_name in _DATA_FLOW_ROOT_CONTEXTS:
-                        if ctx_name not in avail_set:
-                            evicted_roots.append(ctx_name)
-                            continue
-                        depth = _ROOT_SUBTREE_DEPTH.get(ctx_name, 2)
-                        sub = self.datastore.read_subtree(session, game, ctx_name, max_depth=depth)
-                        if sub is not None:
-                            staged_subtrees[ctx_name] = (sub, now)
-                            live_roots.append(ctx_name)
+            if avail_roots is not None:
+                avail_set = set(avail_roots)
+                for ctx_name in _DATA_FLOW_ROOT_CONTEXTS:
+                    if ctx_name not in avail_set:
+                        # Stage eviction so unvalidated packets never mutate _cached_subtrees.
+                        evicted_roots.append(ctx_name)
+                        continue
+                    sub = trees.get(ctx_name)
+                    if sub is not None:
+                        staged_subtrees[ctx_name] = (sub, now)
+                        live_roots.append(ctx_name)
+                if include_extra_contexts:
+                    staged_extra_contexts = {
+                        name: _bound_extra_tree(sub)
+                        for name, sub in extra_trees.items()
+                        if isinstance(sub, dict)
+                    }
 
             entity_ctx = self.entity_reader.read_in_packet(session, game, build_id=build_id)
             native_modules = self.loadout_reader.read_fitted_modules_in_packet(
@@ -650,6 +752,7 @@ class DataFlowHub:
             comms=comms,
             refinery=refinery,
             ignore_list=ignore_list,
+            extra_contexts=staged_extra_contexts,
         )
         self._emit_deltas(prev, snap, ship_snapshot=ship_snapshot, status_snapshot=eff_status, now_mono=now)
         self._latest = snap

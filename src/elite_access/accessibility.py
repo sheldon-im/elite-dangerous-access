@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterable
 from .cargo_names import CargoNames
 from .docking_reasons import docking_denied_reason
 from .i18n import format_credits, pick, position_text, t
+from .journal_fallback import format_journal_fallback
 from .protocol import Observation, ProtocolError, SemanticState, SpeechLease, SpeechMessage, parse_timestamp
 from .state_catalog import StateCatalog, StateEntry, _canonical_digest, _parse_ts
 from .official_data import OfficialOrigin, OfficialSample
@@ -832,6 +833,10 @@ class AccessibilityEngine:
             priority = INFO if completed else WARNING
         elif event == "Died":
             text, priority = pick("사망했습니다", "You died"), CRITICAL
+        if text is None and isinstance(event, str):
+            fallback = format_journal_fallback(event, data)
+            if fallback is not None:
+                text, priority = fallback
         if changed or text is not None:
             self._revisions['journal'] += 1
         if len(self._journal_seen) == self._journal_seen.maxlen:

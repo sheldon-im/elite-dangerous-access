@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
+from pathlib import Path
 import struct
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -123,11 +126,22 @@ class ScaleformConstantsTests(unittest.TestCase):
         self.assertTrue(sc.is_scaleform_build_supported(sc.BUILD_ID))
 
     def test_default_profile_matches_build_profile_json_scaleform_vtables(self):
+        self.assertEqual(sc.KNOWN_SCALEFORM_PROFILES_BY_BUILD, {})
         profile = sc.resolve_scaleform_profile(sc.BUILD_ID)
         self.assertIsNotNone(profile)
         disk_profile = build_profiles.load_build_profile(sc.BUILD_ID)
         self.assertIsNotNone(disk_profile)
         expected = disk_profile.scaleform_vtables
+        sf_json = disk_profile.scaleform_profile
+        self.assertEqual(profile.image_size, sf_json['image_size'])
+        self.assertEqual(dict(profile.vt), dict(sf_json['vt']))
+        self.assertEqual(dict(profile.focus_domain_vt), dict(sf_json['focus_domain_vt']))
+        self.assertEqual(profile.component_vtable_rvas, sf_json['component_vtable_rvas'])
+        self.assertEqual(profile.display_as3_vtables, sf_json['display_as3_vtables'])
+        self.assertEqual(profile.registry_rva, sf_json['registry_rva'])
+        self.assertEqual(profile.descriptor_rva, sf_json['descriptor_rva'])
+        self.assertEqual(profile.descriptor_vtable_rva, sf_json['descriptor_vtable_rva'])
+        self.assertEqual(profile.callback_rva, sf_json['callback_rva'])
         self.assertEqual(profile.vt['container'], expected['ScaleformContainer'])
         self.assertEqual(profile.vt['movieclip_bridge'], expected['ScaleformMovieClipBridge'])
         self.assertEqual(profile.text_bridge_vtable, expected['ScaleformTextBridge'])
@@ -139,6 +153,39 @@ class ScaleformConstantsTests(unittest.TestCase):
         self.assertEqual(profile.resource_vtable_rva, expected['UIResource'])
         self.assertEqual(profile.as3_traits_vtable, expected['as3_traits_vtable'])
         self.assertEqual(profile.display_as3_vtables, tuple(expected['display_as3_vtables']))
+
+    def test_json_only_scaleform_profile_activates_and_fails_closed_when_tampered(self):
+        base_disk = build_profiles.load_build_profile(sc.BUILD_ID)
+        self.assertIsNotNone(base_disk)
+        assert base_disk is not None
+        json_bid = 'e' * 64
+        doc = base_disk.to_dict()
+        doc['build_id'] = json_bid
+        doc['scaleform_profile']['registry_rva'] = '0x5fc9990'
+        doc['content_sha256'] = build_profiles.compute_content_sha256(doc)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            pfile = pdir / f'{json_bid}.json'
+            pfile.write_text(json.dumps(doc), encoding='utf-8')
+            with patch.object(build_profiles, 'BUNDLED_PROFILES_DIR', pdir):
+                build_profiles.clear_build_profile_cache()
+                try:
+                    resolved = sc.resolve_scaleform_profile(json_bid)
+                    self.assertIsNotNone(resolved)
+                    assert resolved is not None
+                    self.assertEqual(resolved.registry_rva, 0x5FC9990)
+                    self.assertTrue(sc.is_scaleform_build_supported(json_bid))
+
+                    # Tamper checksum -> fail closed
+                    doc['scaleform_profile']['registry_rva'] = '0x5fc1110'
+                    pfile.write_text(json.dumps(doc), encoding='utf-8')
+                    build_profiles.clear_build_profile_cache()
+                    with self.assertLogs('native.core.build_profiles', level='WARNING'):
+                        self.assertIsNone(sc.resolve_scaleform_profile(json_bid))
+                    self.assertFalse(sc.is_scaleform_build_supported(json_bid))
+                finally:
+                    build_profiles.clear_build_profile_cache()
 
     def test_synthetic_second_build_enables_menus_as3_and_scheduler_readers(self):
         base_profile = sc.resolve_scaleform_profile(sc.BUILD_ID)

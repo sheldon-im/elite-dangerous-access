@@ -311,7 +311,12 @@ class PollingMixin:
                         )
                         _POWERPLAY_UI_APPS = ('PowerplayPledgeApp',)
                         ran_pre_refresh = False
-                        if snap_root_cls in _DATASTORE_UI_APPS:
+                        is_ds_app = snap_root_cls in _DATASTORE_UI_APPS
+                        is_generic_ui = (
+                            not is_ds_app
+                            and getattr(snapshot, 'screen_kind', None) == 'generic_ui'
+                        )
+                        if is_ds_app or is_generic_ui:
                             now_root = time.monotonic()
                             root_fn = getattr(reader, 'read_ui_root_snapshot', None)
                             outf_fn = getattr(reader, 'read_outfitting_root', None)
@@ -357,12 +362,15 @@ class PollingMixin:
                                 and (
                                     snap_root_cls != last_ui_root_class
                                     or cur_ui_root_cached is None
-                                    or self._needs_intra_screen_ui_root_refresh(
-                                        snap_root_cls,
-                                        snapshot,
-                                        cur_prev_obs,
-                                        cur_ui_root_cached,
-                                        elapsed_since_poll=(now_root - last_outfitting_root_poll),
+                                    or (
+                                        is_ds_app
+                                        and self._needs_intra_screen_ui_root_refresh(
+                                            snap_root_cls,
+                                            snapshot,
+                                            cur_prev_obs,
+                                            cur_ui_root_cached,
+                                            elapsed_since_poll=(now_root - last_outfitting_root_poll),
+                                        )
                                     )
                                 )
                             )
@@ -385,9 +393,13 @@ class PollingMixin:
                                             include_powerplay=want_pp,
                                             include_player_data=False,
                                             include_audio_player=(snap_root_cls == 'NewsApp'),
-                                            include_extra_contexts=False,
+                                            include_extra_contexts=is_generic_ui,
                                             max_attempts=1,
-                                            timeout_ms=(450 if snap_root_cls == 'MapUIApp' else 800),
+                                            timeout_ms=(
+                                                450
+                                                if snap_root_cls == 'MapUIApp'
+                                                else (600 if is_generic_ui else 800)
+                                            ),
                                         )
                                     except TypeError:
                                         rres = root_fn(self._context)
