@@ -215,6 +215,122 @@ class HumanoidWheelExtractionTests(unittest.TestCase):
             self.assertEqual(found[0], 'access_wheel')
             self.assertIs(found[1], alt_o)
 
+    def test_partial_cache_discovers_appended_or_lazy_item_wheel_child_idx_and_stale_class(self) -> None:
+        # 1. Partial cache (only AccessWheel) + lazily appended ItemWheel wrapper -> rediscovers immediately.
+        root_o, _root_n = _obj(0x100, 'HumanoidHUDApp', vis=True)
+        cnt_o, _cnt_n = _obj(0x200, 'hud::HUDPartContainer', vis=True)
+        aw_wrap_o, aw_wrap_n = _obj(0x300, 'flash.display::MovieClip', vis=False)
+        aw_o, aw_n = _obj(0x310, 'components::AccessWheel', vis=False)
+        other_wrap_o, other_wrap_n = _obj(0x400, 'flash.display::MovieClip', vis=False)
+        other_o, other_n = _obj(0x410, 'components::Vitals', vis=False)
+        graph = _FakeGraph(
+            objects={
+                0x100: root_o, 0x200: cnt_o,
+                0x300: aw_wrap_o, 0x310: aw_o,
+                0x400: other_wrap_o, 0x410: other_o,
+            },
+            children={0x200: [aw_wrap_n, other_wrap_n], 0x300: [aw_n], 0x400: [other_n]},
+            refs={(root_o['as3'], 'container'): cnt_o},
+        )
+        cache = UISessionCache()
+        with _ExitStackHelper(_wheel_patches(graph)):
+            self.assertIsNone(_find_active_humanoid_wheel(graph, root_o, cache))
+            self.assertEqual(set(cache.humanoid_wheel_parts[0x100]['parts']), {'access_wheel'})
+
+            # Append ItemWheel wrapper to container -> wrapper_addrs changes -> discovers ItemWheel.
+            iw_wrap_o, iw_wrap_n = _obj(0x500, 'flash.display::MovieClip', vis=True)
+            iw_o, iw_n = _obj(0x510, 'components::ItemWheel', vis=True)
+            graph.objects.update({0x500: iw_wrap_o, 0x510: iw_o})
+            graph.menu._children[0x200] = [aw_wrap_n, other_wrap_n, iw_wrap_n]
+            graph.menu._children[0x500] = [iw_n]
+            found = _find_active_humanoid_wheel(graph, root_o, cache)
+            self.assertIsNotNone(found)
+            assert found is not None
+            self.assertEqual(found[0], 'item_wheel')
+            self.assertIs(found[1], iw_o)
+            self.assertEqual(set(cache.humanoid_wheel_parts[0x100]['parts']), {'access_wheel', 'item_wheel'})
+
+        # 2. Partial cache + lazily populated ItemWheel inside existing placeholder wrapper (same wrapper_addrs).
+        ph_wrap_o, ph_wrap_n = _obj(0x600, 'flash.display::MovieClip', vis=False)
+        lazy_iw_o, lazy_iw_n = _obj(0x610, 'components::ItemWheel', vis=True)
+        graph2 = _FakeGraph(
+            objects={
+                0x100: root_o, 0x200: cnt_o,
+                0x300: aw_wrap_o, 0x310: aw_o,
+                0x400: other_wrap_o, 0x410: other_o,
+                0x600: ph_wrap_o,
+            },
+            children={0x200: [aw_wrap_n, other_wrap_n, ph_wrap_n], 0x300: [aw_n], 0x400: [other_n], 0x600: []},
+            refs={(root_o['as3'], 'container'): cnt_o},
+        )
+        cache2 = UISessionCache()
+        with _ExitStackHelper(_wheel_patches(graph2)):
+            self.assertIsNone(_find_active_humanoid_wheel(graph2, root_o, cache2))
+            self.assertEqual(set(cache2.humanoid_wheel_parts[0x100]['parts']), {'access_wheel'})
+            # Attach ItemWheel into wrapper index 2 and make it visible without changing wrapper_addrs.
+            graph2.objects[0x610] = lazy_iw_o
+            graph2.menu._children[0x600] = [lazy_iw_n]
+            ph_wrap_o['own_visible'] = True
+            ph_wrap_n['own_visible'] = True
+            found2 = _find_active_humanoid_wheel(graph2, root_o, cache2)
+            self.assertIsNotNone(found2)
+            assert found2 is not None
+            self.assertEqual(found2[0], 'item_wheel')
+            self.assertIs(found2[1], lazy_iw_o)
+            self.assertEqual(set(cache2.humanoid_wheel_parts[0x100]['parts']), {'access_wheel', 'item_wheel'})
+            # Once both wheels are cached, subsequent closed polls skip sibling traversal.
+            ph_wrap_o['own_visible'] = False
+            ph_wrap_n['own_visible'] = False
+            graph2.menu.children_calls.clear()
+            self.assertIsNone(_find_active_humanoid_wheel(graph2, root_o, cache2))
+            self.assertEqual(graph2.menu.children_calls, [0x200])
+
+        # 3. ItemWheel as second child (kids[1]) behind hidden non-wheel container (kids[0]).
+        wrap_c_o, wrap_c_n = _obj(0x700, 'flash.display::MovieClip', vis=True)
+        bg_o, bg_n = _obj(0x710, 'components::Backdrop', vis=False)
+        iw2_o, iw2_n = _obj(0x720, 'components::ItemWheel', vis=True)
+        graph3 = _FakeGraph(
+            objects={0x100: root_o, 0x200: cnt_o, 0x700: wrap_c_o, 0x710: bg_o, 0x720: iw2_o},
+            children={0x200: [wrap_c_n], 0x700: [bg_n, iw2_n]},
+            refs={(root_o['as3'], 'container'): cnt_o},
+        )
+        cache3 = UISessionCache()
+        with _ExitStackHelper(_wheel_patches(graph3)):
+            found3 = _find_active_humanoid_wheel(graph3, root_o, cache3)
+            self.assertIsNotNone(found3)
+            assert found3 is not None
+            self.assertEqual(found3[0], 'item_wheel')
+            self.assertIs(found3[1], iw2_o)
+            self.assertEqual(cache3.humanoid_wheel_parts[0x100]['parts']['item_wheel'][3], 1)
+            # Warm cache still resolves kids[1] directly.
+            found3_warm = _find_active_humanoid_wheel(graph3, root_o, cache3)
+            self.assertIsNotNone(found3_warm)
+            assert found3_warm is not None
+            self.assertIs(found3_warm[1], iw2_o)
+
+        # 4. Stale cached class invalidation rediscovers ItemWheel at a new wrapper.
+        w_old_o, w_old_n = _obj(0x800, 'flash.display::MovieClip', vis=True)
+        c_old_o, c_old_n = _obj(0x810, 'components::AccessWheel', vis=True)
+        w_new_o, w_new_n = _obj(0x820, 'flash.display::MovieClip', vis=True)
+        c_new_o, c_new_n = _obj(0x830, 'components::ItemWheel', vis=True)
+        graph4 = _FakeGraph(
+            objects={0x100: root_o, 0x200: cnt_o, 0x800: w_old_o, 0x810: c_old_o, 0x820: w_new_o, 0x830: c_new_o},
+            children={0x200: [w_old_n, w_new_n], 0x800: [c_old_n], 0x820: [c_new_n]},
+            refs={(root_o['as3'], 'container'): cnt_o},
+        )
+        cache4 = UISessionCache()
+        with _ExitStackHelper(_wheel_patches(graph4)):
+            # Seed cache with AccessWheel at 0x800 and ItemWheel at 0x820.
+            self.assertEqual(_find_active_humanoid_wheel(graph4, root_o, cache4)[0], 'access_wheel')
+            # Mutate cached AccessWheel slot class to a non-wheel class while ItemWheel stays visible.
+            c_old_o['class_name'] = 'components::Banner'
+            found4 = _find_active_humanoid_wheel(graph4, root_o, cache4)
+            self.assertIsNotNone(found4)
+            assert found4 is not None
+            self.assertEqual(found4[0], 'item_wheel')
+            self.assertIs(found4[1], c_new_o)
+            self.assertNotIn('access_wheel', cache4.humanoid_wheel_parts[0x100]['parts'])
+
     def test_access_wheel_regions_and_disabled_states_ko_en(self) -> None:
         for lang, center_exp, left_sec, right_sec in (
             ('ko', 'Insight Hub, 중앙', '왼쪽 메뉴', '오른쪽 메뉴'),

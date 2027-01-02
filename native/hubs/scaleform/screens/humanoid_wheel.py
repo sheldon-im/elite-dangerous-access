@@ -34,7 +34,8 @@ _WHEEL_KIND_TO_CLASS = {
     'item_wheel': 'ItemWheel',
 }
 _ITEM_WHEEL_SLOT_COUNT = 8
-_MAX_HUD_WRAPPERS = 32
+_MAX_HUD_WRAPPERS = 64
+_MAX_WRAPPER_CHILDREN = 4
 
 
 def _read_text_from_ref_or_field(
@@ -73,6 +74,7 @@ def _resolve_wheel_node(
     graph: DiscoveryPacket,
     wrapper: dict,
     is_direct: bool,
+    child_idx: int | None = None,
 ) -> dict | None:
     """Return the visible wheel DisplayObject node inside a HUD part wrapper."""
     if wrapper.get('own_visible') is not True:
@@ -85,10 +87,43 @@ def _resolve_wheel_node(
         raise
     except Exception:
         return None
-    for child in children[:4]:
-        if child.get('kind') == 'container':
-            return child if child.get('own_visible') is True else None
+    if isinstance(child_idx, int) and 0 <= child_idx < len(children):
+        ch = children[child_idx]
+        if ch.get('kind') == 'container':
+            return ch if ch.get('own_visible') is True else None
+    for child in children[:_MAX_WRAPPER_CHILDREN]:
+        if child.get('kind') == 'container' and child.get('own_visible') is True:
+            return child
     return None
+
+
+def _collect_wrapper_candidates(
+    graph: DiscoveryPacket,
+    wrappers: list[dict],
+    *,
+    skip_indices: set[int] | None = None,
+    only_visible: bool = False,
+) -> list[tuple[int, dict, dict, bool, int | None]]:
+    """Collect ``(w_idx, wrapper, node, is_direct, child_idx)`` candidates from HUD wrappers."""
+    candidates: list[tuple[int, dict, dict, bool, int | None]] = []
+    for w_idx, wrapper in enumerate(wrappers):
+        if skip_indices and w_idx in skip_indices:
+            continue
+        if wrapper.get('kind') != 'container':
+            continue
+        if only_visible and wrapper.get('own_visible') is not True:
+            continue
+        candidates.append((w_idx, wrapper, wrapper, True, None))
+        try:
+            kids = graph.menu.children(wrapper)
+        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+            raise
+        except Exception:
+            kids = ()
+        for c_idx, kid in enumerate(kids[:_MAX_WRAPPER_CHILDREN]):
+            if kid.get('kind') == 'container':
+                candidates.append((w_idx, wrapper, kid, False, c_idx))
+    return candidates
 
 
 def _find_active_humanoid_wheel(
@@ -114,27 +149,34 @@ def _find_active_humanoid_wheel(
     if not wrappers:
         return None
 
+    bounded_wrappers = wrappers[:_MAX_HUD_WRAPPERS]
+    wrapper_addrs = tuple(w.get('address') for w in bounded_wrappers)
     container_addr = container_node.get('address')
     root_disp = root.get('display')
     if cache is not None and isinstance(root_disp, int):
         cached = cache.humanoid_wheel_parts.get(root_disp)
-        if isinstance(cached, dict) and cached.get('container_addr') == container_addr:
+        if (
+            isinstance(cached, dict)
+            and cached.get('container_addr') == container_addr
+            and cached.get('wrapper_addrs') == wrapper_addrs
+        ):
             parts = cached.get('parts')
             if isinstance(parts, dict) and parts:
                 all_match = all(
                     isinstance(spec, tuple)
-                    and len(spec) == 3
-                    and 0 <= spec[0] < len(wrappers)
-                    and wrappers[spec[0]].get('address') == spec[1]
+                    and len(spec) == 4
+                    and 0 <= spec[0] < len(bounded_wrappers)
+                    and bounded_wrappers[spec[0]].get('address') == spec[1]
                     for spec in parts.values()
                 )
                 if all_match:
+                    invalidated = False
                     for kind in ('access_wheel', 'item_wheel'):
                         spec = parts.get(kind)
                         if spec is None:
                             continue
-                        w_idx, _w_addr, is_direct = spec
-                        wheel_node = _resolve_wheel_node(graph, wrappers[w_idx], is_direct)
+                        w_idx, _w_addr, is_direct, child_idx = spec
+                        wheel_node = _resolve_wheel_node(graph, bounded_wrappers[w_idx], is_direct, child_idx)
                         if wheel_node is None:
                             continue
                         wheel_obj = _safe_from_display(graph, wheel_node)
@@ -142,24 +184,60 @@ def _find_active_humanoid_wheel(
                             continue
                         if _safe_short_class_name(graph, wheel_obj, cache) == _WHEEL_KIND_TO_CLASS[kind]:
                             return (kind, wheel_obj, wheel_node)
-                    return None
-            cache.humanoid_wheel_parts.pop(root_disp, None)
+                        # Visible cached slot now holds a different class; invalidate and re-discover.
+                        cache.humanoid_wheel_parts.pop(root_disp, None)
+                        invalidated = True
+                        break
+                    if not invalidated:
+                        if len(parts) >= len(_WHEEL_KIND_TO_CLASS):
+                            return None
+                        # Partial cache: scan only uncached visible wrappers for any missing wheel.
+                        cached_indices = {spec[0] for spec in parts.values()}
+                        inc_candidates = _collect_wrapper_candidates(
+                            graph,
+                            bounded_wrappers,
+                            skip_indices=cached_indices,
+                            only_visible=True,
+                        )
+                        if inc_candidates:
+                            inc_nodes = [entry[2] for entry in inc_candidates]
+                            try:
+                                inc_objs = _batch_from_display(graph, inc_nodes)
+                            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                                raise
+                            except Exception:
+                                inc_objs = [_safe_from_display(graph, n) for n in inc_nodes]
+                            merged_parts = dict(parts)
+                            inc_visible_hits: dict[str, tuple[dict, dict]] = {}
+                            for (w_idx, wrapper, node, is_direct, child_idx), obj in zip(inc_candidates, inc_objs):
+                                if obj is None:
+                                    continue
+                                short_cls = _safe_short_class_name(graph, obj, cache)
+                                kind = _WHEEL_CLASS_TO_KIND.get(short_cls)
+                                if kind is None or kind in merged_parts:
+                                    continue
+                                w_addr = wrapper.get('address')
+                                if isinstance(w_addr, int):
+                                    merged_parts[kind] = (w_idx, w_addr, is_direct, child_idx)
+                                if wrapper.get('own_visible') is True and node.get('own_visible') is True:
+                                    inc_visible_hits[kind] = (obj, node)
+                            if len(merged_parts) > len(parts):
+                                cache.humanoid_wheel_parts[root_disp] = {
+                                    'container_addr': container_addr,
+                                    'wrapper_addrs': wrapper_addrs,
+                                    'parts': merged_parts,
+                                }
+                            for kind in ('access_wheel', 'item_wheel'):
+                                if kind in inc_visible_hits:
+                                    obj, node = inc_visible_hits[kind]
+                                    return (kind, obj, node)
+                        return None
+                else:
+                    cache.humanoid_wheel_parts.pop(root_disp, None)
+            else:
+                cache.humanoid_wheel_parts.pop(root_disp, None)
 
-    candidates: list[tuple[int, dict, dict, bool]] = []
-    for w_idx, wrapper in enumerate(wrappers[:_MAX_HUD_WRAPPERS]):
-        if wrapper.get('kind') != 'container':
-            continue
-        candidates.append((w_idx, wrapper, wrapper, True))
-        try:
-            kids = graph.menu.children(wrapper)
-        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-            raise
-        except Exception:
-            kids = ()
-        for kid in kids[:2]:
-            if kid.get('kind') == 'container':
-                candidates.append((w_idx, wrapper, kid, False))
-
+    candidates = _collect_wrapper_candidates(graph, bounded_wrappers)
     if not candidates:
         return None
     cand_nodes = [entry[2] for entry in candidates]
@@ -170,9 +248,9 @@ def _find_active_humanoid_wheel(
     except Exception:
         cand_objs = [_safe_from_display(graph, n) for n in cand_nodes]
 
-    discovered_parts: dict[str, tuple[int, int, bool]] = {}
+    discovered_parts: dict[str, tuple[int, int, bool, int | None]] = {}
     visible_hits: dict[str, tuple[dict, dict]] = {}
-    for (w_idx, wrapper, node, is_direct), obj in zip(candidates, cand_objs):
+    for (w_idx, wrapper, node, is_direct, child_idx), obj in zip(candidates, cand_objs):
         if obj is None:
             continue
         short_cls = _safe_short_class_name(graph, obj, cache)
@@ -181,13 +259,14 @@ def _find_active_humanoid_wheel(
             continue
         w_addr = wrapper.get('address')
         if isinstance(w_addr, int):
-            discovered_parts[kind] = (w_idx, w_addr, is_direct)
+            discovered_parts[kind] = (w_idx, w_addr, is_direct, child_idx)
         if wrapper.get('own_visible') is True and node.get('own_visible') is True:
             visible_hits[kind] = (obj, node)
 
     if cache is not None and isinstance(root_disp, int) and discovered_parts:
         cache.humanoid_wheel_parts[root_disp] = {
             'container_addr': container_addr,
+            'wrapper_addrs': wrapper_addrs,
             'parts': discovered_parts,
         }
 
