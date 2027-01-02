@@ -119,6 +119,12 @@ class PlanetaryBodyPhysicsAssessment:
     center_dir_ruf: tuple[float, float, float] | None = None
 
 
+def _norm_label(raw: Any) -> str:
+    if not isinstance(raw, str) or '\0' in raw:
+        return ''
+    return ' '.join(raw.split()).strip().casefold()
+
+
 def evaluate_planetary_body_physics(
     *,
     body_physics: Any | None = None,
@@ -127,10 +133,20 @@ def evaluate_planetary_body_physics(
     planet_radius_m: float | None = None,
     target_dist_m: float | None = None,
     supercruise: bool = False,
+    target_is_body: bool = False,
 ) -> PlanetaryBodyPhysicsAssessment:
     """Resolve physical radius, horizon, arrival angle, and speed fallback without guessing."""
     raw_name = getattr(body_physics, 'name', '') if body_physics is not None else ''
     body_name = raw_name.strip() if isinstance(raw_name, str) and '\0' not in raw_name else ''
+    raw_nt_name = getattr(nav_target, 'target_name', '') if nav_target is not None else ''
+    is_body_target = bool(
+        target_is_body
+        or (
+            _norm_label(body_name)
+            and _norm_label(raw_nt_name)
+            and _norm_label(body_name) == _norm_label(raw_nt_name)
+        )
+    )
 
     bp_is_planet = bool(getattr(body_physics, 'is_planet', False)) if body_physics is not None else False
     bp_is_star = bool(getattr(body_physics, 'is_star', False)) if body_physics is not None else False
@@ -153,13 +169,15 @@ def evaluate_planetary_body_physics(
     if eff_height is None and eff_radius is not None and bp_dist is not None and bp_dist > eff_radius:
         eff_height = bp_dist - eff_radius
 
-    eff_dist = _finite_float(target_dist_m)
-    if eff_dist is not None and eff_dist <= 0.0:
-        eff_dist = None
-    if eff_dist is None and nav_target is not None:
-        nt_dist = _finite_float(getattr(nav_target, 'best_distance_m', None))
-        if nt_dist is not None and nt_dist > 0.0:
-            eff_dist = nt_dist
+    eff_dist: float | None = None
+    if not is_body_target:
+        eff_dist = _finite_float(target_dist_m)
+        if eff_dist is not None and eff_dist <= 0.0:
+            eff_dist = None
+        if eff_dist is None and nav_target is not None:
+            nt_dist = _finite_float(getattr(nav_target, 'best_distance_m', None))
+            if nt_dist is not None and nt_dist > 0.0:
+                eff_dist = nt_dist
 
     horizon_m: float | None = None
     if eff_radius is not None and eff_height is not None and eff_height > 0.0:

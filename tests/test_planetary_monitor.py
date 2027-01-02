@@ -1896,6 +1896,48 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
                 self.assertFalse(any(k == 'planet:free_descent_ready' for _, _, k in r_drop.alerts))
                 self.assertIsNone(r_drop.pitch_band)
 
+    def test_body_physics_suppresses_horizon_occlusion_for_body_self_nav_target_ko_en(self):
+        from elite_access.planetary_body_physics import (
+            evaluate_planetary_body_physics,
+            format_horizon_coaching_cue,
+        )
+        from native.hubs.ship_state.views import ShipBodyPhysicsView, ShipNavTargetView
+
+        r_m = 838_240.0625
+        h_m = 130_000.0
+        bp = ShipBodyPhysicsView(
+            name='21 Eridani ABCD 4 a',
+            distance_m=r_m + h_m,
+            radius_m=r_m,
+            is_planet=True,
+            same_place=True,
+            direction_ruf=(0.0, 0.0, 1.0),
+        )
+        nt_self = ShipNavTargetView(
+            locked_target_id=28,
+            target_name='21 Eridani ABCD 4 a',
+            distance_m=967_000.0,
+            cruise_approach_active=True,
+            cruise_dist_m=967_000.0,
+            cruise_speed_m_s=12_200.0,
+        )
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                assess = evaluate_planetary_body_physics(
+                    body_physics=bp,
+                    nav_target=nt_self,
+                    altitude_m=h_m,
+                    supercruise=True,
+                )
+                self.assertIsNone(assess.distance_m)
+                self.assertIsNone(assess.arrival_deg)
+                self.assertFalse(assess.beyond_horizon)
+                self.assertIsNone(format_horizon_coaching_cue(assess, lang=lang))
+                self.assertAlmostEqual(assess.radius_m or 0.0, r_m, places=1)
+                self.assertAlmostEqual(assess.height_m or 0.0, h_m, places=1)
+                self.assertGreater(assess.horizon_m or 0.0, 400_000.0)
+                self.assertAlmostEqual(assess.cruise_speed_kms or 0.0, 12.2, places=3)
+
 
 if __name__ == '__main__':
     unittest.main()

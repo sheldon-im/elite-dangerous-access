@@ -368,15 +368,40 @@ class PlanetaryFlightMonitor:
             if isinstance(raw_thr, (int, float)) and not isinstance(raw_thr, bool) and math.isfinite(raw_thr):
                 throttle_desired = float(raw_thr)
         target_dist_km = parse_distance_km(raw_dist) if raw_dist else None
+        raw_bp_name = getattr(body_physics, 'name', None) if body_physics is not None else None
+        clean_body = (
+            body_name.strip()
+            if isinstance(body_name, str) and body_name.strip()
+            else (raw_bp_name.strip() if isinstance(raw_bp_name, str) and '\0' not in raw_bp_name and raw_bp_name.strip() else None)
+        )
+        body_key = clean_body or '__planet__'
+
+        raw_target_name = None
+        if hud_snap is not None:
+            raw_target_name = getattr(hud_snap, 'cruise_name', None) or getattr(hud_snap, 'target_name', None)
+        if not _norm_target_name(raw_target_name):
+            raw_target_name = destination_name
+        if not _norm_target_name(raw_target_name) and nav_target is not None:
+            raw_target_name = getattr(nav_target, 'target_name', None)
+        norm_body = _norm_target_name(clean_body)
+        norm_target = _norm_target_name(raw_target_name)
+        target_is_body = bool(norm_body and norm_target and norm_target == norm_body)
+        target_is_other_poi = bool(norm_target and not target_is_body)
+
         phys = evaluate_planetary_body_physics(
             body_physics=body_physics, nav_target=nav_target, altitude_m=alt_m, planet_radius_m=planet_radius_m,
-            target_dist_m=(target_dist_km * 1000.0 if target_dist_km is not None else None), supercruise=supercruise,
+            target_dist_m=(target_dist_km * 1000.0 if (not target_is_body and target_dist_km is not None) else None),
+            supercruise=supercruise, target_is_body=target_is_body,
         )
         alt_m = alt_m if alt_m is not None else phys.height_m
         planet_radius_m = phys.radius_m if phys.radius_m is not None else planet_radius_m
-        if target_dist_km is None and phys.distance_m is not None:
+        if not target_is_body and target_dist_km is None and phys.distance_m is not None:
             target_dist_km = phys.distance_m / 1000.0
         horizon_cue = format_horizon_coaching_cue(phys)
+
+        has_surface_target = bool(not target_is_body and target_dist_km is not None)
+        is_free_surface_target = bool(target_is_body or (target_dist_km is None and not target_is_other_poi))
+        surface_dist_km = target_dist_km if has_surface_target else None
 
         compass_in_front = None
         compass_el = None
@@ -385,22 +410,6 @@ class PlanetaryFlightMonitor:
             el_v = getattr(compass_snap, 'elevation_deg', None)
             if isinstance(el_v, (int, float)) and math.isfinite(el_v):
                 compass_el = float(el_v)
-
-        clean_body = body_name.strip() if isinstance(body_name, str) and body_name.strip() else (phys.body_name or None)
-        body_key = clean_body or '__planet__'
-
-        raw_target_name = None
-        if hud_snap is not None:
-            raw_target_name = getattr(hud_snap, 'cruise_name', None) or getattr(hud_snap, 'target_name', None)
-        if not _norm_target_name(raw_target_name):
-            raw_target_name = destination_name
-        norm_body = _norm_target_name(clean_body)
-        norm_target = _norm_target_name(raw_target_name)
-        target_is_body = bool(norm_body and norm_target and norm_target == norm_body)
-        target_is_other_poi = bool(norm_target and not target_is_body)
-        has_surface_target = bool(not target_is_body and target_dist_km is not None)
-        is_free_surface_target = bool(target_is_body or (target_dist_km is None and not target_is_other_poi))
-        surface_dist_km = target_dist_km if has_surface_target else None
 
         # 1. Surface gravity briefing (once per body; never repeat or double words on transient None)
         if gravity_g is not None and self._gravity_announced_body != body_key:
