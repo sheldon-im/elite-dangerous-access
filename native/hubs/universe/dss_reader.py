@@ -415,7 +415,7 @@ def _read_probe_body_map(
         or not _is_plausible_user_ptr(bptr)
     ):
         return (None, False, (), set())
-    bs16 = ((cap >> 3) + 0xF) & ~0xF
+    bs16 = (((cap + 7) >> 3) + 0xF) & ~0xF
     table_bytes = bs16 + cap * _MAP_BUCKET_STRIDE
     tbuf = _read_chunked(session, bptr, table_bytes, pm_addr + _PM_BODY_MAP_BUF, bptr, table_bytes)
     if len(tbuf) < table_bytes:
@@ -478,28 +478,35 @@ def _read_planet_frame(
     own_pos: Vec3 | None,
     mapped_body_ids: set[int],
     cache: DssSystemCache | None,
-) -> DssPlanetFrame | None:
+) -> tuple[
+    DssPlanetFrame | None,
+    tuple[
+        tuple[int, int, int, int, int],
+        dict[int, tuple[int, float]],
+        dict[int, tuple[tuple[int, int, float, float], ...]],
+    ] | None,
+]:
     ssm_ptr = int(struct.unpack_from('<Q', pm_buf, _PM_STAR_SYSTEM_MGR)[0])
     if not _is_plausible_user_ptr(ssm_ptr):
-        return None
+        return (None, None)
     ssm_head = session.read(ssm_ptr, 8, pm_addr + _PM_STAR_SYSTEM_MGR, ssm_ptr, _SSM_BUCKET_COUNT_OFF + 8)
     if len(ssm_head) < 8 or struct.unpack_from('<Q', ssm_head, 0)[0] != module_base + recipe.star_system_mgr_vtable_rva:
-        return None
+        return (None, None)
     ht_raw = session.read(ssm_ptr + _SSM_BUCKETS_PTR_OFF, 16, pm_addr + _PM_STAR_SYSTEM_MGR, ssm_ptr, _SSM_BUCKET_COUNT_OFF + 8)
     if len(ht_raw) < 16:
-        return None
+        return (None, None)
     b_ptr, n_bkt = struct.unpack('<QQ', ht_raw)
     if not (_is_plausible_user_ptr(b_ptr) and 1 <= n_bkt <= _SSM_MAX_BUCKETS):
-        return None
+        return (None, None)
 
     sys_addr = target_body_id & _SYS_ADDR_MASK
     if sys_addr <= 0:
-        return None
+        return (None, None)
     idx = hash_star_system_address(sys_addr) % n_bkt
     slot_addr = b_ptr + idx * 8
     node_raw = session.read(slot_addr, 8, ssm_ptr + _SSM_BUCKETS_PTR_OFF, b_ptr, n_bkt * 8)
     if len(node_raw) < 8:
-        return None
+        return (None, None)
     node = int(struct.unpack('<Q', node_raw)[0])
     prev_owner = slot_addr
     model_ptr = 0
@@ -518,12 +525,12 @@ def _read_planet_frame(
         prev_owner = node
         node = int(nxt)
     if not _is_plausible_user_ptr(model_ptr):
-        return None
+        return (None, None)
 
     hdr_end = max(recipe.model_body_count_off, recipe.places_off, recipe.descriptions_count_off, recipe.descriptions_off) + 8
     hdr = session.read(model_ptr, hdr_end, model_owner, model_ptr, hdr_end)
     if len(hdr) < hdr_end:
-        return None
+        return (None, None)
     body_count = int(struct.unpack_from('<Q', hdr, recipe.model_body_count_off)[0])
     places_ptr = int(struct.unpack_from('<Q', hdr, recipe.places_off)[0])
     desc_count = int(struct.unpack_from('<Q', hdr, recipe.descriptions_count_off)[0])
@@ -533,8 +540,9 @@ def _read_planet_frame(
         or not _is_plausible_user_ptr(places_ptr)
         or not _is_plausible_user_ptr(desc_ptr)
     ):
-        return None
+        return (None, None)
 
+    pending_cache = None
     cache_key = (build_id, module_base, sys_addr, body_count, desc_ptr)
     if cache is not None and cache.key == cache_key:
         body_rows = cache.body_rows
@@ -543,7 +551,7 @@ def _read_planet_frame(
         desc_bytes = body_count * recipe.desc_entry_size
         raw_desc = _read_chunked(session, desc_ptr, desc_bytes, model_ptr + recipe.descriptions_off, desc_ptr, desc_bytes)
         if len(raw_desc) < desc_bytes:
-            return None
+            return (None, None)
         parent: dict[int, int] = {}
         links: dict[int, int] = {}
         for k in range(body_count):
@@ -613,13 +621,11 @@ def _read_planet_frame(
                 ring_acc.setdefault(p_bid, []).append((k, bids[k], rin, rout))
         ring_rows_by_parent = {pb: tuple(v) for pb, v in ring_acc.items()}
         if cache is not None:
-            cache.key = cache_key
-            cache.body_rows = body_rows
-            cache.ring_rows_by_parent = ring_rows_by_parent
+            pending_cache = (cache_key, body_rows, ring_rows_by_parent)
 
     target_entry = body_rows.get(target_body_id)
     if target_entry is None:
-        return None
+        return (None, None)
     tgt_row, radius_m = target_entry
     ring_entries = ring_rows_by_parent.get(target_body_id, ())
     places_span = body_count * recipe.places_stride
@@ -629,7 +635,7 @@ def _read_planet_frame(
     place_blobs = _read_batch_chunked(session, place_reqs)
     prow = place_blobs[0]
     if len(prow) < recipe.place_pos_off + 24:
-        return None
+        return (None, None)
     px = struct.unpack_from('<3d', prow, recipe.place_axes_off)
     py = struct.unpack_from('<3d', prow, recipe.place_axes_off + 0x20)
     pz = struct.unpack_from('<3d', prow, recipe.place_axes_off + 0x40)
@@ -638,7 +644,7 @@ def _read_planet_frame(
     ax1: Vec3 = (float(py[0]), float(py[1]), float(py[2]))
     ax2: Vec3 = (float(pz[0]), float(pz[1]), float(pz[2]))
     if not _is_orthonormal_rh(ax0, ax1, ax2):
-        return None
+        return (None, None)
     planet_axes_world: Mat3 = (ax0, ax1, ax2)
     body_axes_off = recipe.place_axes_off - _PLACE_BODY_AXES_DELTA
     if body_axes_off >= 0 and len(prow) >= body_axes_off + 0x58:
@@ -651,15 +657,15 @@ def _read_planet_frame(
         if _is_orthonormal_rh(m1_0, m1_1, m1_2):
             composed = _compose_mat3((m1_0, m1_1, m1_2), planet_axes_world)
             if not _is_orthonormal_rh(*composed):
-                return None
+                return (None, None)
             planet_axes_world = composed
     ox, oy, oz = own_pos if own_pos is not None else (0.0, 0.0, 0.0)
     dx, dy, dz = float(pw[0]) - ox, float(pw[1]) - oy, float(pw[2]) - oz
     if not (math.isfinite(dx) and math.isfinite(dy) and math.isfinite(dz)):
-        return None
+        return (None, None)
     dist = math.sqrt(dx * dx + dy * dy + dz * dz)
     if dist <= radius_m * 0.5 or not math.isfinite(dist):
-        return None
+        return (None, None)
     planet_dir_world: Vec3 = (dx / dist, dy / dist, dz / dist)
 
     rings_out: list[DssRingGeometry] = []
@@ -679,12 +685,15 @@ def _read_planet_frame(
             is_mapped=(r_id in mapped_body_ids),
         ))
 
-    return DssPlanetFrame(
-        radius_m=radius_m,
-        distance_m=dist,
-        planet_dir_world=planet_dir_world,
-        planet_axes_world=planet_axes_world,
-        rings=tuple(rings_out),
+    return (
+        DssPlanetFrame(
+            radius_m=radius_m,
+            distance_m=dist,
+            planet_dir_world=planet_dir_world,
+            planet_axes_world=planet_axes_world,
+            rings=tuple(rings_out),
+        ),
+        pending_cache,
     )
 
 
@@ -706,6 +715,7 @@ def read_dss_native_state(
     failed = True
     packet_end = None
     snapshot_fields: dict[str, Any] | None = None
+    pending_cache = None
     try:
         if getattr(session, 'supports_fast_packet', False) is True:
             session.begin(256, 1200, fast=True)
@@ -851,7 +861,7 @@ def read_dss_native_state(
 
                     if target_body_id is not None:
                         try:
-                            planet_frame = _read_planet_frame(
+                            planet_frame, pending_cache = _read_planet_frame(
                                 session,
                                 build_id=session.build_id,
                                 module_base=base,
@@ -867,6 +877,7 @@ def read_dss_native_state(
                             if isinstance(exc, PacketAnchorChanged):
                                 raise
                             planet_frame = None
+                            pending_cache = None
 
         snapshot_fields = {
             'active': True,
@@ -901,6 +912,8 @@ def read_dss_native_state(
         return None
     if 'identity_and_file_verified_at_end' in packet_end and packet_end.get('identity_and_file_verified_at_end') is not True:
         return None
+    if cache is not None and pending_cache is not None:
+        cache.key, cache.body_rows, cache.ring_rows_by_parent = pending_cache
     return DssNativeSnapshot(**snapshot_fields)
 
 

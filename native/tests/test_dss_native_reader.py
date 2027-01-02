@@ -592,6 +592,123 @@ class DssNativeReaderTests(unittest.TestCase):
         for got, exp in zip(py2, (-c1 * s2, c1 * c2, s1)):
             self.assertAlmostEqual(got, exp, places=5)
 
+    def test_unvalidated_packet_does_not_mutate_dss_system_cache_and_small_cap_bitset(self):
+        from native.hubs.universe.dss_reader import _read_probe_body_map
+
+        sess = _FakeMemorySession()
+        base = sess.module_base
+        saa_slab = 0x200000000
+        probe_slab = 0x200100000
+        cam_side_ptr = 0x200200000
+        own_xf_ptr = 0x200300000
+        ssm_ptr = 0x200400000
+        buckets_ptr = 0x200500000
+        node_ptr = 0x200600000
+        model_ptr = 0x200700000
+        places_ptr = 0x200800000
+        descs_ptr = 0x200900000
+        planet_desc_ptr = 0x200A00000
+        bmap_ptr = 0x200B00000
+
+        sys_addr = 83919573698
+        target_bid = (28 << 55) | sys_addr
+        n_buckets = 64
+        bucket_idx = hash_star_system_address(sys_addr) % n_buckets
+
+        sess.mod[RECIPE.saa_activity_pool_rva + 0x30] = struct.pack('<Q', saa_slab)
+        sess.mod[RECIPE.probe_mgr_pool_rva + 0x30] = struct.pack('<Q', probe_slab)
+
+        saa_buf = bytearray(0x130)
+        struct.pack_into('<Q', saa_buf, 0x00, base + RECIPE.saa_activity_vtable_rva)
+        struct.pack_into('<Q', saa_buf, 0xF0, target_bid)
+        saa_buf[0xF8] = 1
+        saa_buf[0xF9] = 1
+        sess.mem[saa_slab + 0x80] = bytes(saa_buf)
+
+        # Small power-of-two capacity (cap=4): bs16 must be 16 (not 0), bucket 0 starts at offset 16.
+        pm = bytearray(RECIPE.probe_mgr_slot_stride)
+        struct.pack_into('<Q', pm, 0x00, base + RECIPE.probe_mgr_vtable_rva)
+        struct.pack_into('<Q', pm, 0x70, base + RECIPE.probe_mgr_ammo_vtable_rva)
+        struct.pack_into('<Q', pm, 0xA8, base + RECIPE.probe_mgr_saacomp_vtable_rva)
+        struct.pack_into('<Q', pm, 0x148, ssm_ptr)
+        struct.pack_into('<Q', pm, 0x248, own_xf_ptr)
+        struct.pack_into('<Q', pm, 0x608, cam_side_ptr)
+        struct.pack_into('<QQQ', pm, 0x698, 1, 4, bmap_ptr)
+        sess.mem[probe_slab + 0x80] = bytes(pm)
+        for i in range(1, RECIPE.probe_mgr_slot_count):
+            addr = probe_slab + 0x80 + i * RECIPE.probe_mgr_slot_stride
+            sess.mem[addr] = struct.pack('<Q', addr + RECIPE.probe_mgr_slot_stride)
+
+        tbuf = bytearray(16 + 4 * 0x1A0)
+        struct.pack_into('<Q', tbuf, 0, 1)  # bit 0 occupied
+        struct.pack_into('<Q', tbuf, 16 + 0x00, target_bid)
+        struct.pack_into('<f', tbuf, 16 + 0x30, 0.75)
+        tbuf[16 + 0x41] = 1
+        sess.mem[bmap_ptr] = bytes(tbuf)
+
+        sess.mem[cam_side_ptr] = bytes(0x30)
+        own_xf = bytearray(0x418)
+        struct.pack_into('<Q', own_xf, 0x00, base + RECIPE.xform_dynamic_vtable_rva)
+        struct.pack_into('<3f', own_xf, 0x188, 1.0, 0.0, 0.0)
+        struct.pack_into('<3f', own_xf, 0x198, 0.0, 1.0, 0.0)
+        struct.pack_into('<3f', own_xf, 0x1A8, 0.0, 0.0, 1.0)
+        own_xf[0x410] = 1
+        sess.mem[own_xf_ptr] = bytes(own_xf)
+
+        sess.mem[ssm_ptr] = struct.pack('<Q', base + RECIPE.star_system_mgr_vtable_rva)
+        sess.mem[ssm_ptr + 0x220] = struct.pack('<QQ', buckets_ptr, n_buckets)
+        slot_addr = buckets_ptr + bucket_idx * 8
+        sess.mem[slot_addr] = struct.pack('<Q', node_ptr)
+        sess.mem[node_ptr] = struct.pack('<QQQQ', slot_addr, sys_addr, 0, model_ptr)
+
+        hdr = bytearray(0x3B0)
+        struct.pack_into('<Q', hdr, 0x380, 1)
+        struct.pack_into('<Q', hdr, 0x388, places_ptr)
+        struct.pack_into('<Q', hdr, 0x3A0, 1)
+        struct.pack_into('<Q', hdr, 0x3A8, descs_ptr)
+        sess.mem[model_ptr] = bytes(hdr)
+        sess.mem[descs_ptr] = struct.pack('<IIQ', 0, 0, planet_desc_ptr)
+
+        p_desc_hdr = bytearray(0x30)
+        struct.pack_into('<Q', p_desc_hdr, 0x00, base + 0x55F77B8)
+        struct.pack_into('<Q', p_desc_hdr, 0x18, target_bid)
+        struct.pack_into('<I', p_desc_hdr, 0x20, 2)
+        sess.mem[planet_desc_ptr] = bytes(p_desc_hdr)
+        sess.mem[planet_desc_ptr + 0x710] = struct.pack('<d', 1_000_000.0)
+
+        p_place = bytearray(0x180)
+        struct.pack_into('<3d', p_place, 0x100, 1.0, 0.0, 0.0)
+        struct.pack_into('<3d', p_place, 0x120, 0.0, 1.0, 0.0)
+        struct.pack_into('<3d', p_place, 0x140, 0.0, 0.0, 1.0)
+        struct.pack_into('<3d', p_place, 0x160, 0.0, 0.0, 5_000_000.0)
+        sess.mem[places_ptr] = bytes(p_place)
+
+        # 1. Verify cap=4 bitset offset reads bucket 0 cleanly without overlap.
+        cov, mapped, _imps, mapped_ids = _read_probe_body_map(sess, probe_slab + 0x80, bytes(pm), target_bid)
+        self.assertAlmostEqual(cov or 0.0, 0.75, places=4)
+        self.assertTrue(mapped)
+        self.assertIn(target_bid, mapped_ids)
+
+        # 2. Unvalidated packet reaches _finish_packet and MUST leave DssSystemCache empty.
+        cache = DssSystemCache()
+        sess._validated = False
+        sess._identity_verified_at_end = False
+        self.assertIsNone(read_dss_native_state(sess, cache=cache))
+        self.assertEqual(sess.discard_calls, 0)
+        self.assertEqual(sess.end_calls + sess.end_retry_calls, 1)
+        self.assertIsNone(cache.key)
+        self.assertEqual(cache.body_rows, {})
+        self.assertEqual(cache.ring_rows_by_parent, {})
+
+        # 3. Subsequent validated packet succeeds and commits DssSystemCache.
+        sess._validated = True
+        sess._identity_verified_at_end = True
+        snap = read_dss_native_state(sess, cache=cache)
+        self.assertIsNotNone(snap)
+        self.assertIsNotNone(snap.planet_frame)
+        self.assertIsNotNone(cache.key)
+        self.assertIn(target_bid, cache.body_rows)
+
 
 if __name__ == '__main__':
     unittest.main()
