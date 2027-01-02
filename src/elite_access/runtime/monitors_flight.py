@@ -9,6 +9,7 @@ from ..flight_monitor import parse_normal_space_speed_ms
 from ..fuel_estimate import format_fuel_runtime
 from ..horizon_beacon import HorizonAudioBeacon
 from ..i18n import pick
+from ..planetary_monitor import is_body_self_target
 from ..post_jump_avoidance import parse_heat_percent
 from ..proximity_beacon import ProximityAudioBeacon
 from ..scoop_target_filter import (
@@ -437,6 +438,34 @@ class FlightMonitorsMixin:
         )
         glide_now = _val('flight.glide_mode') is True
         docking_comp_normal = bool(getattr(self, '_docking_computer_active', False)) and not supercruise_now
+        near_planet_normal = bool(
+            not non_ship_vehicle
+            and not supercruise_now
+            and not glide_now
+            and not docked_now
+            and (self._orbital_monitor_active or self._orbital_hud_live)
+        )
+        landing_gear_down = (_val('controls.landing_gear') is True)
+        body_name_f = _val('location.body')
+        dest_name_f = _val('navigation.destination') or dest_fallback
+        hud_tgt_f = getattr(latest, 'target_name', None) or getattr(latest, 'cruise_name', None)
+        get_ship_f = getattr(self, '_latest_ship_state_snapshot', None)
+        ship_snap_f = get_ship_f() if callable(get_ship_f) else None
+        nav_target_f = getattr(ship_snap_f, 'nav_target', None) if ship_snap_f is not None else None
+        suppress_roll_pitch_now = bool(
+            near_planet_normal
+            and (
+                landing_gear_down
+                or is_body_self_target(
+                    body_name=body_name_f,
+                    destination_name=dest_name_f,
+                    hud_target_name=hud_tgt_f,
+                    nav_target=nav_target_f,
+                    approach_body_id=getattr(self, '_current_approach_body_id', None),
+                    dest_body_id=getattr(self, '_current_dest_body_id', None),
+                )
+            )
+        )
         coach_alerts = [] if (combat_now or non_ship_vehicle or docking_comp_normal) else self.flight_monitor.evaluate_maneuver_coaching(
             latest_cmp,
             speed_ms=speed_ms,
@@ -448,6 +477,7 @@ class FlightMonitorsMixin:
             glide_mode=glide_now,
             verbosity=verbosity,
             bindings=self.bindings,
+            suppress_roll_pitch=suppress_roll_pitch_now,
         )
         if coach_alerts:
             alerts = list(alerts) + list(coach_alerts)

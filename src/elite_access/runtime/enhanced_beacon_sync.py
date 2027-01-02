@@ -22,6 +22,7 @@ from ..enhanced_beacon import (
 from ..enhanced_beacon.ring_speech import RingSpeechMonitor
 from ..i18n import pick
 from ..planetary_geometry import is_in_orbital_cruise_band
+from ..planetary_monitor import is_body_self_target
 from ..scoop_target_filter import (
     ScoopTargetFilter,
     filter_collector_limpet_collision,
@@ -570,6 +571,13 @@ class EnhancedBeaconSyncMixin:
             )
             or surface_nav_target
         )
+        body_self_target_now = is_body_self_target(
+            body_name=body_name_now,
+            destination_name=dest_name_now,
+            nav_target=nav_target,
+            approach_body_id=approach_bid,
+            dest_body_id=dest_bid,
+        )
         dest_is_primary_star_now = is_self_targeted_star(
             supercruise=supercruise_now, body_is_planet=near_planet_now,
             nav_target=nav_target, body_name=body_name_now,
@@ -859,10 +867,23 @@ class EnhancedBeaconSyncMixin:
                 and not solution.detour_active
             )
             beacon_cmp = _flatten_compass_horizontal(effective_cmp) if orbital_horizontal_only else effective_cmp
+            eff_cmp_src = getattr(effective_cmp, 'source', None) if effective_cmp is not None else None
+            suppress_body_self_normal_beacon = bool(
+                not supercruise_now
+                and not glide_now
+                and not docked_now
+                and not bool(ctx.get('landed', False))
+                and near_planet_now
+                and body_self_target_now
+                and not combat_mode_now
+                and not preserve_escape_vec
+                and not solution.detour_active
+                and eff_cmp_src in ('compass', None, '')
+            )
             mining_mode_now = bool(dec is not None and getattr(dec, 'is_mining', False))
             if sb is not None:
                 sb.set_duck_scale(1.0 if preserve_escape_vec else solution.beacon_duck_scale)
-                if mining_mode_now or dss_mode_now or auto_pilot_pauses_beacon:
+                if mining_mode_now or dss_mode_now or auto_pilot_pauses_beacon or suppress_body_self_normal_beacon:
                     sb.update_compass(None)
                 elif not (combat_mode_now and compass_snap is None):
                     sb.update_compass(
@@ -877,7 +898,7 @@ class EnhancedBeaconSyncMixin:
                 eff_src = getattr(effective_cmp, 'source', None) if effective_cmp is not None else None
                 if combat_mode_now or dss_mode_now or (not allow_align and not escape_active) or eff_src in ('radar_target', 'radar_contact'):
                     ca.update_compass(None)
-                elif auto_pilot_pauses_beacon:
+                elif auto_pilot_pauses_beacon or suppress_body_self_normal_beacon:
                     ca.update_context(suspended=True, glide_mode=glide_now)
                     ca.update_compass(None)
                 elif escape_active and preserve_escape_vec:
@@ -963,7 +984,7 @@ class EnhancedBeaconSyncMixin:
             countdown_cmp = _flatten_compass_horizontal(beacon_cmp) if orbital_dive_horizontal_countdown else beacon_cmp
             cd_path_clear = False if (preserve_escape_vec or safety_dec.planetary_monitor_owns_presentation) else solution.path_just_cleared
             countdown = getattr(self, 'turn_countdown', None)
-            if auto_pilot_pauses_beacon:
+            if auto_pilot_pauses_beacon or suppress_body_self_normal_beacon:
                 if countdown is not None:
                     countdown.reset()
             elif (

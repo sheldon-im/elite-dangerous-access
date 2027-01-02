@@ -21,6 +21,8 @@ import re
 import time
 from typing import Any
 
+from native.core.location_types import is_planetary_body_target_type, is_surface_target_type
+
 from .combat_arbiter import format_bound_action
 from .flight_monitor import parse_distance_km, parse_speed_kms
 from .i18n import pick, t
@@ -79,6 +81,45 @@ def _norm_target_name(raw: Any) -> str:
     if not isinstance(raw, str) or '\0' in raw:
         return ''
     return ' '.join(raw.split()).strip().casefold()
+
+
+def is_body_self_target(
+    *,
+    body_name: str | None = None,
+    destination_name: str | None = None,
+    hud_target_name: str | None = None,
+    nav_target: Any | None = None,
+    approach_body_id: int | None = None,
+    dest_body_id: int | None = None,
+) -> bool:
+    """Return True when the active navigation target is the planetary body itself (not a surface POI)."""
+    t_code = getattr(nav_target, 'target_type_code', None) if nav_target is not None else None
+    t_name_str = str(getattr(nav_target, 'target_type_name', '') or '').strip().casefold() if nav_target is not None else ''
+    if (
+        (isinstance(t_code, int) and not isinstance(t_code, bool) and is_surface_target_type(t_code))
+        or t_name_str in ('surface_port', 'surface_settlement', 'surface_or_signal')
+    ):
+        return False
+
+    norm_body = _norm_target_name(body_name)
+    raw_target = hud_target_name if _norm_target_name(hud_target_name) else destination_name
+    if not _norm_target_name(raw_target) and nav_target is not None:
+        raw_target = getattr(nav_target, 'target_name', None)
+    norm_target = _norm_target_name(raw_target)
+    if norm_body and norm_target:
+        return norm_target == norm_body
+    if not norm_target:
+        is_body_type = bool(
+            (isinstance(t_code, int) and not isinstance(t_code, bool) and is_planetary_body_target_type(t_code))
+            or t_name_str in ('planet', 'planet_non_landable')
+        )
+        if is_body_type and (
+            approach_body_id is None
+            or dest_body_id is None
+            or approach_body_id == dest_body_id
+        ):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -192,6 +233,7 @@ class PlanetaryFlightMonitor:
         self._last_gear_warn_at = -999.0
         self._gear_warn_armed = True
         self._last_residual_throttle_warn_at = -999.0
+        self._last_level_hint_at = -999.0
 
     @staticmethod
     def _clean_landing_feedback(raw: Any) -> str:
@@ -288,6 +330,7 @@ class PlanetaryFlightMonitor:
             self.reset()
             return PlanetaryCueResult()
         orbital_active = bool(orbital_snap is not None and getattr(orbital_snap, 'active', False))
+        orbital_full = bool(orbital_active and not getattr(orbital_snap, 'fast_attitude', False))
         alt_m = (
             float(altitude_m)
             if isinstance(altitude_m, (int, float)) and not isinstance(altitude_m, bool) and math.isfinite(altitude_m)
@@ -322,23 +365,32 @@ class PlanetaryFlightMonitor:
                 if isinstance(raw_g, (int, float)) and not isinstance(raw_g, bool) and math.isfinite(raw_g) and raw_g >= 0.0
                 else None
             )
-            lg_shown = bool(getattr(orbital_snap, 'landing_guide_shown', False))
-            lg_state = int(getattr(orbital_snap, 'landing_guide_state', 0) or 0)
-            suitable = bool(getattr(orbital_snap, 'suitable_terrain', False))
-            lg_locked = bool(getattr(orbital_snap, 'landing_locked', False))
-            raw_plr = getattr(orbital_snap, 'pitch_lock_ratio', None)
-            raw_rlr = getattr(orbital_snap, 'roll_lock_ratio', None)
-            pitch_lock_ratio = (
-                max(0.0, min(1.0, float(raw_plr)))
-                if isinstance(raw_plr, (int, float)) and not isinstance(raw_plr, bool) and math.isfinite(raw_plr)
-                else None
-            )
-            roll_lock_ratio = (
-                max(0.0, min(1.0, float(raw_rlr)))
-                if isinstance(raw_rlr, (int, float)) and not isinstance(raw_rlr, bool) and math.isfinite(raw_rlr)
-                else None
-            )
-            lg_feedback = self._clean_landing_feedback(getattr(orbital_snap, 'landing_feedback', None))
+            if orbital_full:
+                lg_shown = bool(getattr(orbital_snap, 'landing_guide_shown', False))
+                lg_state = int(getattr(orbital_snap, 'landing_guide_state', 0) or 0)
+                suitable = bool(getattr(orbital_snap, 'suitable_terrain', False))
+                lg_locked = bool(getattr(orbital_snap, 'landing_locked', False))
+                raw_plr = getattr(orbital_snap, 'pitch_lock_ratio', None)
+                raw_rlr = getattr(orbital_snap, 'roll_lock_ratio', None)
+                pitch_lock_ratio = (
+                    max(0.0, min(1.0, float(raw_plr)))
+                    if isinstance(raw_plr, (int, float)) and not isinstance(raw_plr, bool) and math.isfinite(raw_plr)
+                    else None
+                )
+                roll_lock_ratio = (
+                    max(0.0, min(1.0, float(raw_rlr)))
+                    if isinstance(raw_rlr, (int, float)) and not isinstance(raw_rlr, bool) and math.isfinite(raw_rlr)
+                    else None
+                )
+                lg_feedback = self._clean_landing_feedback(getattr(orbital_snap, 'landing_feedback', None))
+            else:
+                lg_shown = False
+                lg_state = 0
+                suitable = False
+                lg_locked = False
+                pitch_lock_ratio = None
+                roll_lock_ratio = None
+                lg_feedback = ''
         else:
             pitch_deg = None
             roll_deg = None
@@ -617,7 +669,8 @@ class PlanetaryFlightMonitor:
             self._observed_descent_mps = None
 
         # 2. Normal-space climb-out & 2km mass-lock escape
-        lg_eff_state = (1 if (suitable and lg_locked and lg_state == 0) else lg_state) if lg_shown else None
+        lg_shown_eff = lg_shown if orbital_full else self._prev_lg_shown
+        lg_eff_state = (1 if (suitable and lg_locked and lg_state == 0) else lg_state) if (orbital_full and lg_shown) else self._prev_lg_state
         if not supercruise and not glide_mode and lg_eff_state != 5:
             if (prev_ml is True and mass_locked is False
                     and (alt_m is None or alt_m >= 1800.0)):
@@ -1032,86 +1085,165 @@ class PlanetaryFlightMonitor:
                     ))
 
         # 6. Normal-space low-altitude ground collision warning, excessive descent rate, & GPWS callouts
-        rod_danger = bool(
-            orbital_active
-            and getattr(orbital_snap, 'rate_of_descent_shown', False)
-            and getattr(orbital_snap, 'rate_of_descent_danger', False)
-        )
-        if rod_danger:
-            if prev_alt is not None and alt_m is not None and alt_m > prev_alt:
-                rod_danger = False
-            elif self._observed_descent_mps is not None and self._observed_descent_mps < 8.0:
-                rod_danger = False
-            elif (self._observed_descent_mps is None
-                  and self._alt_ref_m is not None
-                  and alt_m is not None
-                  and alt_m >= self._alt_ref_m - 1.0):
-                rod_danger = False
-            elif (pitch_deg is not None and pitch_deg >= 15.0
-                  and (self._observed_descent_mps is None or self._observed_descent_mps < 15.0)):
-                rod_danger = False
-        if not supercruise and not glide_mode and rod_danger and (now - self._last_rod_warn_at) >= 4.5:
-            self._last_rod_warn_at = now
-            if is_inverted:
-                rod_msg = t(
-                    '하강 속도가 너무 빠릅니다, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 R 키로 수직 상승 감속하세요',
-                    'Excessive descent rate, ship inverted, roll {side} upright first, then hold R for upward vertical thrusters',
-                    side=roll_upright_side,
-                )
-            else:
-                rod_msg = pick(
-                    '하강 속도가 너무 빠릅니다, R 키로 수직 상승 감속하세요',
-                    'Excessive descent rate, hold R for upward vertical thrusters',
-                )
-            alerts.append((rod_msg, CRITICAL, 'planet:rate_of_descent'))
+        pullup_emitted = False
+        if not supercruise and not glide_mode:
+            descending_now = not (prev_alt is not None and alt_m is not None and alt_m > prev_alt)
+            obs_down = (
+                self._observed_descent_mps
+                if (descending_now and self._observed_descent_mps is not None and self._observed_descent_mps > 0.0)
+                else None
+            )
+            obs_down_capped = (
+                min(obs_down, speed_ms + 5.0)
+                if (obs_down is not None and speed_ms is not None)
+                else obs_down
+            )
+            kinematic_down = (
+                speed_ms * math.sin(math.radians(-pitch_deg))
+                if (pitch_deg is not None and pitch_deg <= -10.0 and speed_ms is not None and speed_ms >= 35.0)
+                else None
+            )
+            sink_mps = max((v for v in (obs_down_capped, kinematic_down) if v is not None), default=None)
 
-        if not supercruise and not glide_mode and not altitude_from_mean_radius and alt_m is not None:
-            if (alt_m <= 350.0 and pitch_deg is not None and pitch_deg <= -10.0
-                    and speed_ms is not None and speed_ms >= 35.0
-                    and (now - self._last_pullup_warn_at) >= 5.0):
-                self._last_pullup_warn_at = now
+            if not altitude_from_mean_radius and alt_m is not None:
+                pullup_alt_limit_m = max(350.0, min(1500.0, (sink_mps or 0.0) * 6.5))
+                if (alt_m <= pullup_alt_limit_m and pitch_deg is not None and pitch_deg <= -10.0
+                        and speed_ms is not None and speed_ms >= 35.0
+                        and (now - self._last_pullup_warn_at) >= 5.0):
+                    self._last_pullup_warn_at = now
+                    pullup_emitted = True
+                    steep_fwd_dive = bool(
+                        pitch_deg <= -30.0
+                        and (speed_ms >= 100.0 or (throttle_desired is not None and throttle_desired >= 0.25))
+                    )
+                    if steep_fwd_dive:
+                        stop_key = format_bound_action(bindings, 'SetSpeedZero') if bindings is not None else 'X'
+                        if stop_key:
+                            pullup_action_ko = f'{stop_key} 키로 감속하고 기수를 올리세요'
+                            pullup_action_en = f'press {stop_key} to slow down and pull up'
+                        else:
+                            pullup_action_ko = '감속하고 기수를 올리세요'
+                            pullup_action_en = 'slow down and pull up'
+                    else:
+                        pullup_action_ko = '기수를 올리세요'
+                        pullup_action_en = 'pull up'
+                    if is_inverted:
+                        pullup_msg = t(
+                            '저고도 하강 주의! 고도 {alt}미터, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 {action}',
+                            'Low altitude descent warning! Altitude {alt} meters, ship inverted, roll {side} upright first, then {action}',
+                            alt=max(0, int(round(alt_m))),
+                            side=roll_upright_side,
+                            action=pick(pullup_action_ko, pullup_action_en),
+                        )
+                    else:
+                        pullup_msg = t(
+                            '저고도 하강 주의! 고도 {alt}미터, {action}',
+                            'Low altitude descent warning! Altitude {alt} meters, {action}',
+                            alt=max(0, int(round(alt_m))),
+                            action=pick(pullup_action_ko, pullup_action_en),
+                        )
+                    alerts.append((pullup_msg, CRITICAL, 'planet:pull_up'))
+                elif prev_alt is not None and alt_m < prev_alt and verbosity != 'quiet':
+                    thresholds = GPWS_LANDING_THRESHOLDS_M if (landing_gear or lg_shown_eff) else GPWS_CRUISE_THRESHOLDS_M
+                    min_gap = 0.6 if alt_m <= 25.0 else 1.0
+                    if (now - self._last_gpws_at) >= min_gap:
+                        for th in reversed(thresholds):
+                            if prev_alt > th >= alt_m and th != self._last_gpws_threshold:
+                                self._last_gpws_at = now
+                                self._last_gpws_threshold = th
+                                alerts.append((
+                                    t('고도 {alt}미터', 'Altitude {alt} meters', alt=int(th)),
+                                    FOCUS if th <= 50.0 else INFO,
+                                    'planet:gpws',
+                                ))
+                                break
+                elif prev_alt is not None and alt_m > prev_alt + 15.0:
+                    self._last_gpws_threshold = None
+
+            rod_hud_danger = bool(
+                orbital_full
+                and getattr(orbital_snap, 'rate_of_descent_shown', False)
+                and getattr(orbital_snap, 'rate_of_descent_danger', False)
+            )
+            if rod_hud_danger:
+                if prev_alt is not None and alt_m is not None and alt_m > prev_alt:
+                    rod_hud_danger = False
+                elif self._observed_descent_mps is not None and self._observed_descent_mps < 8.0:
+                    rod_hud_danger = False
+                elif (self._observed_descent_mps is None
+                      and self._alt_ref_m is not None
+                      and alt_m is not None
+                      and alt_m >= self._alt_ref_m - 1.0):
+                    rod_hud_danger = False
+                elif (pitch_deg is not None and pitch_deg >= 15.0
+                      and (self._observed_descent_mps is None or self._observed_descent_mps < 15.0)):
+                    rod_hud_danger = False
+            rod_phys_danger = bool(
+                not altitude_from_mean_radius
+                and alt_m is not None
+                and obs_down_capped is not None
+                and obs_down_capped >= 35.0
+                and alt_m <= max(250.0, min(1000.0, obs_down_capped * 7.0))
+            )
+            if (rod_hud_danger or rod_phys_danger) and not pullup_emitted and (now - self._last_rod_warn_at) >= 4.5:
+                self._last_rod_warn_at = now
+                if pitch_deg is not None and pitch_deg <= -30.0:
+                    stop_key = format_bound_action(bindings, 'SetSpeedZero') if bindings is not None else 'X'
+                    if stop_key:
+                        rod_action_ko = f'{stop_key} 키로 감속하고 기수를 올리세요'
+                        rod_action_en = f'press {stop_key} to slow down and pull up'
+                    else:
+                        rod_action_ko = '감속하고 기수를 올리세요'
+                        rod_action_en = 'slow down and pull up'
+                else:
+                    up_key = format_bound_action(bindings, 'UpThrustButton') if bindings is not None else 'R'
+                    if up_key:
+                        rod_action_ko = f'{up_key} 키로 수직 상승 감속하세요'
+                        rod_action_en = f'hold {up_key} for upward vertical thrusters'
+                    else:
+                        rod_action_ko = '수직 상승 스러스터로 감속하세요'
+                        rod_action_en = 'use upward vertical thrusters to slow descent'
                 if is_inverted:
-                    pullup_msg = t(
-                        '저고도 하강 주의! 고도 {alt}미터, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 기수를 올리세요',
-                        'Low altitude descent warning! Altitude {alt} meters, ship inverted, roll {side} upright first, then pull up',
-                        alt=max(0, int(round(alt_m))), side=roll_upright_side,
+                    rod_msg = t(
+                        '하강 속도가 너무 빠릅니다, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 {action}',
+                        'Excessive descent rate, ship inverted, roll {side} upright first, then {action}',
+                        side=roll_upright_side,
+                        action=pick(rod_action_ko, rod_action_en),
                     )
                 else:
-                    pullup_msg = t(
-                        '저고도 하강 주의! 고도 {alt}미터, 기수를 올리세요',
-                        'Low altitude descent warning! Altitude {alt} meters, pull up',
-                        alt=max(0, int(round(alt_m))),
+                    rod_msg = t(
+                        '하강 속도가 너무 빠릅니다, {action}',
+                        'Excessive descent rate, {action}',
+                        action=pick(rod_action_ko, rod_action_en),
                     )
-                alerts.append((pullup_msg, CRITICAL, 'planet:pull_up'))
-            elif prev_alt is not None and alt_m < prev_alt and verbosity != 'quiet':
-                thresholds = GPWS_LANDING_THRESHOLDS_M if (landing_gear or lg_shown) else GPWS_CRUISE_THRESHOLDS_M
-                min_gap = 0.6 if alt_m <= 25.0 else 1.0
-                if (now - self._last_gpws_at) >= min_gap:
-                    for th in reversed(thresholds):
-                        if prev_alt > th >= alt_m and th != self._last_gpws_threshold:
-                            self._last_gpws_at = now
-                            self._last_gpws_threshold = th
-                            alerts.append((
-                                t('고도 {alt}미터', 'Altitude {alt} meters', alt=int(th)),
-                                FOCUS if th <= 50.0 else INFO,
-                                'planet:gpws',
-                            ))
-                            break
-            elif prev_alt is not None and alt_m > prev_alt + 15.0:
-                self._last_gpws_threshold = None
+                alerts.append((rod_msg, CRITICAL, 'planet:rate_of_descent'))
 
-        lg_eff_state = (1 if (suitable and lg_locked and lg_state == 0) else lg_state) if lg_shown else None
         if not supercruise and not glide_mode and lg_eff_state != 5:
-            if landing_gear or (not lg_shown and not altitude_from_mean_radius and alt_m is not None and alt_m > 75.0):
+            surface_landing_confirmed = bool(
+                orbital_active
+                or lg_shown_eff
+                or (
+                    planet_radius_m is not None
+                    and planet_radius_m > 0.0
+                    and alt_m is not None
+                    and (alt_m > 0.0 or (prev_alt is not None and prev_alt > 0.0))
+                )
+            )
+            if landing_gear or (not lg_shown_eff and not altitude_from_mean_radius and alt_m is not None and alt_m > 75.0):
                 self._gear_warn_armed = True
             else:
-                low_gear_alt = not altitude_from_mean_radius and alt_m is not None and alt_m <= 50.0
-                climbing_out = (not lg_shown) and (
+                low_gear_alt = (
+                    surface_landing_confirmed
+                    and not altitude_from_mean_radius
+                    and alt_m is not None
+                    and alt_m <= 50.0
+                )
+                climbing_out = (not lg_shown_eff) and (
                     (pitch_deg is not None and pitch_deg >= 15.0)
                     or (self._observed_descent_mps is not None and self._observed_descent_mps <= -3.0)
                     or (prev_alt is not None and alt_m is not None and alt_m > prev_alt + 2.0)
                 )
-                if (lg_shown or (low_gear_alt and not climbing_out)) and (
+                if (lg_shown_eff or (low_gear_alt and not climbing_out)) and (
                     (self._gear_warn_armed and (now - self._last_gear_warn_at) >= 4.0)
                     or (now - self._last_gear_warn_at) >= 12.0
                 ):
@@ -1133,7 +1265,7 @@ class PlanetaryFlightMonitor:
                     alerts.append((gear_msg, WARNING, 'planet:landing_gear'))
 
         # 7. Manual surface landingGuide transitions + flat-terrain chime
-        if lg_shown:
+        if orbital_full and lg_shown:
             if not suitable:
                 self._prev_suitable = False
             elif not self._prev_suitable and (now - self._last_terrain_chime_at) >= 2.5:
@@ -1153,7 +1285,7 @@ class PlanetaryFlightMonitor:
                     fb_prio = WARNING
                 else:
                     fb_prio = FOCUS
-                if lg_feedback != self._prev_lg_feedback or not self._prev_lg_shown:
+                if lg_feedback.casefold() != (self._prev_lg_feedback or '').casefold() or not self._prev_lg_shown:
                     if cooldown_ok or fb_prio >= WARNING:
                         if verbosity != 'quiet' or fb_prio >= WARNING:
                             self._last_lg_announce_at = now
@@ -1207,6 +1339,18 @@ class PlanetaryFlightMonitor:
                     self._prev_lg_feedback = None
 
             if not supercruise and not glide_mode:
+                if (eff_state == 3
+                        and pitch_deg is not None and roll_deg is not None
+                        and (abs(pitch_deg) >= 12.0 or abs(roll_deg) >= 12.0)
+                        and alt_m is not None and not altitude_from_mean_radius and alt_m <= 60.0
+                        and verbosity != 'quiet'
+                        and (now - self._last_level_hint_at) >= 12.0):
+                    self._last_level_hint_at = now
+                    alerts.append((
+                        pick('착륙 전 기체 수평을 먼저 맞추세요', 'Level ship pitch and roll before landing'),
+                        FOCUS,
+                        'planet:landing_level_hint',
+                    ))
                 if lg_locked or eff_state in (1, 5):
                     self._last_lock_cue_kind = None
                 elif eff_state in (0, 2):
@@ -1266,7 +1410,7 @@ class PlanetaryFlightMonitor:
                         )
                     )
                     alerts.append((thr_msg, WARNING, 'planet:residual_throttle'))
-        elif orbital_active:
+        elif orbital_full:
             self._prev_lg_shown = False
             self._prev_lg_state = None
             self._prev_lg_feedback = None

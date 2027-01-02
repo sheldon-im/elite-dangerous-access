@@ -813,6 +813,7 @@ def read_orbital_hud(
         validated=True,
         elapsed_ms=packet_end.get('elapsed_ms', 0),
         request_count=io.count,
+        fast_attitude=bool(fast_attitude),
     )
 
 
