@@ -21,7 +21,7 @@ import re
 import time
 from typing import Any
 
-from native.core.location_types import is_planetary_body_target_type, is_surface_target_type
+from native.core.location_types import is_planetary_body_target_type, is_surface_settlement_or_port
 
 from .combat_arbiter import format_bound_action
 from .flight_monitor import parse_distance_km, parse_speed_kms
@@ -95,7 +95,7 @@ def is_body_self_target(
     t_code = getattr(nav_target, 'target_type_code', None) if nav_target is not None else None
     t_name_str = str(getattr(nav_target, 'target_type_name', '') or '').strip().casefold() if nav_target is not None else ''
     if (
-        (isinstance(t_code, int) and not isinstance(t_code, bool) and is_surface_target_type(t_code))
+        (isinstance(t_code, int) and not isinstance(t_code, bool) and is_surface_settlement_or_port(t_code))
         or t_name_str in ('surface_port', 'surface_settlement', 'surface_or_signal')
     ):
         return False
