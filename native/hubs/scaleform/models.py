@@ -593,6 +593,7 @@ class OrbitalHudSnapshot:
     validated: bool = False
     elapsed_ms: int = 0
     request_count: int = 0
+    fast_attitude: bool = False
 
     def to_record(self) -> dict[str, Any]:
         return {
@@ -625,6 +626,7 @@ class OrbitalHudSnapshot:
             'validated': self.validated,
             'elapsed_ms': self.elapsed_ms,
             'request_count': self.request_count,
+            'fast_attitude': self.fast_attitude,
         }
 
 

@@ -249,6 +249,8 @@ class Part1BilingualAndControlFlowTests(unittest.TestCase):
             self.assertEqual(format_roll_korean(0.0), 'Roll level')
             self.assertEqual(format_heading_korean(180.0), 'Heading 180 degrees south')
             self.assertIn('not active', format_orbital_hud(OrbitalHudSnapshot(active=False)))
+            self.assertFalse(OrbitalHudSnapshot(active=True).fast_attitude)
+            self.assertTrue(OrbitalHudSnapshot(active=True, fast_attitude=True).to_record()['fast_attitude'])
 
     def test_compass_direction_en_and_verbatim_scoop_warning(self):
         behind_level = CompassSnapshot(

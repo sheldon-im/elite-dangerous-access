@@ -29,6 +29,7 @@ def _orb(
     landing_feedback: str | None = None,
     rod_shown: bool = False,
     rod_danger: bool = False,
+    fast_attitude: bool = False,
 ):
     return SimpleNamespace(
         active=active,
@@ -44,6 +45,7 @@ def _orb(
         landing_feedback=landing_feedback,
         rate_of_descent_shown=rod_shown,
         rate_of_descent_danger=rod_danger,
+        fast_attitude=fast_attitude,
     )
 
 
@@ -1799,6 +1801,213 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
                 )
                 self.assertFalse(any(k == 'planet:free_descent_ready' for _, _, k in r_drop.alerts))
                 self.assertIsNone(r_drop.pitch_band)
+
+    def test_fast_attitude_preserves_landing_guide_and_prevents_unsuitable_terrain_spam_ko_en(self):
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                mon = PlanetaryFlightMonitor()
+                mon.update(
+                    _orb(pitch=0.0, roll=0.0, lg_shown=False),
+                    body_name='21 Eridani ABCD 4 a', altitude_m=45.0,
+                    planet_radius_m=839_523.0, landing_gear=True, now_mono=0.0,
+                )
+                r_first = mon.update(
+                    _orb(pitch=0.0, roll=0.0, lg_shown=True, lg_state=3, suitable=False, landing_feedback='Unsuitable Terrain'),
+                    body_name='21 Eridani ABCD 4 a', altitude_m=30.0,
+                    planet_radius_m=839_523.0, landing_gear=True, now_mono=1.0,
+                )
+                self.assertEqual([t for t, _, k in r_first.alerts if k == 'planet:landing_guide'], ['Unsuitable Terrain'])
+
+                # Interleave 0.1s fast_attitude=True frames between 1.5s full snapshots for 6 seconds.
+                spam_alerts: list[str] = []
+                chimes = 0
+                for step in range(1, 61):
+                    t_s = 1.0 + step * 0.1
+                    is_full = (step % 15 == 0)
+                    snap = (
+                        _orb(pitch=0.0, roll=0.0, lg_shown=True, lg_state=3, suitable=False, landing_feedback='Unsuitable Terrain')
+                        if is_full
+                        else _orb(pitch=0.0, roll=0.0, lg_shown=False, lg_state=0, suitable=False, fast_attitude=True)
+                    )
+                    res = mon.update(
+                        snap, body_name='21 Eridani ABCD 4 a', altitude_m=25.0,
+                        planet_radius_m=839_523.0, landing_gear=True, now_mono=t_s,
+                    )
+                    spam_alerts.extend(t for t, _, k in res.alerts if k == 'planet:landing_guide')
+                    if res.terrain_ready_chime:
+                        chimes += 1
+                self.assertEqual(spam_alerts, [])
+                self.assertEqual(chimes, 0)
+
+                # Suitable terrain chime must NOT re-trigger across fast_attitude frames either.
+                r_suit = mon.update(
+                    _orb(pitch=0.0, roll=0.0, lg_shown=True, lg_state=1, suitable=True, locked=True, landing_feedback='ALIGN WITH SURFACE'),
+                    body_name='21 Eridani ABCD 4 a', altitude_m=20.0,
+                    planet_radius_m=839_523.0, landing_gear=True, now_mono=8.0,
+                )
+                self.assertTrue(r_suit.terrain_ready_chime)
+                for step in range(1, 20):
+                    t_s = 8.0 + step * 0.1
+                    snap = (
+                        _orb(pitch=0.0, roll=0.0, lg_shown=True, lg_state=1, suitable=True, locked=True, landing_feedback='ALIGN WITH SURFACE')
+                        if step % 15 == 0
+                        else _orb(pitch=0.0, roll=0.0, lg_shown=False, fast_attitude=True)
+                    )
+                    res = mon.update(
+                        snap, body_name='21 Eridani ABCD 4 a', altitude_m=18.0,
+                        planet_radius_m=839_523.0, landing_gear=True, now_mono=t_s,
+                    )
+                    self.assertFalse(res.terrain_ready_chime)
+                    self.assertFalse(any(k == 'planet:landing_guide' for _, _, k in res.alerts))
+
+    def test_unsuitable_terrain_tilted_emits_level_hint_once_ko_en(self):
+        for lang, hint_txt in (
+            ('ko', '착륙 전 기체 수평을 먼저 맞추세요'),
+            ('en', 'Level ship pitch and roll before landing'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                mon = PlanetaryFlightMonitor()
+                mon.update(_orb(pitch=0.0, roll=0.0, lg_shown=False), body_name='Moon A', altitude_m=40.0, planet_radius_m=500_000.0, landing_gear=True, now_mono=0.0)
+                r_tilt = mon.update(
+                    _orb(pitch=33.0, roll=0.0, lg_shown=True, lg_state=3, suitable=False, landing_feedback='Unsuitable Terrain'),
+                    body_name='Moon A', altitude_m=15.0, planet_radius_m=500_000.0, landing_gear=True, now_mono=1.0,
+                )
+                self.assertEqual([t for t, _, k in r_tilt.alerts if k == 'planet:landing_guide'], ['Unsuitable Terrain'])
+                self.assertEqual([t for t, _, k in r_tilt.alerts if k == 'planet:landing_level_hint'], [hint_txt])
+
+                # Debounced within 12s
+                r_tilt2 = mon.update(
+                    _orb(pitch=30.0, roll=0.0, lg_shown=True, lg_state=3, suitable=False, landing_feedback='Unsuitable Terrain'),
+                    body_name='Moon A', altitude_m=14.0, planet_radius_m=500_000.0, landing_gear=True, now_mono=5.0,
+                )
+                self.assertFalse(any(k == 'planet:landing_level_hint' for _, _, k in r_tilt2.alerts))
+
+                # Level ship does NOT emit level hint
+                mon_lvl = PlanetaryFlightMonitor()
+                mon_lvl.update(_orb(pitch=0.0, roll=0.0, lg_shown=False), body_name='Moon A', altitude_m=40.0, planet_radius_m=500_000.0, landing_gear=True, now_mono=0.0)
+                r_lvl = mon_lvl.update(
+                    _orb(pitch=2.0, roll=-1.0, lg_shown=True, lg_state=3, suitable=False, landing_feedback='Unsuitable Terrain'),
+                    body_name='Moon A', altitude_m=15.0, planet_radius_m=500_000.0, landing_gear=True, now_mono=1.0,
+                )
+                self.assertFalse(any(k == 'planet:landing_level_hint' for _, _, k in r_lvl.alerts))
+
+    def test_physical_sink_rate_and_ttc_pull_up_with_pitch_aware_advice_ko_en(self):
+        bindings_custom = {
+            'confirmed': True,
+            'actions_by_context': {
+                'ship': {
+                    'SetSpeedZero': [{'device': 'Keyboard', 'key': 'Key_Z'}],
+                    'UpThrustButton': [{'device': 'Keyboard', 'key': 'Key_T'}],
+                },
+            },
+        }
+        for lang, up_tok, stop_tok, default_up_tok, default_stop_tok in (
+            ('ko', 'T 키로 수직 상승 감속하세요', 'Z 키로 감속하고 기수를 올리세요', 'R 키로 수직 상승 감속하세요', 'X 키로 감속하고 기수를 올리세요'),
+            ('en', 'hold T for upward vertical thrusters', 'press Z to slow down and pull up', 'hold R for upward vertical thrusters', 'press X to slow down and pull up'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                # 1. Flat high-speed vertical sink (pitch=+3, ~90 m/s down, rod_danger=False, fast_attitude=True)
+                mon_flat = PlanetaryFlightMonitor()
+                mon_flat.update(
+                    _orb(pitch=3.0, fast_attitude=True), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=600.0, planet_radius_m=839_523.0, landing_gear=True,
+                    hud_snap=_hud(speed='95'), now_mono=0.0,
+                )
+                r_flat_1 = mon_flat.update(
+                    _orb(pitch=3.0, fast_attitude=True), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=510.0, planet_radius_m=839_523.0, landing_gear=True,
+                    hud_snap=_hud(speed='95'), now_mono=1.0,
+                )
+                rod_flat = [(t, p) for t, p, k in r_flat_1.alerts if k == 'planet:rate_of_descent']
+                self.assertEqual(len(rod_flat), 1)
+                self.assertEqual(rod_flat[0][1], CRITICAL)
+                self.assertIn(default_up_tok, rod_flat[0][0])
+                # Debounced within 4.5s on next rapid sink tick
+                r_flat_2 = mon_flat.update(
+                    _orb(pitch=3.0, fast_attitude=True), body_name='21 Eridani ABCD 4 a',
+                    altitude_m=420.0, planet_radius_m=839_523.0, landing_gear=True,
+                    hud_snap=_hud(speed='95'), now_mono=2.0,
+                )
+                self.assertFalse(any(k == 'planet:rate_of_descent' for _, _, k in r_flat_2.alerts))
+
+                # Custom UpThrustButton binding honored on flat vertical sink
+                mon_flat_b = PlanetaryFlightMonitor()
+                mon_flat_b.update(_orb(pitch=3.0, fast_attitude=True), body_name='Moon B', altitude_m=600.0, planet_radius_m=800_000.0, hud_snap=_hud(speed='95'), now_mono=0.0, bindings=bindings_custom)
+                r_flat_b = mon_flat_b.update(_orb(pitch=3.0, fast_attitude=True), body_name='Moon B', altitude_m=510.0, planet_radius_m=800_000.0, hud_snap=_hud(speed='95'), now_mono=1.0, bindings=bindings_custom)
+                self.assertTrue(any(k == 'planet:rate_of_descent' and up_tok in t for t, _, k in r_flat_b.alerts))
+
+                # Gentle 12 m/s descent does NOT trigger physical rate_of_descent
+                mon_gentle = PlanetaryFlightMonitor()
+                mon_gentle.update(_orb(pitch=2.0, fast_attitude=True), body_name='Moon B', altitude_m=400.0, planet_radius_m=800_000.0, hud_snap=_hud(speed='15'), now_mono=0.0)
+                r_gentle = mon_gentle.update(_orb(pitch=2.0, fast_attitude=True), body_name='Moon B', altitude_m=388.0, planet_radius_m=800_000.0, hud_snap=_hud(speed='15'), now_mono=1.0)
+                self.assertFalse(any(k == 'planet:rate_of_descent' for _, _, k in r_gentle.alerts))
+
+                # 2. Steep high-speed nose-down dive (pitch=-60, speed=233 m/s, alt=1180m) -> early TTC pull_up with X + pull up
+                mon_dive = PlanetaryFlightMonitor()
+                mon_dive.update(_orb(pitch=-55.0), body_name='21 Eridani ABCD 4 a', altitude_m=1500.0, planet_radius_m=839_523.0, hud_snap=_hud(speed='233', throttle_desired=0.79), now_mono=0.0)
+                r_dive = mon_dive.update(_orb(pitch=-60.0), body_name='21 Eridani ABCD 4 a', altitude_m=1180.0, planet_radius_m=839_523.0, hud_snap=_hud(speed='233', throttle_desired=0.79), now_mono=1.5)
+                pu_dive = [(t, p) for t, p, k in r_dive.alerts if k == 'planet:pull_up']
+                self.assertEqual(len(pu_dive), 1)
+                self.assertEqual(pu_dive[0][1], CRITICAL)
+                self.assertIn(default_stop_tok, pu_dive[0][0])
+                # Must NOT emit duplicate rate_of_descent on the same tick as pull_up
+                self.assertFalse(any(k == 'planet:rate_of_descent' for _, _, k in r_dive.alerts))
+
+                # 3. rate_of_descent at steep nose-down (pitch=-75) advises X/SetSpeedZero + pull up, NOT R
+                mon_rod_steep = PlanetaryFlightMonitor()
+                mon_rod_steep.update(
+                    _orb(pitch=-75.0, rod_shown=True, rod_danger=True), body_name='Moon B',
+                    altitude_m=1800.0, planet_radius_m=800_000.0, hud_snap=_hud(speed='200', throttle_desired=0.7),
+                    now_mono=0.0, bindings=bindings_custom,
+                )
+                r_rod_steep = mon_rod_steep.update(
+                    _orb(pitch=-75.0, rod_shown=True, rod_danger=True), body_name='Moon B',
+                    altitude_m=1600.0, planet_radius_m=800_000.0, hud_snap=_hud(speed='200', throttle_desired=0.7),
+                    now_mono=1.0, bindings=bindings_custom,
+                )
+                rod_steep = [t for t, _, k in r_rod_steep.alerts if k == 'planet:rate_of_descent']
+                self.assertEqual(len(rod_steep), 1)
+                self.assertIn(stop_tok, rod_steep[0])
+                self.assertNotIn(up_tok, rod_steep[0])
+
+    def test_gas_giant_altitude_zero_suppresses_false_landing_gear_warning_ko_en(self):
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                # Gas giant exclusion-zone drop: orbital_snap=None, planet_radius_m=None, altitude_m=0.0
+                mon_gg = PlanetaryFlightMonitor()
+                mon_gg.update(None, body_name='21 Eridani ABCD 4', altitude_m=0.0, planet_radius_m=None, landing_gear=False, now_mono=0.0)
+                r_gg = mon_gg.update(None, body_name='21 Eridani ABCD 4', altitude_m=0.0, planet_radius_m=None, landing_gear=False, now_mono=5.0)
+                self.assertFalse(any(k == 'planet:landing_gear' for _, _, k in r_gg.alerts))
+
+                # Real landable moon with valid planet_radius_m descending 80m -> 45m still warns
+                mon_moon = PlanetaryFlightMonitor()
+                mon_moon.update(None, body_name='21 Eridani ABCD 4 a', altitude_m=80.0, planet_radius_m=839_523.0, landing_gear=False, now_mono=0.0)
+                r_moon = mon_moon.update(None, body_name='21 Eridani ABCD 4 a', altitude_m=45.0, planet_radius_m=839_523.0, landing_gear=False, now_mono=5.0)
+                self.assertTrue(any(k == 'planet:landing_gear' for _, _, k in r_moon.alerts))
+
+    def test_is_body_self_target_helper(self):
+        from elite_access.planetary_monitor import is_body_self_target
+        from native.core.location_types import LT_TYPE_PLANET, LT_TYPE_SURFACE_SETTLEMENT
+
+        self.assertTrue(is_body_self_target(body_name='21 Eridani ABCD 4 a', destination_name='21 Eridani ABCD 4 a'))
+        self.assertTrue(is_body_self_target(body_name='Dromi 3 a', hud_target_name='  dromi 3 a  '))
+        self.assertFalse(is_body_self_target(
+            body_name='Dromi 3 a',
+            destination_name='Farseer Inc',
+            nav_target=SimpleNamespace(target_type_code=LT_TYPE_SURFACE_SETTLEMENT, target_type_name='surface_settlement', target_name='Farseer Inc'),
+        ))
+        self.assertFalse(is_body_self_target(
+            body_name='Dromi 3 a',
+            destination_name='Dromi 3 a',
+            nav_target=SimpleNamespace(target_type_code=LT_TYPE_SURFACE_SETTLEMENT, target_type_name='surface_settlement', target_name='Dromi 3 a'),
+        ))
+        self.assertFalse(is_body_self_target(body_name='Dromi 3 a', destination_name='Mawson Dock'))
+        self.assertTrue(is_body_self_target(
+            body_name='Dromi 3 a',
+            nav_target=SimpleNamespace(target_type_code=LT_TYPE_PLANET, target_type_name='planet', target_name=''),
+            approach_body_id=5,
+            dest_body_id=5,
+        ))
 
 
 if __name__ == '__main__':

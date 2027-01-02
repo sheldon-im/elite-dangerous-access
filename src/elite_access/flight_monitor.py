@@ -936,6 +936,7 @@ class FlightStateMonitor:
         verbosity: str = 'normal',
         now_mono: float | None = None,
         bindings: Any = None,
+        suppress_roll_pitch: bool = False,
     ) -> list[tuple[str, int, str]]:
         """Evaluate normal-space Roll+Pitch maneuver and low-speed precision coaching cues."""
         now = time.monotonic() if now_mono is None else float(now_mono)
@@ -951,4 +952,5 @@ class FlightStateMonitor:
             verbosity=verbosity,
             now_mono=now,
             bindings=bindings,
+            suppress_roll_pitch=suppress_roll_pitch,
         )

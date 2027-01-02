@@ -100,6 +100,20 @@ class ManeuverCoachingMonitorTests(unittest.TestCase):
             w3 = mon.evaluate(None, speed_ms=130.0, prox_active=True, now_mono=11.0)
             self.assertEqual([k for _, _, k in w3], ['flight:precision_speed_warning'])
 
+    def test_suppress_roll_pitch_silences_maneuver_but_keeps_precision_speed_warning(self) -> None:
+        mon = ManeuverCoachingMonitor()
+        lateral = _compass(azimuth_deg=75.0, elevation_deg=5.0)
+        behind = _compass(in_front=False, azimuth_deg=10.0, elevation_deg=60.0, off_axis_deg=95.0)
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                mon.reset()
+                self.assertEqual(mon.evaluate(lateral, suppress_roll_pitch=True, now_mono=1.0), [])
+                self.assertEqual(mon.evaluate(lateral, suppress_roll_pitch=True, now_mono=1.0 + MANEUVER_ROLL_PITCH_HOLD_S + 2.0), [])
+                self.assertIsNone(mon._roll_pitch_offset_since)
+                # Precision speed warning near obstacles must still fire while roll-pitch is suppressed.
+                alerts = mon.evaluate(behind, speed_ms=130.0, prox_active=True, suppress_roll_pitch=True, now_mono=10.0)
+                self.assertEqual([k for _, _, k in alerts], ['flight:precision_speed_warning'])
+
 
 if __name__ == '__main__':
     unittest.main()

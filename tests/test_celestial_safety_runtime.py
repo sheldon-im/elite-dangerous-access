@@ -1516,6 +1516,124 @@ class CelestialSafetyRuntimeTests(unittest.TestCase):
                 self.assertTrue(sol_imp.detour_active)
                 self.assertEqual(sol_imp.safety_tier, SafetyTier.EMERGENCY)
 
+    def test_body_self_normal_space_silences_beacon_align_and_countdown_ko_en(self):
+        from native.core.location_types import LT_TYPE_PLANET, LT_TYPE_SURFACE_SETTLEMENT
+
+        cmp_down = CompassSnapshot(
+            active=True,
+            in_front=True,
+            prev_dir=1,
+            vector=(0.0, 0.2, -0.98),
+            azimuth_deg=0.0,
+            elevation_deg=-78.0,
+            off_axis_deg=78.0,
+            aligned=False,
+            validated=True,
+            source='compass',
+        )
+        def _configure_rt(rt, *, supercruise: bool, dest_name: str, alt_m: float):
+            state_map = {
+                'context.vehicle': 'ship',
+                'navigation.gui_focus': 0,
+                'location.system': '21 Eridani',
+                'flight.supercruise': supercruise,
+                'flight.glide_mode': False,
+                'vehicle.docked': False,
+                'vehicle.landed': False,
+                'location.body': '21 Eridani ABCD 4 a',
+                'navigation.destination': dest_name,
+                'position.altitude': alt_m,
+                'position.planet_radius': 839_523.0,
+            }
+            rt._orbital_monitor_active = True
+            rt._orbital_hud_live = True
+            rt._cached_enhanced_ctx.update({
+                'near_planet': True,
+                'glide': False,
+                'body_name': '21 Eridani ABCD 4 a',
+                'dest_name': dest_name,
+                'altitude_m': alt_m,
+                'planet_radius_m': 839_523.0,
+            })
+            rt._read_valid_state = lambda sid: state_map.get(sid)
+            rt.engine.read_state = lambda sid: (
+                SimpleNamespace(status='current', value=state_map[sid], reason=None, evidence=())
+                if sid in state_map
+                else SimpleNamespace(status='unknown', value=None, reason=None, evidence=())
+            )
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                # 1. Normal space near landable moon targeting the moon itself -> silence beacon, suspend align, reset countdown.
+                rt_body, _snd_b, bc_b, al_b, _prox_b, _d_b, _r_b = _make_runtime_worker(
+                    rad_snap=RadarSnapshot(visible=True, blips=(), spheres=()),
+                    supercruise=False,
+                    heat_pct=25.0,
+                )
+                _configure_rt(rt_body, supercruise=False, dest_name='21 Eridani ABCD 4 a', alt_m=1200.0)
+                rt_body._latest_ship_state_snapshot = lambda: SimpleNamespace(
+                    physics=None,
+                    nav_target=ShipNavTargetView(
+                        target_type_code=LT_TYPE_PLANET,
+                        target_type_name='planet',
+                        target_name='21 Eridani ABCD 4 a',
+                        body_address=(28 << 55) | 83919573698,
+                        distance_m=840_000.0,
+                    ),
+                    best_speed_m_s=100.0,
+                )
+                rt_body.turn_countdown.resets = 0
+                orig_reset = rt_body.turn_countdown.reset
+                rt_body.turn_countdown.reset = lambda: (setattr(rt_body.turn_countdown, 'resets', rt_body.turn_countdown.resets + 1), orig_reset())[1]
+                sol_body = rt_body._evaluate_enhanced_beacon(compass_snap=cmp_down, enqueue_speech=True)
+                self.assertIsNotNone(sol_body)
+                self.assertIsNone(bc_b.compasses[-1])
+                self.assertIsNone(al_b.compasses[-1])
+                self.assertGreaterEqual(rt_body.turn_countdown.resets, 1)
+
+                # 2. Normal space near same moon targeting a surface settlement -> keep beacon & align active.
+                rt_poi, _snd_p, bc_p, al_p, _prox_p, _d_p, _r_p = _make_runtime_worker(
+                    rad_snap=RadarSnapshot(visible=True, blips=(), spheres=()),
+                    supercruise=False,
+                    heat_pct=25.0,
+                )
+                _configure_rt(rt_poi, supercruise=False, dest_name='Farseer Inc', alt_m=1200.0)
+                rt_poi._latest_ship_state_snapshot = lambda: SimpleNamespace(
+                    physics=None,
+                    nav_target=ShipNavTargetView(
+                        target_type_code=LT_TYPE_SURFACE_SETTLEMENT,
+                        target_type_name='surface_settlement',
+                        target_name='Farseer Inc',
+                        body_address=(28 << 55) | 83919573698,
+                        distance_m=5_000.0,
+                    ),
+                    best_speed_m_s=100.0,
+                )
+                rt_poi._evaluate_enhanced_beacon(compass_snap=cmp_down, enqueue_speech=True)
+                self.assertIsNotNone(bc_p.compasses[-1])
+                self.assertIsNotNone(al_p.compasses[-1])
+
+                # 3. Supercruise near same moon targeting the moon itself -> keep beacon active (orbital approach).
+                rt_sc, _snd_s, bc_s, _al_s, _prox_s, _d_s, _r_s = _make_runtime_worker(
+                    rad_snap=RadarSnapshot(visible=True, blips=(), spheres=()),
+                    supercruise=True,
+                    heat_pct=25.0,
+                )
+                _configure_rt(rt_sc, supercruise=True, dest_name='21 Eridani ABCD 4 a', alt_m=180_000.0)
+                rt_sc._latest_ship_state_snapshot = lambda: SimpleNamespace(
+                    physics=None,
+                    nav_target=ShipNavTargetView(
+                        target_type_code=LT_TYPE_PLANET,
+                        target_type_name='planet',
+                        target_name='21 Eridani ABCD 4 a',
+                        body_address=(28 << 55) | 83919573698,
+                        distance_m=1_020_000.0,
+                    ),
+                    best_speed_m_s=30_000.0,
+                )
+                rt_sc._evaluate_enhanced_beacon(compass_snap=cmp_down, enqueue_speech=True)
+                self.assertIsNotNone(bc_s.compasses[-1])
+
 
 if __name__ == '__main__':
     unittest.main()
