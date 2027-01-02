@@ -56,11 +56,24 @@ def resolve_intentional_body_lock(
         if nav_target is not None
         else ''
     )
+    t_code = getattr(nav_target, 'target_type_code', None) if nav_target is not None else None
+    has_code = isinstance(t_code, int) and not isinstance(t_code, bool)
     if dest_is_primary_star:
         return 'star'
-    if t_type == 'star' and _nav_body_distance_plausible(nav_target, body_kind='star'):
+    from native.core.location_types import (
+        is_planetary_body_target_type,
+        is_star_or_jump_target_type,
+        is_surface_target_type,
+    )
+    if (
+        (has_code and is_star_or_jump_target_type(t_code) and t_type != 'star_system')
+        or t_type == 'star'
+    ) and _nav_body_distance_plausible(nav_target, body_kind='star'):
         return 'star'
-    if t_type == 'planet' and _nav_body_distance_plausible(nav_target, body_kind='planet'):
+    if (
+        (has_code and (is_surface_target_type(t_code) or is_planetary_body_target_type(t_code)))
+        or t_type in ('planet', 'planet_non_landable', 'surface_port', 'surface_settlement')
+    ) and _nav_body_distance_plausible(nav_target, body_kind='planet'):
         return 'planet'
     if same_body_dest and body_is_planet and t_type == '':
         return 'planet'

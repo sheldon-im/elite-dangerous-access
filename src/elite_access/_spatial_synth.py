@@ -6,6 +6,8 @@ import math
 import struct
 import wave
 
+from ._beacon_math import semitone_pitch_bend
+
 
 SAMPLE_RATE = 44100
 DEFAULT_BASE_HZ = 155
@@ -28,13 +30,16 @@ def _enhance_near_center_vector(vec: tuple[float, float, float], in_front: bool)
 
 
 def _elevation_pitch_bend(el_deg: float) -> float:
-    """Non-linear pitch curve (+-38%) so slight up/down angles are immediately distinguishable."""
-    clamped = max(-90.0, min(90.0, float(el_deg)))
-    if abs(clamped) < 0.5:
-        return 1.0
-    sign = 1.0 if clamped > 0.0 else -1.0
-    mag = (abs(clamped) / 90.0) ** 0.72
-    return max(0.68, min(1.42, 1.0 + sign * mag * 0.38))
+    """Perceptually symmetric logarithmic pitch curve (+-6 semitones over +-90 deg)."""
+    return semitone_pitch_bend(
+        el_deg,
+        max_deg=90.0,
+        max_semitones=6.0,
+        exponent=0.72,
+        deadzone_deg=0.5,
+        min_bend=0.68,
+        max_bend=1.42,
+    )
 
 
 def _encode_wav_mono(samples: list[float], *, sample_rate: int = SAMPLE_RATE, peak_target: float = 0.78) -> bytes:

@@ -24,6 +24,7 @@ from native.core.build_profiles import (
     load_build_profile_from_file,
     parse_hex_int,
     resolve_cargo_bay_offsets,
+    resolve_cockpit_hud_offsets,
     resolve_location_targeting_offsets,
     validate_profile_dict,
 )
@@ -146,10 +147,27 @@ class BuildProfilesTests(unittest.TestCase):
         self.assertEqual(profile.struct_offsets['location_targeting'], {
             'iface_58_vtable': 0x53F3298,
             'locked_id_rel_58': 0x3AC,
+            'lt_type_off': 0x188,
             'map_buf_rel_58': 0x2F0,
             'map_cap_rel_58': 0x2E8,
             'map_count_rel_58': 0x2E0,
             'primary_vtable': 0x53F3158,
+        })
+        self.assertEqual(profile.struct_offsets['cockpit_hud'], {
+            'compass_mode_off': 0x1294,
+            'cruise_approach_off': 0x1440,
+            'cruise_dist_max_off': 0x1320,
+            'cruise_dist_min_off': 0x1300,
+            'cruise_dist_off': 0x1380,
+            'cruise_speed_max_off': 0x1340,
+            'cruise_speed_off': 0x13A0,
+            'lts_ptr_off': 0x278,
+            'read_size': 0x1460,
+            'safe_disengage_off': 0x1420,
+            'target_dist_str_off': 0xEA0,
+            'target_name_off': 0xE78,
+            'target_system_off': 0xE80,
+            'target_type_token_off': 0xEB0,
         })
         sm_offsets = profile.struct_offsets['status_manager']
         self.assertEqual(sm_offsets, {
@@ -406,6 +424,13 @@ class BuildProfilesTests(unittest.TestCase):
                         json_only_bid, cls=LocalisationBuildProfile, legacy_map=KNOWN_LOCALISATION_PROFILES_BY_BUILD,
                     ))
                     self.assertIsNotNone(resolve_status_profile_for_build(json_only_bid))
+                    hud_cloned = resolve_cockpit_hud_offsets(json_only_bid)
+                    lts_cloned = resolve_location_targeting_offsets(json_only_bid)
+                    assert hud_cloned is not None and lts_cloned is not None
+                    self.assertEqual(hud_cloned.lts_ptr_off, 0x278)
+                    self.assertEqual(hud_cloned.compass_mode_off, 0x1294)
+                    self.assertEqual(hud_cloned.read_size, 0x1460)
+                    self.assertEqual(lts_cloned.lt_type_off, 0x188)
                     for grp in ('route', 'mission', 'loadout', 'data_flow', 'ship_component', 'ui_component'):
                         self.assertTrue(pr.resolve_pool_specs(json_only_bid, grp), grp)
                     self.assertTrue(build_support.is_native_data_flow_build_supported(json_only_bid))
@@ -417,6 +442,7 @@ class BuildProfilesTests(unittest.TestCase):
                     # Unknown build still fails closed completely
                     self.assertEqual(build_support.supported_features('0' * 64), frozenset())
                     self.assertFalse(build_support.is_native_data_flow_build_supported('0' * 64))
+                    self.assertIsNone(resolve_cockpit_hud_offsets('0' * 64))
 
                     # Tampering the JSON fails closed across all resolvers
                     doc['scalars']['radar_visible_offset'] = '0x2e0'
@@ -424,6 +450,8 @@ class BuildProfilesTests(unittest.TestCase):
                     clear_build_profile_cache()
                     with self.assertLogs('native.core.build_profiles', level='WARNING'):
                         self.assertIsNone(radar_visible_offset(json_only_bid))
+                    self.assertIsNone(resolve_cockpit_hud_offsets(json_only_bid))
+                    self.assertIsNone(resolve_location_targeting_offsets(json_only_bid))
                     self.assertEqual(build_support.supported_features(json_only_bid), frozenset())
                 finally:
                     clear_build_profile_cache()
@@ -466,6 +494,28 @@ class BuildProfilesTests(unittest.TestCase):
         doc_partial['content_sha256'] = compute_content_sha256(doc_partial)
         prof_partial = validate_profile_dict(doc_partial, expected_build_id=BUILD_4502)
         self.assertIsNone(resolve_cargo_bay_offsets(BUILD_4502, profile=prof_partial))
+
+    def test_location_targeting_lt_type_off_collector_span_bounds(self) -> None:
+        base = load_build_profile(BUILD_4502)
+        assert base is not None
+
+        # 0x23C + 4 == 0x240 collector span upper bound -> accepted
+        doc_max = copy.deepcopy(base.to_dict())
+        doc_max['struct_offsets']['location_targeting']['lt_type_off'] = '0x23c'
+        doc_max['content_sha256'] = compute_content_sha256(doc_max)
+        prof_max = validate_profile_dict(doc_max, expected_build_id=BUILD_4502)
+        lts_max = resolve_location_targeting_offsets(BUILD_4502, profile=prof_max)
+        assert lts_max is not None
+        self.assertEqual(lts_max.lt_type_off, 0x23C)
+
+        # 0x23D (> 0x23C) and 0x0 (<= 0) -> fail closed (None)
+        for bad_off in ('0x23d', '0x0'):
+            with self.subTest(lt_type_off=bad_off):
+                doc_bad = copy.deepcopy(base.to_dict())
+                doc_bad['struct_offsets']['location_targeting']['lt_type_off'] = bad_off
+                doc_bad['content_sha256'] = compute_content_sha256(doc_bad)
+                prof_bad = validate_profile_dict(doc_bad, expected_build_id=BUILD_4502)
+                self.assertIsNone(resolve_location_targeting_offsets(BUILD_4502, profile=prof_bad))
 
 
 if __name__ == '__main__':

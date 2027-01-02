@@ -784,6 +784,104 @@ class PostJumpAvoidanceStateMachineTests(unittest.TestCase):
                 self.assertEqual(len(ca_sent), 1)
                 align.close()
 
+    def test_flight_steering_probe_combines_keyboard_immunity_and_sticks(self):
+        from unittest import mock
+        from elite_access.input_observation import InputEpochGate
+        from elite_access.runtime.assists import AssistsMixin
+
+        class _Harness(AssistsMixin):
+            def __init__(self, gate):
+                self.input_observer = SimpleNamespace(gate=gate)
+                self.bindings = {'confirmed': True, 'actions_by_context': {}}
+                self.install = {'executable': 'EliteDangerous64.exe'}
+
+        now_ns = [100_000_000]
+        gate = InputEpochGate('ctx', 1, clock_ns=lambda: now_ns[0])
+        gate.bind()
+        gate.foreground(True, neutral=True)
+        h = _Harness(gate)
+        fake_sticks = SimpleNamespace(state=lambda: (False, 0))
+        with mock.patch('elite_access.runtime.assists.SteeringSticks.from_bindings', return_value=fake_sticks):
+            # Left Ctrl, Left Alt, Insert+T, and Ctrl+R remain immune for flight steering probe.
+            gate.event(0xA2, True)  # Left Ctrl
+            self.assertEqual(h._flight_steering_probe(), (False, 0))
+            gate.event(ord('R'), True)  # Ctrl+R
+            gate.event(ord('R'), False)
+            self.assertEqual(h._flight_steering_probe(), (False, 0))
+            gate.event(0xA2, False)
+
+            gate.event(0xA4, True)  # Left Alt
+            self.assertEqual(h._flight_steering_probe(), (False, 0))
+            gate.event(0xA4, False)
+
+            gate.event(0x2D, True)  # VK_INSERT (NVDA key) + T
+            gate.event(ord('T'), True)
+            gate.event(ord('T'), False)
+            gate.event(0x2D, False)
+            self.assertEqual(h._flight_steering_probe(), (False, 0))
+
+            # Active stick deflection triggers steering probe even with zero flight keys held.
+            fake_sticks.state = lambda: (True, 500_000_000)
+            held, ts = h._flight_steering_probe()
+            self.assertTrue(held)
+            self.assertEqual(ts, 500_000_000)
+
+            # Plain flight key triggers keyboard probe as well.
+            fake_sticks.state = lambda: (False, 0)
+            now_ns[0] = 700_000_000
+            gate.event(ord('W'), True)
+            self.assertEqual(h._flight_steering_probe(), (True, 700_000_000))
+
+    def test_flags_zero_debounce_rear_star_turn_skip_and_post_jump_behavior_modes(self):
+        # 1. post_jump_behavior='off' disables avoidance; 'dethrottle_only' skips pitch turn;
+        #    'dethrottle_and_turn' skips pitch turn only when rear star has uz <= -0.35.
+        assist_off, _clk0, _sent0, _c0 = self._make_assist()
+        assist_off.set_behavior('off')
+        self.assertEqual(assist_off.behavior, 'off')
+        self.assertFalse(assist_off.status()['enabled'])
+        self.assertFalse(assist_off.on_hyperspace_arrival())
+
+        assist_do, clk_do, sent_do, comp_do = self._make_assist()
+        assist_do.set_behavior('dethrottle_only')
+        self.assertEqual(assist_do.behavior, 'dethrottle_only')
+        self.assertTrue(assist_do.on_hyperspace_arrival())
+        self.assertEqual(assist_do.step_once()[0], 'stop_speed')
+        clk_do.advance(0.9)
+        self.assertEqual(assist_do.step_once()[0], 'stop_speed')
+        clk_do.advance(0.5)
+        self.assertIsNone(assist_do.step_once())
+        self.assertEqual(comp_do[-1], 'seamless_ready')
+        self.assertFalse(any(k == 'Key_I' for k, _m, _d in sent_do))
+
+        # 2. 0.8s Flags == 0x0 exit debounce + Journal FSDJump context.
+        assist, clk, sent, comp = self._make_assist()
+        assist.set_behavior('dethrottle_and_turn')
+        self.assertTrue(assist.on_hyperspace_arrival())
+        assist.update_context(flags=0, supercruise=False, foreground=False, fsd_jump=True)
+        clk.advance(0.4)
+        # Transient Flags=0x0 < 0.8s does NOT abort maneuver.
+        assist.update_context(flags=0, supercruise=False, foreground=False)
+        self.assertTrue(assist.active)
+        # Once >= 0.8s passes with Flags=0x0 and not supercruise/foreground, maneuver aborts cleanly.
+        clk.advance(0.5)
+        assist.update_context(flags=0, supercruise=False, foreground=False)
+        self.assertFalse(assist.active)
+
+        # 3. Rear-star turn skip (uz <= -0.35) in dethrottle_and_turn mode skips PitchUp.
+        assist_r, clk_r, sent_r, comp_r = self._make_assist()
+        assist_r.set_behavior('dethrottle_and_turn')
+        assist_r.update_radar(SimpleNamespace(
+            visible=True,
+            primary_body=SimpleNamespace(x=0.1, y=0.0, z=-1.0, is_hazard=False, behind_safe=True, clear_of_nose=True),
+        ))
+        self.assertTrue(assist_r.on_hyperspace_arrival())
+        self.assertEqual(assist_r.step_once()[0], 'stop_speed')
+        assist_r.update_hud(SimpleNamespace(throttle_desired=0.0, heat_text='35%'))
+        clk_r.advance(0.5)
+        assist_r.step_once()
+        self.assertFalse(any(k == 'Key_I' for k, _m, _d in sent_r))
+        self.assertEqual(comp_r[-1], 'cleared')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -9,6 +9,7 @@ from ..star_avoidance import is_safe_fuel_scooping
 from .body_approach import evaluate_collider_triggers, resolve_intentional_body_lock
 from .geometry import (
     apply_single_collider_clamps,
+    build_solution_from_safety_decision,
     build_transition_record,
     compute_supercruise_collider_gain_pitch,
     resolve_committed_tangent,
@@ -53,7 +54,6 @@ class EnhancedBeaconRouter:
         self._prev_eval_mono: float | None = None
         self._closing_boost = 1.0
         self._last_compass_key: tuple[str, str] | None = None
-        self._star_latched: bool = False
         self._thermal_escape_latched: bool = False
         self._arrival_detour_latched: bool = False
         self._last_intentional_approach_mono: float = -1e9
@@ -103,19 +103,15 @@ class EnhancedBeaconRouter:
         if radar_snap is None or not getattr(radar_snap, 'visible', False):
             self._prev_primary_dist = None
             self._closing_boost = 1.0
-            self._star_latched = False
             return []
         spheres = tuple(getattr(radar_snap, 'spheres', ()) or ())
         if not spheres:
             self._prev_primary_dist = None
             self._closing_boost = 1.0
-            self._star_latched = False
             return []
 
         # Track closing rate on the closest sphere to dynamically expand lookahead (TTC braking).
         primary = getattr(radar_snap, 'primary_body', None)
-        if primary is None or body_is_planet or suppress_planet_body:
-            self._star_latched = False
         if primary is not None:
             raw_pdist = getattr(primary, 'distance_norm', 0.0)
             pdist = float(raw_pdist) if _is_finite_number(raw_pdist) else 0.0
@@ -156,13 +152,13 @@ class EnhancedBeaconRouter:
             raw_rad = getattr(sp, 'radius', 0.0)
             rad = max(0.0, float(raw_rad)) if _is_finite_number(raw_rad) else 0.0
             is_hazard = bool(getattr(sp, 'is_hazard', False))
+            raw_bcls = getattr(sp, 'body_class', 'unknown')
+            body_class = raw_bcls.strip().casefold() if isinstance(raw_bcls, str) and raw_bcls.strip() else 'unknown'
             # Filter out far-away background point bodies unless hazard, hot/scooping, obscured, or IMPACT.
             ang_ratio = min(0.99, rad / max(dist, 1e-4))
             primary_emergency = bool((hot_now or obscured_armed or impact) and sp is primary)
             if not is_hazard and not primary_emergency:
                 if rad < 0.015 or ang_ratio < 0.045:
-                    if sp is primary:
-                        self._star_latched = False
                     continue
 
             # Convert radar (Right, Up, Forward) -> Synthizer Z-up (Right, Forward, Up)
@@ -172,35 +168,38 @@ class EnhancedBeaconRouter:
                 not is_hazard and not hot_now
                 and (ang_ratio < 0.048 or (ang_ratio < 0.065 and off_axis_deg >= 85.0))
             )
-            if sp is primary and low_far_side:
-                self._star_latched = False
             is_arrival_star = bool(
                 sp is primary
+                and body_class in ('star', 'unknown')
                 and not body_is_planet
                 and not suppress_planet_body
                 and not low_far_side
-                and (recent_jump_arrival or near_star or self._star_latched)
+                and (recent_jump_arrival or near_star)
             )
             self_star_match = bool(
                 (dest_is_primary_star or locked_body_kind == 'star')
                 and (sp is primary or locked_body_kind == 'star')
+                and body_class in ('star', 'unknown')
                 and not body_is_planet
                 and not suppress_planet_body
                 and (dest_vec is None or _dot3(dest_vec, pos_unit) > 0.7)
             )
-            kind = (
-                'hazard_star'
-                if (
-                    is_hazard
-                    or is_arrival_star
-                    or self_star_match
-                    or (hot_now and sp is primary)
-                    or (safe_scooping and sp is primary and not body_is_planet)
+            if body_class in ('planet', 'moon', 'other_celestial'):
+                kind = 'planet_body'
+            elif body_class == 'star':
+                kind = 'hazard_star'
+            else:
+                kind = (
+                    'hazard_star'
+                    if (
+                        is_hazard
+                        or is_arrival_star
+                        or self_star_match
+                        or (hot_now and sp is primary and not body_is_planet)
+                        or (safe_scooping and sp is primary and not body_is_planet)
+                    )
+                    else 'planet_body'
                 )
-                else 'planet_body'
-            )
-            if sp is primary and kind == 'hazard_star' and not body_is_planet and not suppress_planet_body and not low_far_side:
-                self._star_latched = True
             ang_rad_deg = math.degrees(math.asin(ang_ratio))
             if ang_rad_deg < 6.0 and (is_hazard or primary_emergency):
                 ang_rad_deg = 6.0
@@ -416,6 +415,9 @@ class EnhancedBeaconRouter:
         dest_is_primary_star: bool = False,
         same_body_dest: bool = False,
         arrival_auto_active: bool | None = None,
+        sco_active: bool = False,
+        safety_decision: Any = None,
+        safety_situation: Any = None,
         now_mono: float | None = None,
     ) -> GuidedBeaconSolution:
         """Compute live 3D collider soundscape points and speed/TTC-scaled safe guide vector."""
@@ -436,6 +438,7 @@ class EnhancedBeaconRouter:
             supercruise=supercruise,
             speed_ms_fallback=speed_ms,
             speed_ms_native=eff_native_speed,
+            sco_active=sco_active,
         )
         local_vel = ship_local_linear_velocity(ship_physics) if not supercruise else None
         has_native_tele = bool(eff_native_speed is not None or ship_physics is not None or nav_target is not None)
@@ -517,12 +520,11 @@ class EnhancedBeaconRouter:
                 locked_body_kind=locked_body_kind,
                 now_mono=now,
             )
-            if not self._star_latched:
+            if not any(c.kind == 'hazard_star' for c in colliders):
                 self._arrival_detour_latched = False
                 effective_recent_jump = bool(recent_jump_arrival)
         else:
             locked_body_kind = None
-            self._star_latched = False
             self._arrival_detour_latched = False
             colliders = self._extract_normal_colliders(
                 collision_snap,
@@ -546,6 +548,25 @@ class EnhancedBeaconRouter:
         primary_off_axis = colliders[0].off_axis_deg if colliders else None
 
         base_goal = dest_vec if dest_vec is not None else (0.0, 1.0, 0.0)
+        if safety_decision is not None and supercruise:
+            return build_solution_from_safety_decision(
+                self,
+                compass_snap=compass_snap,
+                base_goal=base_goal,
+                has_dest=has_dest,
+                colliders=colliders,
+                safety_decision=safety_decision,
+                safety_situation=safety_situation,
+                lookahead_scale=lookahead_scale,
+                has_native_tele=has_native_tele,
+                safe_disengage_now=safe_disengage_now,
+                speed_too_fast_now=speed_too_fast_now,
+                nav_dist_now=nav_dist_now,
+                nav_eta_now=nav_eta_now,
+                heat_pct=heat_pct,
+                recent_jump_arrival=recent_jump_arrival,
+                now=now,
+            )
         has_left_col = any(c.position_unit[0] < -0.18 for c in colliders)
         has_right_col = any(c.position_unit[0] > 0.18 for c in colliders)
         straddling_pair = (len(colliders) >= 2 and has_left_col and has_right_col)

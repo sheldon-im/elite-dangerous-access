@@ -112,12 +112,22 @@ class DashboardKeyGateTests(unittest.TestCase):
             self.assertTrue(wake.is_set())
             self.assertEqual(gate.commands.get_nowait(), expected)
 
+        # Left Alt + X is now bound to celestial_bypass flight hotkey (outside modal dashboard).
+        wake.clear()
+        self.assertFalse(gate.handle_key(0xA4, True, live_modifiers=(True, False, False), alt_sides=(True, False)))
+        self.assertTrue(gate.handle_key(ord('X'), True, live_modifiers=(True, False, False), alt_sides=(True, False)))
+        self.assertTrue(gate.handle_key(ord('X'), False, live_modifiers=(True, False, False), alt_sides=(True, False)))
+        self.assertFalse(gate.handle_key(0xA4, False, live_modifiers=(False, False, False), alt_sides=(False, False)))
+        self.assertFalse(gate.is_open)
+        self.assertTrue(wake.is_set())
+        self.assertEqual(gate.commands.get_nowait(), 'hud:celestial_bypass')
+
         # Right Alt (Korean Hangul/English key) + S must NEVER be consumed.
         self.assertFalse(gate.handle_key(ord('S'), True, live_modifiers=(True, False, False), alt_sides=(False, True)))
         # Ctrl + Left Alt + S, Shift + Left Alt + S, Left Alt + unmapped letter/Tab must pass through.
         self.assertFalse(gate.handle_key(ord('S'), True, live_modifiers=(True, True, False), alt_sides=(True, False)))
         self.assertFalse(gate.handle_key(ord('S'), True, live_modifiers=(True, False, True), alt_sides=(True, False)))
-        self.assertFalse(gate.handle_key(ord('X'), True, live_modifiers=(True, False, False), alt_sides=(True, False)))
+        self.assertFalse(gate.handle_key(ord('Q'), True, live_modifiers=(True, False, False), alt_sides=(True, False)))
         self.assertFalse(gate.handle_key(0x09, True, live_modifiers=(True, False, False), alt_sides=(True, False)))
 
         # Comms text input guard also blocks Left Alt flight hotkeys.

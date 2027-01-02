@@ -21,9 +21,28 @@ import re
 import time
 from typing import Any
 
+from native.core.location_types import is_planetary_body_target_type, is_surface_settlement_or_port
+
 from .combat_arbiter import format_bound_action
-from .flight_monitor import parse_distance_km
+from .flight_monitor import parse_distance_km, parse_speed_kms
 from .i18n import pick, t
+from .planetary_geometry import (
+    DIVE_PREP_RESET_SHIP_DEG,
+    DIVE_PREP_RESET_SURFACE_DEG,
+    DIVE_PREP_SHIP_MIN_DEG,
+    DIVE_PREP_SURFACE_MIN_DEG,
+    DIVE_SLOPE_ENTER_MAX_DEG,
+    DIVE_SLOPE_ENTER_MIN_DEG,
+    DIVE_SLOPE_HOLD_MAX_DEG,
+    DIVE_SLOPE_HOLD_MIN_DEG,
+    DIVE_SURFACE_ENTER_MIN_DEG,
+    DIVE_SURFACE_HOLD_MIN_DEG,
+    OC_BAND_FALLBACK_MAX_ALT_M,
+    OC_MIN_DIVE_ALT_M,
+    compute_glide_slope_deg,
+    compute_planetary_approach_geometry,
+    is_in_orbital_cruise_band,
+)
 
 _SPEED_MS_RE = re.compile(r'^\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:m/s)?\s*$', re.IGNORECASE)
 
@@ -38,26 +57,68 @@ GLIDE_MILESTONES_M = (20000.0, 10000.0, 5000.0)
 GPWS_LANDING_THRESHOLDS_M = (200.0, 100.0, 50.0, 30.0, 20.0, 10.0, 5.0, 2.0)
 GPWS_CRUISE_THRESHOLDS_M = (500.0, 200.0, 100.0, 50.0)
 
-DIVE_SLOPE_ENTER_MIN_DEG = 32.0
-DIVE_SLOPE_ENTER_MAX_DEG = 48.0
-DIVE_SLOPE_HOLD_MIN_DEG = 25.0
-DIVE_SLOPE_HOLD_MAX_DEG = 52.0
+DIVE_WINDOW_PRIORITY = 100
+OC_HOLD_LEVEL_MAX_ALT_M = OC_BAND_FALLBACK_MAX_ALT_M
+DRP_OVERSPEED_MIN_ALT_M = 25_000.0
+DRP_OVERSPEED_MAX_ALT_M = 45_000.0
+DRP_OVERSPEED_LOW_ALT_KMS = 3.2
+DRP_OVERSPEED_HIGH_ALT_KMS = 5.5
 LOCK_RATIO_NEAR_THRESHOLD = 0.75
 LOCK_RATIO_AXIS_THRESHOLD = 0.80
 LOCK_RATIO_AXIS_LOW = 0.65
 LOCK_RATIO_HYSTERESIS_RESET = 0.55
+GLIDE_SAFE_PITCH_BAND: tuple[float, float] = (-46.0, -12.0)
+OC_FREE_DESCENT_ALT_M = (200_000.0, 150_000.0, 100_000.0, 60_000.0)
+FREE_DESCENT_PITCH_BAND: tuple[float, float] = (-45.0, -25.0)
+FREE_DESCENT_TARGET_PITCH_DEG = -35.0
+DIVE_COMMITTED_PITCH_MAX_DEG = -12.0
+DIVE_OVERHEAD_SUPPRESS_PITCH_DEG = -18.0
+DIVE_TARGET_MAX_DEG = 44
 
 
-def compute_glide_slope_deg(altitude_m: float | None, target_dist_km: float | None) -> float | None:
-    """Compute depression angle (deg, 0..90) from ship altitude to a surface target at slant distance."""
-    if (altitude_m is None or target_dist_km is None
-            or not math.isfinite(altitude_m) or not math.isfinite(target_dist_km)):
-        return None
-    alt_km = altitude_m / 1000.0
-    if alt_km <= 0.5 or target_dist_km <= 0.5:
-        return None
-    ratio = min(1.0, max(0.0, alt_km / target_dist_km))
-    return math.degrees(math.asin(ratio))
+def _norm_target_name(raw: Any) -> str:
+    if not isinstance(raw, str) or '\0' in raw:
+        return ''
+    return ' '.join(raw.split()).strip().casefold()
+
+
+def is_body_self_target(
+    *,
+    body_name: str | None = None,
+    destination_name: str | None = None,
+    hud_target_name: str | None = None,
+    nav_target: Any | None = None,
+    approach_body_id: int | None = None,
+    dest_body_id: int | None = None,
+) -> bool:
+    """Return True when the active navigation target is the planetary body itself (not a surface POI)."""
+    t_code = getattr(nav_target, 'target_type_code', None) if nav_target is not None else None
+    t_name_str = str(getattr(nav_target, 'target_type_name', '') or '').strip().casefold() if nav_target is not None else ''
+    if (
+        (isinstance(t_code, int) and not isinstance(t_code, bool) and is_surface_settlement_or_port(t_code))
+        or t_name_str in ('surface_port', 'surface_settlement', 'surface_or_signal')
+    ):
+        return False
+
+    norm_body = _norm_target_name(body_name)
+    raw_target = hud_target_name if _norm_target_name(hud_target_name) else destination_name
+    if not _norm_target_name(raw_target) and nav_target is not None:
+        raw_target = getattr(nav_target, 'target_name', None)
+    norm_target = _norm_target_name(raw_target)
+    if norm_body and norm_target:
+        return norm_target == norm_body
+    if not norm_target:
+        is_body_type = bool(
+            (isinstance(t_code, int) and not isinstance(t_code, bool) and is_planetary_body_target_type(t_code))
+            or t_name_str in ('planet', 'planet_non_landable')
+        )
+        if is_body_type and (
+            approach_body_id is None
+            or dest_body_id is None
+            or approach_body_id == dest_body_id
+        ):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -65,6 +126,20 @@ class PlanetaryCueResult:
     alerts: tuple[tuple[str, int, str], ...] = ()
     terrain_ready_chime: bool = False
     hold_level: bool = False
+    target_pitch_deg: float = 0.0
+    pitch_band: tuple[float, float] | None = None
+
+
+def drp_overspeed_limit_kms(altitude_m: float) -> float:
+    """Return the continuous linear Orbital Cruise DRP overspeed cap (km/s) at ``altitude_m``."""
+    alt_m = float(altitude_m)
+    if not math.isfinite(alt_m):
+        return DRP_OVERSPEED_HIGH_ALT_KMS
+    span_m = DRP_OVERSPEED_MAX_ALT_M - DRP_OVERSPEED_MIN_ALT_M
+    if span_m <= 0.0:
+        return DRP_OVERSPEED_HIGH_ALT_KMS
+    frac = max(0.0, min(1.0, (alt_m - DRP_OVERSPEED_MIN_ALT_M) / span_m))
+    return DRP_OVERSPEED_LOW_ALT_KMS + frac * (DRP_OVERSPEED_HIGH_ALT_KMS - DRP_OVERSPEED_LOW_ALT_KMS)
 
 
 def parse_normal_speed_ms(speed_text: str | None) -> float | None:
@@ -121,11 +196,17 @@ class PlanetaryFlightMonitor:
         self._prev_glide: bool | None = None
         self._climb_milestones_hit: set[float] = set()
         self._oc_dist_milestones_hit: set[float] = set()
+        self._oc_alt_milestones_hit: set[float] = set()
         self._drp_climb_announced = False
         self._oc_100k_announced = False
+        self._free_descent_announced = False
         self._in_dive_corridor = False
+        self._descent_committed = False
+        self._committed_dive_pitch_deg: float | None = None
+        self._dive_prep_announced = False
         self._last_dive_announce_at = -999.0
         self._last_overhead_warn_at = -999.0
+        self._last_drp_overspeed_at = -999.0
         self._glide_milestones_hit: set[float] = set()
 
         self._last_low_oc_warn_at = -999.0
@@ -148,6 +229,7 @@ class PlanetaryFlightMonitor:
         self._last_gear_warn_at = -999.0
         self._gear_warn_armed = True
         self._last_residual_throttle_warn_at = -999.0
+        self._last_level_hint_at = -999.0
 
     @staticmethod
     def _clean_landing_feedback(raw: Any) -> str:
@@ -177,13 +259,55 @@ class PlanetaryFlightMonitor:
             'Suitable terrain, ship aligned, use downward thrusters to descend slowly',
         )
 
+    @staticmethod
+    def _format_free_glide_complete(alt_m: float | None, bindings: Mapping[str, Any] | None) -> str:
+        alt_txt = _fmt_dist(alt_m / 1000.0) if alt_m is not None else None
+        stop_key = format_bound_action(bindings, 'SetSpeedZero') if bindings is not None else 'X'
+        gear_key = format_bound_action(bindings, 'LandingGearToggle') if bindings is not None else None
+        if alt_txt:
+            if stop_key and gear_key:
+                return t(
+                    '글라이드 완료, 고도 {alt}, {stop} 키로 감속하고 수평을 맞춘 뒤 {gear} 키로 착륙 장치를 전개해 착륙 지형을 찾으세요',
+                    'Glide complete, altitude {alt}, press {stop} to slow down, level out, and press {gear} to deploy landing gear to find suitable terrain',
+                    alt=alt_txt, stop=stop_key, gear=gear_key,
+                )
+            if stop_key:
+                return t(
+                    '글라이드 완료, 고도 {alt}, {stop} 키로 감속하고 수평을 맞춘 뒤 착륙 장치를 전개해 착륙 지형을 찾으세요',
+                    'Glide complete, altitude {alt}, press {stop} to slow down, level out, and deploy landing gear to find suitable terrain',
+                    alt=alt_txt, stop=stop_key,
+                )
+            return t(
+                '글라이드 완료, 고도 {alt}, 감속하고 수평을 맞춘 뒤 착륙 장치를 전개해 착륙 지형을 찾으세요',
+                'Glide complete, altitude {alt}, slow down, level out, and deploy landing gear to find suitable terrain',
+                alt=alt_txt,
+            )
+        if stop_key and gear_key:
+            return t(
+                '글라이드 완료, {stop} 키로 감속하고 수평을 맞춘 뒤 {gear} 키로 착륙 장치를 전개해 착륙 지형을 찾으세요',
+                'Glide complete, press {stop} to slow down, level out, and press {gear} to deploy landing gear to find suitable terrain',
+                stop=stop_key, gear=gear_key,
+            )
+        if stop_key:
+            return t(
+                '글라이드 완료, {stop} 키로 감속하고 수평을 맞춘 뒤 착륙 장치를 전개해 착륙 지형을 찾으세요',
+                'Glide complete, press {stop} to slow down, level out, and deploy landing gear to find suitable terrain',
+                stop=stop_key,
+            )
+        return pick(
+            '글라이드 완료, 감속하고 수평을 맞춘 뒤 착륙 장치를 전개해 착륙 지형을 찾으세요',
+            'Glide complete, slow down, level out, and deploy landing gear to find suitable terrain',
+        )
+
     def update(
         self,
         orbital_snap: Any | None,
         *,
         body_name: str | None = None,
+        destination_name: str | None = None,
         altitude_m: float | None = None,
         altitude_from_mean_radius: bool = False,
+        planet_radius_m: float | None = None,
         mass_locked: bool | None = None,
         supercruise: bool = False,
         glide_mode: bool = False,
@@ -200,6 +324,7 @@ class PlanetaryFlightMonitor:
             self.reset()
             return PlanetaryCueResult()
         orbital_active = bool(orbital_snap is not None and getattr(orbital_snap, 'active', False))
+        orbital_full = bool(orbital_active and not getattr(orbital_snap, 'fast_attitude', False))
         alt_m = (
             float(altitude_m)
             if isinstance(altitude_m, (int, float)) and not isinstance(altitude_m, bool) and math.isfinite(altitude_m)
@@ -234,23 +359,32 @@ class PlanetaryFlightMonitor:
                 if isinstance(raw_g, (int, float)) and not isinstance(raw_g, bool) and math.isfinite(raw_g) and raw_g >= 0.0
                 else None
             )
-            lg_shown = bool(getattr(orbital_snap, 'landing_guide_shown', False))
-            lg_state = int(getattr(orbital_snap, 'landing_guide_state', 0) or 0)
-            suitable = bool(getattr(orbital_snap, 'suitable_terrain', False))
-            lg_locked = bool(getattr(orbital_snap, 'landing_locked', False))
-            raw_plr = getattr(orbital_snap, 'pitch_lock_ratio', None)
-            raw_rlr = getattr(orbital_snap, 'roll_lock_ratio', None)
-            pitch_lock_ratio = (
-                max(0.0, min(1.0, float(raw_plr)))
-                if isinstance(raw_plr, (int, float)) and not isinstance(raw_plr, bool) and math.isfinite(raw_plr)
-                else None
-            )
-            roll_lock_ratio = (
-                max(0.0, min(1.0, float(raw_rlr)))
-                if isinstance(raw_rlr, (int, float)) and not isinstance(raw_rlr, bool) and math.isfinite(raw_rlr)
-                else None
-            )
-            lg_feedback = self._clean_landing_feedback(getattr(orbital_snap, 'landing_feedback', None))
+            if orbital_full:
+                lg_shown = bool(getattr(orbital_snap, 'landing_guide_shown', False))
+                lg_state = int(getattr(orbital_snap, 'landing_guide_state', 0) or 0)
+                suitable = bool(getattr(orbital_snap, 'suitable_terrain', False))
+                lg_locked = bool(getattr(orbital_snap, 'landing_locked', False))
+                raw_plr = getattr(orbital_snap, 'pitch_lock_ratio', None)
+                raw_rlr = getattr(orbital_snap, 'roll_lock_ratio', None)
+                pitch_lock_ratio = (
+                    max(0.0, min(1.0, float(raw_plr)))
+                    if isinstance(raw_plr, (int, float)) and not isinstance(raw_plr, bool) and math.isfinite(raw_plr)
+                    else None
+                )
+                roll_lock_ratio = (
+                    max(0.0, min(1.0, float(raw_rlr)))
+                    if isinstance(raw_rlr, (int, float)) and not isinstance(raw_rlr, bool) and math.isfinite(raw_rlr)
+                    else None
+                )
+                lg_feedback = self._clean_landing_feedback(getattr(orbital_snap, 'landing_feedback', None))
+            else:
+                lg_shown = False
+                lg_state = 0
+                suitable = False
+                lg_locked = False
+                pitch_lock_ratio = None
+                roll_lock_ratio = None
+                lg_feedback = ''
         else:
             pitch_deg = None
             roll_deg = None
@@ -291,6 +425,19 @@ class PlanetaryFlightMonitor:
 
         clean_body = body_name.strip() if isinstance(body_name, str) and body_name.strip() else None
         body_key = clean_body or '__planet__'
+
+        raw_target_name = None
+        if hud_snap is not None:
+            raw_target_name = getattr(hud_snap, 'cruise_name', None) or getattr(hud_snap, 'target_name', None)
+        if not _norm_target_name(raw_target_name):
+            raw_target_name = destination_name
+        norm_body = _norm_target_name(clean_body)
+        norm_target = _norm_target_name(raw_target_name)
+        target_is_body = bool(norm_body and norm_target and norm_target == norm_body)
+        target_is_other_poi = bool(norm_target and not target_is_body)
+        has_surface_target = bool(not target_is_body and target_dist_km is not None)
+        is_free_surface_target = bool(target_is_body or (target_dist_km is None and not target_is_other_poi))
+        surface_dist_km = target_dist_km if has_surface_target else None
 
         # 1. Surface gravity briefing (once per body; never repeat or double words on transient None)
         if gravity_g is not None and self._gravity_announced_body != body_key:
@@ -334,7 +481,7 @@ class PlanetaryFlightMonitor:
             self._alt_ref_m = alt_m
             self._alt_ref_mono = now if alt_m is not None else None
             self._observed_descent_mps = None
-            self._prev_target_dist_km = target_dist_km
+            self._prev_target_dist_km = surface_dist_km
             self._prev_mass_locked = mass_locked
             self._prev_supercruise = supercruise
             self._prev_glide = glide_mode
@@ -350,21 +497,89 @@ class PlanetaryFlightMonitor:
                     self._drp_climb_announced = True
                 if supercruise and alt_m >= 100_000.0:
                     self._oc_100k_announced = True
-            if supercruise and target_dist_km is not None:
+                if supercruise:
+                    for am in OC_FREE_DESCENT_ALT_M:
+                        if am >= alt_m:
+                            self._oc_alt_milestones_hit.add(am)
+            if supercruise and surface_dist_km is not None:
                 for dm in OC_APPROACH_MILESTONES_KM:
-                    if target_dist_km <= dm:
+                    if surface_dist_km <= dm:
                         self._oc_dist_milestones_hit.add(dm)
-            init_slope = compute_glide_slope_deg(alt_m, target_dist_km) if (supercruise and not glide_mode) else None
+            init_geom = (
+                compute_planetary_approach_geometry(alt_m, surface_dist_km, planet_radius_m)
+                if (supercruise and not glide_mode)
+                else None
+            )
+            init_in_oc_band = is_in_orbital_cruise_band(alt_m, planet_radius_m)
+            self._free_descent_announced = bool(
+                supercruise and not glide_mode and is_free_surface_target and init_in_oc_band
+            )
             init_in_dive = bool(
-                supercruise and not glide_mode
-                and init_slope is not None and DIVE_SLOPE_ENTER_MIN_DEG <= init_slope <= DIVE_SLOPE_ENTER_MAX_DEG
-                and target_dist_km is not None and target_dist_km <= 220.0
-                and alt_m is not None and alt_m >= 26_000.0
+                init_geom is not None
+                and init_geom.in_oc_band
+                and not init_geom.target_occluded
+                and alt_m is not None and alt_m >= OC_MIN_DIVE_ALT_M
+                and DIVE_SLOPE_ENTER_MIN_DEG <= init_geom.ship_dive_deg <= DIVE_SLOPE_ENTER_MAX_DEG
+                and init_geom.surface_glide_deg >= DIVE_SURFACE_ENTER_MIN_DEG
                 and compass_in_front is not False
             )
             self._in_dive_corridor = init_in_dive
-            init_hold_level = bool(supercruise and not glide_mode and target_dist_km is not None and not init_in_dive)
-            return PlanetaryCueResult(alerts=tuple(alerts), terrain_ready_chime=False, hold_level=init_hold_level)
+            if init_in_dive:
+                rec_init = init_geom.ship_dive_deg if init_geom is not None else 35.0
+                self._committed_dive_pitch_deg = float(-max(30, min(DIVE_TARGET_MAX_DEG, int(round(rec_init)))))
+                self._descent_committed = bool(pitch_deg is not None and pitch_deg <= DIVE_COMMITTED_PITCH_MAX_DEG)
+            else:
+                self._committed_dive_pitch_deg = None
+                self._descent_committed = False
+            self._dive_prep_announced = bool(
+                init_geom is not None
+                and init_geom.in_oc_band
+                and not init_geom.target_occluded
+                and (
+                    init_in_dive
+                    or (
+                        init_geom.ship_dive_deg >= DIVE_PREP_SHIP_MIN_DEG
+                        and init_geom.surface_glide_deg >= DIVE_PREP_SURFACE_MIN_DEG
+                    )
+                )
+            )
+            init_active_dive = bool(self._in_dive_corridor or self._descent_committed)
+            init_free_descent = bool(
+                supercruise and not glide_mode
+                and is_free_surface_target
+                and init_in_oc_band
+                and alt_m is not None
+                and self._drp_climb_announced
+                and (pitch_deg is None or pitch_deg < 15.0)
+            )
+            init_hold_level = bool(
+                supercruise and not glide_mode
+                and init_in_oc_band
+                and surface_dist_km is not None and not init_active_dive
+            )
+            if glide_mode:
+                init_target_pitch = -30.0
+                init_pitch_band: tuple[float, float] | None = GLIDE_SAFE_PITCH_BAND
+            elif supercruise and init_active_dive:
+                init_target_pitch = (
+                    self._committed_dive_pitch_deg
+                    if self._committed_dive_pitch_deg is not None
+                    else -35.0
+                )
+                init_pitch_band = None
+            elif init_free_descent:
+                init_target_pitch = FREE_DESCENT_TARGET_PITCH_DEG
+                init_pitch_band = FREE_DESCENT_PITCH_BAND
+            else:
+                init_target_pitch = 0.0
+                init_pitch_band = None
+            return PlanetaryCueResult(
+                alerts=tuple(alerts),
+                terrain_ready_chime=False,
+                hold_level=init_hold_level,
+                target_pitch_deg=init_target_pitch,
+                pitch_band=init_pitch_band,
+            )
 
         prev_alt = self._prev_alt_m
         prev_dist_km = self._prev_target_dist_km
@@ -377,10 +592,19 @@ class PlanetaryFlightMonitor:
             self._drp_climb_announced = bool(alt_m is not None and alt_m >= 30_000.0)
             self._oc_100k_announced = bool(alt_m is not None and alt_m >= 100_000.0)
             self._in_dive_corridor = False
+            self._descent_committed = False
+            self._committed_dive_pitch_deg = None
+            self._dive_prep_announced = False
+            self._free_descent_announced = False
             self._oc_dist_milestones_hit.clear()
-            if target_dist_km is not None:
+            self._oc_alt_milestones_hit.clear()
+            if alt_m is not None:
+                for am in OC_FREE_DESCENT_ALT_M:
+                    if am >= alt_m:
+                        self._oc_alt_milestones_hit.add(am)
+            if surface_dist_km is not None:
                 for dm in OC_APPROACH_MILESTONES_KM:
-                    if target_dist_km <= dm:
+                    if surface_dist_km <= dm:
                         self._oc_dist_milestones_hit.add(dm)
             self._climb_milestones_hit.clear()
         if glide_mode and not prev_glide:
@@ -423,7 +647,8 @@ class PlanetaryFlightMonitor:
             self._observed_descent_mps = None
 
         # 2. Normal-space climb-out & 2km mass-lock escape
-        lg_eff_state = (1 if (suitable and lg_locked and lg_state == 0) else lg_state) if lg_shown else None
+        lg_shown_eff = lg_shown if orbital_full else self._prev_lg_shown
+        lg_eff_state = (1 if (suitable and lg_locked and lg_state == 0) else lg_state) if (orbital_full and lg_shown) else self._prev_lg_state
         if not supercruise and not glide_mode and lg_eff_state != 5:
             if (prev_ml is True and mass_locked is False
                     and (alt_m is None or alt_m >= 1800.0)):
@@ -453,29 +678,78 @@ class PlanetaryFlightMonitor:
                         ))
                         break
 
-        # 3. Orbital Cruise climb safety, 30km DRP, 100km safe band, occlusion, & exact glide slope timing
+        # 3. Orbital Cruise climb safety, 30km DRP, 100km safe band, spherical horizon & dive corridor
         hold_level = False
+        free_surface_descent = False
+        geom = None
         if supercruise and not glide_mode:
-            slope_deg = compute_glide_slope_deg(alt_m, target_dist_km)
+            geom = compute_planetary_approach_geometry(alt_m, surface_dist_km, planet_radius_m)
+            in_oc_band = is_in_orbital_cruise_band(alt_m, planet_radius_m)
             was_in_dive = self._in_dive_corridor
             if was_in_dive:
                 self._in_dive_corridor = bool(
-                    slope_deg is not None and DIVE_SLOPE_HOLD_MIN_DEG <= slope_deg <= DIVE_SLOPE_HOLD_MAX_DEG
-                    and target_dist_km is not None and target_dist_km <= 240.0
+                    geom is not None
+                    and geom.in_oc_band
+                    and not geom.target_occluded
+                    and DIVE_SLOPE_HOLD_MIN_DEG <= geom.ship_dive_deg <= DIVE_SLOPE_HOLD_MAX_DEG
+                    and geom.surface_glide_deg >= DIVE_SURFACE_HOLD_MIN_DEG
                     and compass_in_front is not False
                 )
             else:
                 self._in_dive_corridor = bool(
-                    slope_deg is not None and DIVE_SLOPE_ENTER_MIN_DEG <= slope_deg <= DIVE_SLOPE_ENTER_MAX_DEG
-                    and target_dist_km is not None and target_dist_km <= 220.0
-                    and alt_m is not None and alt_m >= 26_000.0
+                    geom is not None
+                    and geom.in_oc_band
+                    and not geom.target_occluded
+                    and alt_m is not None and alt_m >= OC_MIN_DIVE_ALT_M
+                    and DIVE_SLOPE_ENTER_MIN_DEG <= geom.ship_dive_deg <= DIVE_SLOPE_ENTER_MAX_DEG
+                    and geom.surface_glide_deg >= DIVE_SURFACE_ENTER_MIN_DEG
                     and compass_in_front is not False
                 )
-            hold_level = bool(target_dist_km is not None and not self._in_dive_corridor)
-            far_target = (target_dist_km is None or (slope_deg is None or slope_deg < 28.0))
+            if self._in_dive_corridor:
+                if self._committed_dive_pitch_deg is None:
+                    rec_now = geom.ship_dive_deg if geom is not None else 35.0
+                    self._committed_dive_pitch_deg = float(-max(30, min(DIVE_TARGET_MAX_DEG, int(round(rec_now)))))
+                if pitch_deg is not None and pitch_deg <= DIVE_COMMITTED_PITCH_MAX_DEG:
+                    self._descent_committed = True
+            else:
+                keep_committed = bool(
+                    self._descent_committed
+                    and geom is not None
+                    and geom.in_oc_band
+                    and not geom.target_occluded
+                    and compass_in_front is not False
+                    and (pitch_deg is None or pitch_deg <= DIVE_COMMITTED_PITCH_MAX_DEG)
+                )
+                if keep_committed:
+                    self._descent_committed = True
+                else:
+                    self._descent_committed = False
+                    self._committed_dive_pitch_deg = None
+            active_dive_guidance = bool(self._in_dive_corridor or self._descent_committed)
+            hold_level = bool(in_oc_band and surface_dist_km is not None and not active_dive_guidance)
+            if active_dive_guidance and surface_dist_km is not None:
+                for dm in OC_APPROACH_MILESTONES_KM:
+                    if dm >= surface_dist_km:
+                        self._oc_dist_milestones_hit.add(dm)
+            if geom is not None and (
+                geom.target_occluded
+                or geom.ship_dive_deg < DIVE_PREP_RESET_SHIP_DEG
+                or geom.surface_glide_deg < DIVE_PREP_RESET_SURFACE_DEG
+            ):
+                self._dive_prep_announced = False
+            if self._in_dive_corridor:
+                self._dive_prep_announced = True
+            far_target = (
+                surface_dist_km is None
+                or geom is None
+                or geom.target_occluded
+                or geom.ship_dive_deg < 28.0
+            )
+            oc_ready_emitted = False
             if alt_m is not None:
                 # Climbing out from planet: warn if leveling off too early below 35km DRP!
-                if (far_target and alt_m < 35_000.0 and pitch_deg is not None and pitch_deg < 15.0
+                if (far_target and not self._drp_climb_announced and alt_m < 35_000.0
+                        and pitch_deg is not None and pitch_deg < 15.0
                         and (now - self._last_low_oc_warn_at) >= 12.0):
                     self._last_low_oc_warn_at = now
                     alt_km = max(1, int(round(alt_m / 1000.0)))
@@ -508,6 +782,8 @@ class PlanetaryFlightMonitor:
                 if (not self._oc_100k_announced
                         and prev_alt is not None and prev_alt < 100_000.0 <= alt_m):
                     self._oc_100k_announced = True
+                    oc_ready_emitted = True
+                    self._free_descent_announced = True
                     alerts.append((
                         pick(
                             '고도 100킬로미터 궤도 진입 완료. 피치를 수평에서 위 5도로 유지하며 목표 방향으로 이동하세요',
@@ -517,9 +793,69 @@ class PlanetaryFlightMonitor:
                         'planet:oc_ready',
                     ))
 
-            # Target occluded behind planet curve (> 280km away & below horizon)
+            if not in_oc_band and alt_m is not None and prev_alt is not None and alt_m > prev_alt:
+                self._free_descent_announced = False
+                self._oc_alt_milestones_hit.clear()
+
+            free_surface_descent = bool(
+                is_free_surface_target
+                and in_oc_band
+                and alt_m is not None
+                and self._drp_climb_announced
+                and (pitch_deg is None or pitch_deg < 15.0)
+            )
+            if free_surface_descent and not oc_ready_emitted:
+                if not self._free_descent_announced and alt_m >= OC_MIN_DIVE_ALT_M:
+                    self._free_descent_announced = True
+                    for am in OC_FREE_DESCENT_ALT_M:
+                        if am >= alt_m:
+                            self._oc_alt_milestones_hit.add(am)
+                    alt_lbl = _fmt_dist(alt_m / 1000.0) or t(
+                        '{km}킬로미터', '{km} kilometers', km=int(round(alt_m / 1000.0)),
+                    )
+                    if is_inverted:
+                        free_msg = t(
+                            '자유 지표 하강 가능, 고도 {alt}, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 피치 아래 30도에서 45도로 천천히 내려가세요',
+                            'Ready for surface descent, altitude {alt}, ship inverted, roll {side} upright first, then pitch down 30 to 45 degrees and descend slowly',
+                            alt=alt_lbl, side=roll_upright_side,
+                        )
+                    else:
+                        free_msg = t(
+                            '자유 지표 하강 가능, 고도 {alt}, 피치 아래 30도에서 45도로 천천히 내려가세요',
+                            'Ready for surface descent, altitude {alt}, pitch down 30 to 45 degrees and descend slowly',
+                            alt=alt_lbl,
+                        )
+                    alerts.append((free_msg, FOCUS, 'planet:free_descent_ready'))
+                elif verbosity != 'quiet' and prev_alt is not None and alt_m < prev_alt:
+                    for am in reversed(OC_FREE_DESCENT_ALT_M):
+                        if am not in self._oc_alt_milestones_hit and prev_alt > am >= alt_m:
+                            for passed in OC_FREE_DESCENT_ALT_M:
+                                if passed >= am:
+                                    self._oc_alt_milestones_hit.add(passed)
+                            km_val = int(am // 1000)
+                            if am <= 60_000.0:
+                                alt_msg = t(
+                                    '하강 고도 {km}킬로미터, 곧 글라이드 진입, 감속하며 피치 아래 30도에서 45도 유지',
+                                    'Descending, altitude {km} kilometers, glide entry ahead, slow down and hold pitch 30 to 45 degrees down',
+                                    km=km_val,
+                                )
+                            else:
+                                alt_msg = t(
+                                    '하강 고도 {km}킬로미터, 피치 아래 30도에서 45도 유지',
+                                    'Descending, altitude {km} kilometers, hold pitch 30 to 45 degrees down',
+                                    km=km_val,
+                                )
+                            alerts.append((alt_msg, INFO, 'planet:oc_alt'))
+                            break
+
+            # Target occluded behind planet curve (exact spherical horizon when PlanetRadius is known)
+            occluded_by_curve = (
+                geom.target_occluded
+                if (geom is not None and geom.horizon_dist_km is not None)
+                else (surface_dist_km is not None and surface_dist_km > 280.0)
+            )
             if (verbosity != 'quiet' and alt_m is not None and alt_m >= 35_000.0
-                    and target_dist_km is not None and target_dist_km > 280.0
+                    and occluded_by_curve
                     and ((compass_el is not None and compass_el < -12.0)
                          or (pitch_deg is not None and pitch_deg < -12.0))
                     and (now - self._last_occluded_warn_at) >= 18.0):
@@ -533,25 +869,34 @@ class PlanetaryFlightMonitor:
                     'planet:target_occluded',
                 ))
 
-            # Exact glide dive corridor entry (32..48 deg depression angle -> lands 5..10km over port!)
+            # Exact glide dive corridor entry (ship alpha 32..48 deg & surface beta >= 24 deg)
             if self._in_dive_corridor and not was_in_dive and (now - self._last_dive_announce_at) >= 15.0:
                 self._last_dive_announce_at = now
-                target_pitch = max(30, min(42, int(round(slope_deg or 35.0))))
+                rec_angle = geom.ship_dive_deg if geom is not None else 35.0
+                target_pitch = (
+                    int(round(abs(self._committed_dive_pitch_deg)))
+                    if self._committed_dive_pitch_deg is not None
+                    else max(30, min(DIVE_TARGET_MAX_DEG, int(round(rec_angle))))
+                )
                 if is_inverted:
                     dive_msg = t(
                         '지금 하강 시작! 목표 {dist}킬로미터, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 피치 아래 {pitch}도로 내려가세요',
                         'Start descent now! Target {dist} kilometers, ship inverted, roll {side} upright first, then pitch down {pitch} degrees',
-                        dist=int(round(target_dist_km)), pitch=target_pitch, side=roll_upright_side,
+                        dist=int(round(surface_dist_km)), pitch=target_pitch, side=roll_upright_side,
                     )
                 else:
                     dive_msg = t(
                         '지금 하강 시작! 목표 {dist}킬로미터, 피치 아래 {pitch}도로 내려가세요',
                         'Start descent now! Target {dist} kilometers, pitch down {pitch} degrees',
-                        dist=int(round(target_dist_km)), pitch=target_pitch,
+                        dist=int(round(surface_dist_km)), pitch=target_pitch,
                     )
-                alerts.append((dive_msg, FOCUS + 10, 'planet:glide_window'))
-            elif (not self._in_dive_corridor and slope_deg is not None and slope_deg > DIVE_SLOPE_HOLD_MAX_DEG
-                  and alt_m is not None and 30_000.0 <= alt_m <= 250_000.0
+                alerts.append((dive_msg, DIVE_WINDOW_PRIORITY, 'planet:glide_window'))
+            elif (not self._in_dive_corridor
+                  and not self._descent_committed
+                  and (pitch_deg is None or pitch_deg > DIVE_OVERHEAD_SUPPRESS_PITCH_DEG)
+                  and geom is not None and geom.in_oc_band
+                  and not geom.target_occluded and geom.ship_dive_deg > DIVE_SLOPE_HOLD_MAX_DEG
+                  and alt_m is not None and alt_m >= 30_000.0
                   and (now - self._last_overhead_warn_at) >= 15.0):
                 self._last_overhead_warn_at = now
                 alerts.append((
@@ -562,16 +907,37 @@ class PlanetaryFlightMonitor:
                     WARNING,
                     'planet:overhead',
                 ))
-            elif (not self._in_dive_corridor and verbosity != 'quiet'
+            elif (not active_dive_guidance and not self._dive_prep_announced
+                  and geom is not None and geom.in_oc_band and not geom.target_occluded
+                  and alt_m is not None and alt_m >= OC_MIN_DIVE_ALT_M
+                  and geom.ship_dive_deg >= DIVE_PREP_SHIP_MIN_DEG
+                  and geom.surface_glide_deg >= DIVE_PREP_SURFACE_MIN_DEG
+                  and (geom.ship_dive_deg < DIVE_SLOPE_ENTER_MIN_DEG
+                       or geom.surface_glide_deg < DIVE_SURFACE_ENTER_MIN_DEG)
+                  and compass_in_front is not False):
+                self._dive_prep_announced = True
+                for dm in OC_APPROACH_MILESTONES_KM:
+                    if dm >= surface_dist_km:
+                        self._oc_dist_milestones_hit.add(dm)
+                alerts.append((
+                    pick(
+                        '곧 하강 구간, 감속 준비, 수평 유지',
+                        'Approaching descent corridor, prepare to slow down, hold level',
+                    ),
+                    FOCUS,
+                    'planet:glide_prep',
+                ))
+            elif (not active_dive_guidance and verbosity != 'quiet'
                   and alt_m is not None and alt_m >= 30_000.0
-                  and target_dist_km is not None and prev_dist_km is not None
-                  and target_dist_km < prev_dist_km and compass_in_front is not False):
+                  and surface_dist_km is not None and prev_dist_km is not None
+                  and surface_dist_km < prev_dist_km and compass_in_front is not False):
                 for dm in reversed(OC_APPROACH_MILESTONES_KM):
-                    if dm not in self._oc_dist_milestones_hit and prev_dist_km > dm >= target_dist_km:
+                    if dm not in self._oc_dist_milestones_hit and prev_dist_km > dm >= surface_dist_km:
                         for passed in OC_APPROACH_MILESTONES_KM:
                             if passed >= dm:
                                 self._oc_dist_milestones_hit.add(passed)
-                        if slope_deg is not None and slope_deg >= 24.0:
+                        if (geom is not None and not geom.target_occluded
+                                and geom.ship_dive_deg >= 24.0):
                             alerts.append((
                                 t(
                                     '목표 {dist}킬로미터, 곧 하강 구간입니다, 수평 유지',
@@ -592,8 +958,31 @@ class PlanetaryFlightMonitor:
                                 'planet:oc_dist',
                             ))
                         break
+
+            # DRP overspeed guard before dropping out of Orbital Cruise
+            sc_speed_kms = parse_speed_kms(getattr(hud_snap, 'speed_text', None)) if hud_snap is not None else None
+            if (sc_speed_kms is not None and alt_m is not None
+                    and 0.0 < alt_m <= DRP_OVERSPEED_MAX_ALT_M
+                    and pitch_deg is not None and pitch_deg <= -10.0
+                    and sc_speed_kms > drp_overspeed_limit_kms(alt_m)
+                    and (now - self._last_drp_overspeed_at) >= 8.0):
+                self._last_drp_overspeed_at = now
+                alerts.append((
+                    pick(
+                        '하강 과속, 스로틀을 줄이세요',
+                        'Descent too fast, reduce throttle',
+                    ),
+                    CRITICAL,
+                    'planet:drp_overspeed',
+                ))
         else:
+            free_surface_descent = False
+            self._free_descent_announced = False
+            self._oc_alt_milestones_hit.clear()
             self._in_dive_corridor = False
+            self._descent_committed = False
+            self._committed_dive_pitch_deg = None
+            self._dive_prep_announced = False
 
         # 4. Pitch guards during Orbital Cruise & Glide
         if (supercruise or glide_mode) and pitch_deg is not None:
@@ -635,116 +1024,202 @@ class PlanetaryFlightMonitor:
                     break
 
         if prev_glide is True and not glide_mode and not supercruise:
-            dist_txt = _fmt_dist(target_dist_km)
-            if target_dist_km is None or target_dist_km <= 30.0:
-                if dist_txt:
-                    msg = t(
-                        '글라이드 완료, 목표 거리 {dist}, X로 정지 후 7.5킬로미터 이내에서 도킹을 요청하세요. '
-                        '허가 전에는 패드 위로 내려가지 마세요',
-                        'Glide complete, target distance {dist}, press X to stop and request docking within '
-                        '7.5 kilometers. Do not descend over pads before clearance',
-                        dist=dist_txt,
-                    )
-                else:
-                    msg = pick(
-                        '글라이드 완료, X로 정지 후 7.5킬로미터 이내에서 도킹을 요청하세요. '
-                        '허가 전에는 패드 위로 내려가지 마세요',
-                        'Glide complete, press X to stop and request docking within 7.5 kilometers. '
-                        'Do not descend over pads before clearance',
-                    )
-                alerts.append((msg, FOCUS + 10, 'planet:glide_complete'))
-            else:
+            if is_free_surface_target:
                 alerts.append((
-                    t(
-                        '글라이드 종료, 목표까지 아직 {dist} 남았습니다',
-                        'Glide ended early, {dist} remaining to target',
-                        dist=dist_txt,
-                    ),
-                    WARNING,
-                    'planet:glide_early_end',
+                    self._format_free_glide_complete(alt_m, bindings),
+                    FOCUS + 10,
+                    'planet:glide_complete',
                 ))
+            else:
+                dist_txt = _fmt_dist(surface_dist_km)
+                if surface_dist_km is None or surface_dist_km <= 30.0:
+                    if dist_txt:
+                        msg = t(
+                            '글라이드 완료, 목표 거리 {dist}, X로 정지 후 7.5킬로미터 이내에서 도킹을 요청하세요. '
+                            '허가 전에는 패드 위로 내려가지 마세요',
+                            'Glide complete, target distance {dist}, press X to stop and request docking within '
+                            '7.5 kilometers. Do not descend over pads before clearance',
+                            dist=dist_txt,
+                        )
+                    else:
+                        msg = pick(
+                            '글라이드 완료, X로 정지 후 7.5킬로미터 이내에서 도킹을 요청하세요. '
+                            '허가 전에는 패드 위로 내려가지 마세요',
+                            'Glide complete, press X to stop and request docking within 7.5 kilometers. '
+                            'Do not descend over pads before clearance',
+                        )
+                    alerts.append((msg, FOCUS + 10, 'planet:glide_complete'))
+                else:
+                    alerts.append((
+                        t(
+                            '글라이드 종료, 목표까지 아직 {dist} 남았습니다',
+                            'Glide ended early, {dist} remaining to target',
+                            dist=dist_txt,
+                        ),
+                        WARNING,
+                        'planet:glide_early_end',
+                    ))
 
         # 6. Normal-space low-altitude ground collision warning, excessive descent rate, & GPWS callouts
-        rod_danger = bool(
-            orbital_active
-            and getattr(orbital_snap, 'rate_of_descent_shown', False)
-            and getattr(orbital_snap, 'rate_of_descent_danger', False)
-        )
-        if rod_danger:
-            if prev_alt is not None and alt_m is not None and alt_m > prev_alt:
-                rod_danger = False
-            elif self._observed_descent_mps is not None and self._observed_descent_mps < 8.0:
-                rod_danger = False
-            elif (self._observed_descent_mps is None
-                  and self._alt_ref_m is not None
-                  and alt_m is not None
-                  and alt_m >= self._alt_ref_m - 1.0):
-                rod_danger = False
-            elif (pitch_deg is not None and pitch_deg >= 15.0
-                  and (self._observed_descent_mps is None or self._observed_descent_mps < 15.0)):
-                rod_danger = False
-        if not supercruise and not glide_mode and rod_danger and (now - self._last_rod_warn_at) >= 4.5:
-            self._last_rod_warn_at = now
-            if is_inverted:
-                rod_msg = t(
-                    '하강 속도가 너무 빠릅니다, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 R 키로 수직 상승 감속하세요',
-                    'Excessive descent rate, ship inverted, roll {side} upright first, then hold R for upward vertical thrusters',
-                    side=roll_upright_side,
-                )
-            else:
-                rod_msg = pick(
-                    '하강 속도가 너무 빠릅니다, R 키로 수직 상승 감속하세요',
-                    'Excessive descent rate, hold R for upward vertical thrusters',
-                )
-            alerts.append((rod_msg, CRITICAL, 'planet:rate_of_descent'))
+        pullup_emitted = False
+        if not supercruise and not glide_mode:
+            descending_now = not (prev_alt is not None and alt_m is not None and alt_m > prev_alt)
+            obs_down = (
+                self._observed_descent_mps
+                if (descending_now and self._observed_descent_mps is not None and self._observed_descent_mps > 0.0)
+                else None
+            )
+            obs_down_capped = (
+                min(obs_down, speed_ms + 5.0)
+                if (obs_down is not None and speed_ms is not None)
+                else obs_down
+            )
+            kinematic_down = (
+                speed_ms * math.sin(math.radians(-pitch_deg))
+                if (pitch_deg is not None and pitch_deg <= -10.0 and speed_ms is not None and speed_ms >= 35.0)
+                else None
+            )
+            sink_mps = max((v for v in (obs_down_capped, kinematic_down) if v is not None), default=None)
 
-        if not supercruise and not glide_mode and not altitude_from_mean_radius and alt_m is not None:
-            if (alt_m <= 350.0 and pitch_deg is not None and pitch_deg <= -10.0
-                    and speed_ms is not None and speed_ms >= 35.0
-                    and (now - self._last_pullup_warn_at) >= 5.0):
-                self._last_pullup_warn_at = now
+            if not altitude_from_mean_radius and alt_m is not None:
+                pullup_alt_limit_m = max(350.0, min(1500.0, (sink_mps or 0.0) * 6.5))
+                if (alt_m <= pullup_alt_limit_m and pitch_deg is not None and pitch_deg <= -10.0
+                        and speed_ms is not None and speed_ms >= 35.0
+                        and (now - self._last_pullup_warn_at) >= 5.0):
+                    self._last_pullup_warn_at = now
+                    pullup_emitted = True
+                    steep_fwd_dive = bool(
+                        pitch_deg <= -30.0
+                        and (speed_ms >= 100.0 or (throttle_desired is not None and throttle_desired >= 0.25))
+                    )
+                    if steep_fwd_dive:
+                        stop_key = format_bound_action(bindings, 'SetSpeedZero') if bindings is not None else 'X'
+                        if stop_key:
+                            pullup_action_ko = f'{stop_key} 키로 감속하고 기수를 올리세요'
+                            pullup_action_en = f'press {stop_key} to slow down and pull up'
+                        else:
+                            pullup_action_ko = '감속하고 기수를 올리세요'
+                            pullup_action_en = 'slow down and pull up'
+                    else:
+                        pullup_action_ko = '기수를 올리세요'
+                        pullup_action_en = 'pull up'
+                    if is_inverted:
+                        pullup_msg = t(
+                            '저고도 하강 주의! 고도 {alt}미터, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 {action}',
+                            'Low altitude descent warning! Altitude {alt} meters, ship inverted, roll {side} upright first, then {action}',
+                            alt=max(0, int(round(alt_m))),
+                            side=roll_upright_side,
+                            action=pick(pullup_action_ko, pullup_action_en),
+                        )
+                    else:
+                        pullup_msg = t(
+                            '저고도 하강 주의! 고도 {alt}미터, {action}',
+                            'Low altitude descent warning! Altitude {alt} meters, {action}',
+                            alt=max(0, int(round(alt_m))),
+                            action=pick(pullup_action_ko, pullup_action_en),
+                        )
+                    alerts.append((pullup_msg, CRITICAL, 'planet:pull_up'))
+                elif prev_alt is not None and alt_m < prev_alt and verbosity != 'quiet':
+                    thresholds = GPWS_LANDING_THRESHOLDS_M if (landing_gear or lg_shown_eff) else GPWS_CRUISE_THRESHOLDS_M
+                    min_gap = 0.6 if alt_m <= 25.0 else 1.0
+                    if (now - self._last_gpws_at) >= min_gap:
+                        for th in reversed(thresholds):
+                            if prev_alt > th >= alt_m and th != self._last_gpws_threshold:
+                                self._last_gpws_at = now
+                                self._last_gpws_threshold = th
+                                alerts.append((
+                                    t('고도 {alt}미터', 'Altitude {alt} meters', alt=int(th)),
+                                    FOCUS if th <= 50.0 else INFO,
+                                    'planet:gpws',
+                                ))
+                                break
+                elif prev_alt is not None and alt_m > prev_alt + 15.0:
+                    self._last_gpws_threshold = None
+
+            rod_hud_danger = bool(
+                orbital_full
+                and getattr(orbital_snap, 'rate_of_descent_shown', False)
+                and getattr(orbital_snap, 'rate_of_descent_danger', False)
+            )
+            if rod_hud_danger:
+                if prev_alt is not None and alt_m is not None and alt_m > prev_alt:
+                    rod_hud_danger = False
+                elif self._observed_descent_mps is not None and self._observed_descent_mps < 8.0:
+                    rod_hud_danger = False
+                elif (self._observed_descent_mps is None
+                      and self._alt_ref_m is not None
+                      and alt_m is not None
+                      and alt_m >= self._alt_ref_m - 1.0):
+                    rod_hud_danger = False
+                elif (pitch_deg is not None and pitch_deg >= 15.0
+                      and (self._observed_descent_mps is None or self._observed_descent_mps < 15.0)):
+                    rod_hud_danger = False
+            rod_phys_danger = bool(
+                not altitude_from_mean_radius
+                and alt_m is not None
+                and obs_down_capped is not None
+                and obs_down_capped >= 35.0
+                and alt_m <= max(250.0, min(1000.0, obs_down_capped * 7.0))
+            )
+            if (rod_hud_danger or rod_phys_danger) and not pullup_emitted and (now - self._last_rod_warn_at) >= 4.5:
+                self._last_rod_warn_at = now
+                if pitch_deg is not None and pitch_deg <= -30.0:
+                    stop_key = format_bound_action(bindings, 'SetSpeedZero') if bindings is not None else 'X'
+                    if stop_key:
+                        rod_action_ko = f'{stop_key} 키로 감속하고 기수를 올리세요'
+                        rod_action_en = f'press {stop_key} to slow down and pull up'
+                    else:
+                        rod_action_ko = '감속하고 기수를 올리세요'
+                        rod_action_en = 'slow down and pull up'
+                else:
+                    up_key = format_bound_action(bindings, 'UpThrustButton') if bindings is not None else 'R'
+                    if up_key:
+                        rod_action_ko = f'{up_key} 키로 수직 상승 감속하세요'
+                        rod_action_en = f'hold {up_key} for upward vertical thrusters'
+                    else:
+                        rod_action_ko = '수직 상승 스러스터로 감속하세요'
+                        rod_action_en = 'use upward vertical thrusters to slow descent'
                 if is_inverted:
-                    pullup_msg = t(
-                        '저고도 하강 주의! 고도 {alt}미터, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 기수를 올리세요',
-                        'Low altitude descent warning! Altitude {alt} meters, ship inverted, roll {side} upright first, then pull up',
-                        alt=max(0, int(round(alt_m))), side=roll_upright_side,
+                    rod_msg = t(
+                        '하강 속도가 너무 빠릅니다, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 {action}',
+                        'Excessive descent rate, ship inverted, roll {side} upright first, then {action}',
+                        side=roll_upright_side,
+                        action=pick(rod_action_ko, rod_action_en),
                     )
                 else:
-                    pullup_msg = t(
-                        '저고도 하강 주의! 고도 {alt}미터, 기수를 올리세요',
-                        'Low altitude descent warning! Altitude {alt} meters, pull up',
-                        alt=max(0, int(round(alt_m))),
+                    rod_msg = t(
+                        '하강 속도가 너무 빠릅니다, {action}',
+                        'Excessive descent rate, {action}',
+                        action=pick(rod_action_ko, rod_action_en),
                     )
-                alerts.append((pullup_msg, CRITICAL, 'planet:pull_up'))
-            elif prev_alt is not None and alt_m < prev_alt and verbosity != 'quiet':
-                thresholds = GPWS_LANDING_THRESHOLDS_M if (landing_gear or lg_shown) else GPWS_CRUISE_THRESHOLDS_M
-                min_gap = 0.6 if alt_m <= 25.0 else 1.0
-                if (now - self._last_gpws_at) >= min_gap:
-                    for th in reversed(thresholds):
-                        if prev_alt > th >= alt_m and th != self._last_gpws_threshold:
-                            self._last_gpws_at = now
-                            self._last_gpws_threshold = th
-                            alerts.append((
-                                t('고도 {alt}미터', 'Altitude {alt} meters', alt=int(th)),
-                                FOCUS if th <= 50.0 else INFO,
-                                'planet:gpws',
-                            ))
-                            break
-            elif prev_alt is not None and alt_m > prev_alt + 15.0:
-                self._last_gpws_threshold = None
+                alerts.append((rod_msg, CRITICAL, 'planet:rate_of_descent'))
 
-        lg_eff_state = (1 if (suitable and lg_locked and lg_state == 0) else lg_state) if lg_shown else None
         if not supercruise and not glide_mode and lg_eff_state != 5:
-            if landing_gear or (not lg_shown and not altitude_from_mean_radius and alt_m is not None and alt_m > 75.0):
+            surface_landing_confirmed = bool(
+                orbital_active
+                or lg_shown_eff
+                or (
+                    planet_radius_m is not None
+                    and planet_radius_m > 0.0
+                    and alt_m is not None
+                    and (alt_m > 0.0 or (prev_alt is not None and prev_alt > 0.0))
+                )
+            )
+            if landing_gear or (not lg_shown_eff and not altitude_from_mean_radius and alt_m is not None and alt_m > 75.0):
                 self._gear_warn_armed = True
             else:
-                low_gear_alt = not altitude_from_mean_radius and alt_m is not None and alt_m <= 50.0
-                climbing_out = (not lg_shown) and (
+                low_gear_alt = (
+                    surface_landing_confirmed
+                    and not altitude_from_mean_radius
+                    and alt_m is not None
+                    and alt_m <= 50.0
+                )
+                climbing_out = (not lg_shown_eff) and (
                     (pitch_deg is not None and pitch_deg >= 15.0)
                     or (self._observed_descent_mps is not None and self._observed_descent_mps <= -3.0)
                     or (prev_alt is not None and alt_m is not None and alt_m > prev_alt + 2.0)
                 )
-                if (lg_shown or (low_gear_alt and not climbing_out)) and (
+                if (lg_shown_eff or (low_gear_alt and not climbing_out)) and (
                     (self._gear_warn_armed and (now - self._last_gear_warn_at) >= 4.0)
                     or (now - self._last_gear_warn_at) >= 12.0
                 ):
@@ -766,7 +1241,7 @@ class PlanetaryFlightMonitor:
                     alerts.append((gear_msg, WARNING, 'planet:landing_gear'))
 
         # 7. Manual surface landingGuide transitions + flat-terrain chime
-        if lg_shown:
+        if orbital_full and lg_shown:
             if not suitable:
                 self._prev_suitable = False
             elif not self._prev_suitable and (now - self._last_terrain_chime_at) >= 2.5:
@@ -786,7 +1261,7 @@ class PlanetaryFlightMonitor:
                     fb_prio = WARNING
                 else:
                     fb_prio = FOCUS
-                if lg_feedback != self._prev_lg_feedback or not self._prev_lg_shown:
+                if lg_feedback.casefold() != (self._prev_lg_feedback or '').casefold() or not self._prev_lg_shown:
                     if cooldown_ok or fb_prio >= WARNING:
                         if verbosity != 'quiet' or fb_prio >= WARNING:
                             self._last_lg_announce_at = now
@@ -840,6 +1315,18 @@ class PlanetaryFlightMonitor:
                     self._prev_lg_feedback = None
 
             if not supercruise and not glide_mode:
+                if (eff_state == 3
+                        and pitch_deg is not None and roll_deg is not None
+                        and (abs(pitch_deg) >= 12.0 or abs(roll_deg) >= 12.0)
+                        and alt_m is not None and not altitude_from_mean_radius and alt_m <= 60.0
+                        and verbosity != 'quiet'
+                        and (now - self._last_level_hint_at) >= 12.0):
+                    self._last_level_hint_at = now
+                    alerts.append((
+                        pick('착륙 전 기체 수평을 먼저 맞추세요', 'Level ship pitch and roll before landing'),
+                        FOCUS,
+                        'planet:landing_level_hint',
+                    ))
                 if lg_locked or eff_state in (1, 5):
                     self._last_lock_cue_kind = None
                 elif eff_state in (0, 2):
@@ -899,7 +1386,7 @@ class PlanetaryFlightMonitor:
                         )
                     )
                     alerts.append((thr_msg, WARNING, 'planet:residual_throttle'))
-        elif orbital_active:
+        elif orbital_full:
             self._prev_lg_shown = False
             self._prev_lg_state = None
             self._prev_lg_feedback = None
@@ -907,9 +1394,32 @@ class PlanetaryFlightMonitor:
             self._last_lock_cue_kind = None
 
         self._prev_alt_m = alt_m
-        self._prev_target_dist_km = target_dist_km
+        self._prev_target_dist_km = surface_dist_km
         self._prev_mass_locked = mass_locked
         self._prev_supercruise = supercruise
         self._prev_glide = glide_mode
 
-        return PlanetaryCueResult(alerts=tuple(alerts), terrain_ready_chime=terrain_chime, hold_level=hold_level)
+        if glide_mode:
+            target_pitch_deg = -30.0
+            pitch_band: tuple[float, float] | None = GLIDE_SAFE_PITCH_BAND
+        elif supercruise and (self._in_dive_corridor or self._descent_committed):
+            target_pitch_deg = (
+                self._committed_dive_pitch_deg
+                if self._committed_dive_pitch_deg is not None
+                else -35.0
+            )
+            pitch_band = None
+        elif free_surface_descent:
+            target_pitch_deg = FREE_DESCENT_TARGET_PITCH_DEG
+            pitch_band = FREE_DESCENT_PITCH_BAND
+        else:
+            target_pitch_deg = 0.0
+            pitch_band = None
+
+        return PlanetaryCueResult(
+            alerts=tuple(alerts),
+            terrain_ready_chime=terrain_chime,
+            hold_level=hold_level,
+            target_pitch_deg=target_pitch_deg,
+            pitch_band=pitch_band,
+        )

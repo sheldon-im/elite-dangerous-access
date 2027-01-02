@@ -17,6 +17,7 @@ from .eddn_schemas import is_finite_star_pos
 from .i18n import is_korean, pick
 from .official_data import OfficialOrigin
 from .protocol import Observation, SemanticState
+from .state_catalog_body import apply_journal_location_body, apply_status_location_body
 from .state_catalog_helpers import (
     _canonical_digest,
     _flags,
@@ -32,6 +33,7 @@ from .state_catalog_helpers import (
 CONTEXTS = frozenset({'general', 'menu', 'ship', 'fighter', 'srv', 'on_foot'})
 VEHICLES = ('ship', 'fighter', 'srv')
 SHIPS = ('ship', 'fighter')
+_UNSET = object()
 
 
 @dataclass(frozen=True)
@@ -109,6 +111,7 @@ _DEFS = [
     StateDefinition('position.longitude', '경도', 'Longitude', '도', 'degrees'),
     StateDefinition('position.altitude', '고도', 'Altitude', '미터', 'm'),
     StateDefinition('position.altitude_mean_radius', '평균 반지름 기준 고도', 'Altitude from mean radius'),
+    StateDefinition('position.planet_radius', '행성 반지름', 'Planet radius', '미터', 'm'),
     StateDefinition('position.gravity', '중력', 'Gravity', 'G', 'G'),
     StateDefinition('location.system', '성계', 'System', policy='journal_transition_ttl'),
     StateDefinition('location.star_pos', '성계 좌표', 'System Coordinates', policy='journal_transition_ttl'),
@@ -280,6 +283,7 @@ _STATUS_POSITION_FIELDS: tuple[tuple[str, str, float | None, float | None], ...]
     ('position.latitude', 'Latitude', -90, 90),
     ('position.longitude', 'Longitude', -180, 180),
     ('position.altitude', 'Altitude', None, None),
+    ('position.planet_radius', 'PlanetRadius', 1.0, None),
     ('position.gravity', 'Gravity', 0, None),
 )
 _VEHICLE_CONTEXT_BITS: tuple[tuple[int, str], ...] = (
@@ -328,14 +332,14 @@ class StateCatalog:
     def _put(self, key, value, obs, *, context=None, policy='snapshot_ttl', reason=None,
              generation=None, origin: OfficialOrigin | None = None,
              _source_time: str | None = None, _received: str | None = None,
-             _expires: str | None = None, _receipt_basis: str | None = None):
+             _expires: str | None | object = _UNSET, _receipt_basis: str | None = None):
         source_time = _source_time if _source_time is not None else (
             obs.payload['timestamp'] if obs.source in {'status', 'journal'} else obs.observed_at
         )
         received = _received if _received is not None else (
             origin.read_completed_at if origin is not None else obs.observed_at
         )
-        if _expires is not None:
+        if _expires is not _UNSET:
             expires = _expires
         else:
             earliest = min(self._source_local_time(obs.source, source_time), _parse_ts(received), _parse_ts(obs.observed_at))
@@ -420,7 +424,7 @@ class StateCatalog:
         for key, field in _STATUS_SUIT_FIELDS:
             value = _number(data.get(field), 0, 1)
             put(key, value * 100 if value is not None else None)
-        put('location.body', _text(data.get('BodyName')))
+        apply_status_location_body(self._values, data, source_time, put)
         destination = data.get('Destination')
         put('navigation.destination', (_text(destination.get('Name_Localised')) or _text(destination.get('Name'))) if isinstance(destination, dict) else None)
         position_valid = flags is not None and bool(flags & (1 << 21))
@@ -595,6 +599,9 @@ class StateCatalog:
             sender = _text(data.get('From_Localised')) or _text(data.get('From'))
             if msg:
                 updates = {'comms.last_message': f'{sender}: {msg}' if sender else msg}
+        journal_context = apply_journal_location_body(
+            self._values, event, data, updates, journal_context,
+        )
         if updates:
             source_time = data['timestamp']
             received = origin.read_completed_at if origin is not None else obs.observed_at
@@ -602,10 +609,20 @@ class StateCatalog:
             expires = _stamp(earliest + timedelta(seconds=self.max_age_seconds))
             receipt_basis = self._official_receipt_basis if origin is not None else 'legacy_ingress_only'
             for key, value in updates.items():
-                self._put(key, value, obs, context=journal_context, policy='journal_transition_ttl',
-                          reason='explicit_transition_unavailable' if value is None else None, origin=origin,
-                          _source_time=source_time, _received=received,
-                          _expires=expires, _receipt_basis=receipt_basis)
+                durable_body = (key == 'location.body' and value is not None)
+                self._put(
+                    key,
+                    value,
+                    obs,
+                    context=journal_context,
+                    policy='journal_state' if durable_body else 'journal_transition_ttl',
+                    reason='explicit_transition_unavailable' if value is None else None,
+                    origin=origin,
+                    _source_time=source_time,
+                    _received=received,
+                    _expires=None if durable_body else expires,
+                    _receipt_basis=receipt_basis,
+                )
             self.revision += 1
         return bool(updates)
 

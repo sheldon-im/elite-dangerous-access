@@ -7,6 +7,7 @@ import threading
 import time
 
 from ..accessibility import FOCUS
+from ..celestial_safety import VALID_AUDIO_MODES, VALID_DETOUR_POLICIES, VALID_GUARD_MODES
 from ..combat_audio import CombatAudioEngine
 from ..compass_align_assist import CAPTURE_CONE_DEG, CompassAlignAssist
 from ..destination import _read_status_destination
@@ -17,6 +18,8 @@ from ..enhanced_beacon import (
 )
 from ..environment import bindings_unchanged, read_bindings
 from ..i18n import pick, t
+from ..launcher_settings import load_launcher_settings, save_launcher_settings
+from ..post_jump_avoidance import VALID_POST_JUMP_BEHAVIORS, normalize_post_jump_behavior
 from ..spatial_beacon import SpatialCompassBeacon
 from ..star_avoidance import format_star_evasion_callout
 from ..stick_input import SteeringSticks
@@ -120,6 +123,21 @@ class AssistsMixin:
             return flight_fn()
         return obs.gate.human_input_state()
 
+    def _flight_steering_probe(self) -> tuple[bool, int]:
+        """Combine ``_flight_input_probe`` (preserving Ctrl/Alt/NVDA immunity) + ``SteeringSticks.state()``."""
+        held, last_ns = self._flight_input_probe()
+        bindings, sticks = getattr(self, '_steering_sticks', (None, None))
+        if sticks is None or bindings is not self.bindings:
+            executable = (getattr(self, 'install', None) or {}).get('executable')
+            sticks = SteeringSticks.from_bindings(
+                self.bindings,
+                Path(executable).parent if isinstance(executable, str) else None,
+                clock_ns=self.input_observer.gate.clock_ns if self.input_observer is not None else time.perf_counter_ns,
+            )
+            self._steering_sticks = (self.bindings, sticks)
+        stick_held, stick_ns = sticks.state()
+        return held or stick_held, max(last_ns, stick_ns)
+
     def _on_escape_aligned(self) -> None:
         # Runs on CompassAlignAssist worker thread; enqueue for main-thread poll().
         if self.stop.is_set() or not self._escape_align_active:
@@ -160,14 +178,109 @@ class AssistsMixin:
 
     def _toggle_post_jump_avoidance(self) -> bool:
         self._post_jump_avoidance_enabled = not self._post_jump_avoidance_enabled
+        seamless = bool(getattr(self, '_seamless_post_jump_beacon', True))
+        self._post_jump_behavior = (
+            ('dethrottle_only' if seamless else 'dethrottle_and_turn')
+            if self._post_jump_avoidance_enabled
+            else 'off'
+        )
         if self.post_jump_avoidance is not None:
-            self.post_jump_avoidance.set_enabled(self._post_jump_avoidance_enabled)
+            if hasattr(self.post_jump_avoidance, 'set_behavior'):
+                self.post_jump_avoidance.set_behavior(self._post_jump_behavior)
+            else:
+                self.post_jump_avoidance.set_enabled(self._post_jump_avoidance_enabled)
             self.state['post_jump_avoidance'] = self.post_jump_avoidance.status()
         if self.controller is not None and getattr(self.controller, '_ship_feedback', None) is not None:
             self.controller._ship_feedback.post_jump_avoidance_enabled = self._post_jump_avoidance_enabled
         self._last_dashboard_sync_key = None
-        self.record('system', 'post_jump_avoidance_toggled', {'enabled': self._post_jump_avoidance_enabled})
+        self.record('system', 'post_jump_avoidance_toggled', {
+            'enabled': self._post_jump_avoidance_enabled,
+            'behavior': self._post_jump_behavior,
+        })
         return self._post_jump_avoidance_enabled
+
+    def _get_celestial_settings(self) -> dict[str, str]:
+        pja_beh = normalize_post_jump_behavior(
+            getattr(self, '_post_jump_behavior', None),
+            enabled=bool(getattr(self, '_post_jump_avoidance_enabled', True)),
+            seamless_dethrottle_only=bool(getattr(self, '_seamless_post_jump_beacon', True)),
+        )
+        guard_mode = getattr(self, '_celestial_guard_mode', 'balanced')
+        if guard_mode not in VALID_GUARD_MODES:
+            guard_mode = 'balanced'
+        detour_policy = getattr(self, '_beacon_detour_policy', 'auto')
+        if detour_policy not in VALID_DETOUR_POLICIES:
+            detour_policy = 'auto'
+        audio_mode = getattr(self, '_celestial_audio_mode', None)
+        if audio_mode not in VALID_AUDIO_MODES:
+            audio_mode = 'auto' if bool(getattr(self, '_proximity_audio_enabled', True)) else 'off'
+        return {
+            'celestial_guard_mode': guard_mode,
+            'post_jump_behavior': pja_beh,
+            'beacon_detour_policy': detour_policy,
+            'celestial_audio_mode': audio_mode,
+        }
+
+    def _cycle_celestial_setting(self, axis_key: str) -> str:
+        cur = self._get_celestial_settings()
+        cycles: dict[str, tuple[str, ...]] = {
+            'celestial_guard_mode': VALID_GUARD_MODES,
+            'post_jump_behavior': VALID_POST_JUMP_BEHAVIORS,
+            'beacon_detour_policy': VALID_DETOUR_POLICIES,
+            'celestial_audio_mode': VALID_AUDIO_MODES,
+        }
+        options = cycles.get(axis_key)
+        if not options:
+            return ''
+        cur_val = cur.get(axis_key, options[0])
+        idx = options.index(cur_val) if cur_val in options else -1
+        new_val = options[(idx + 1) % len(options)]
+
+        if axis_key == 'celestial_guard_mode':
+            self._celestial_guard_mode = new_val
+        elif axis_key == 'post_jump_behavior':
+            self._post_jump_behavior = new_val
+            self._post_jump_avoidance_enabled = (new_val != 'off')
+            self._seamless_post_jump_beacon = (new_val == 'dethrottle_only')
+            if self.post_jump_avoidance is not None:
+                if hasattr(self.post_jump_avoidance, 'set_behavior'):
+                    self.post_jump_avoidance.set_behavior(new_val)
+                else:
+                    self.post_jump_avoidance.set_enabled(self._post_jump_avoidance_enabled)
+                    self.post_jump_avoidance.set_seamless_dethrottle_only(self._seamless_post_jump_beacon)
+                self.state['post_jump_avoidance'] = self.post_jump_avoidance.status()
+            if self.controller is not None and getattr(self.controller, '_ship_feedback', None) is not None:
+                self.controller._ship_feedback.post_jump_avoidance_enabled = self._post_jump_avoidance_enabled
+                self.controller._ship_feedback.seamless_post_jump_beacon = self._seamless_post_jump_beacon
+        elif axis_key == 'beacon_detour_policy':
+            self._beacon_detour_policy = new_val
+        elif axis_key == 'celestial_audio_mode':
+            self._celestial_audio_mode = new_val
+            self._proximity_audio_enabled = (new_val != 'off')
+            if self.proximity_beacon is not None:
+                self.proximity_beacon.set_enabled(self._proximity_audio_enabled)
+                if hasattr(self.proximity_beacon, 'set_celestial_audio_mode'):
+                    self.proximity_beacon.set_celestial_audio_mode(new_val)
+            collider_snd = getattr(self, 'collider_soundscape', None)
+            if collider_snd is not None:
+                collider_snd.set_enabled(self._proximity_audio_enabled)
+
+        self._last_dashboard_sync_key = None
+        proj = getattr(self, 'project', None)
+        if isinstance(proj, Path) and (proj / 'runtime').is_dir():
+            try:
+                loaded = load_launcher_settings(proj).to_dict()
+                loaded[axis_key] = new_val
+                if axis_key == 'post_jump_behavior':
+                    loaded['post_jump_avoidance_enabled'] = (new_val != 'off')
+                    loaded['seamless_post_jump_beacon'] = (new_val == 'dethrottle_only')
+                elif axis_key == 'celestial_audio_mode':
+                    loaded['proximity_audio_enabled'] = (new_val != 'off')
+                save_launcher_settings(proj, loaded)
+            except OSError:
+                pass
+        self.record('system', 'celestial_setting_cycled', {'axis': axis_key, 'value': new_val})
+        return new_val
 
     def _on_post_jump_complete(self, outcome: str) -> None:
         # Runs on PostJumpAvoidanceAssist worker thread; enqueue for main-thread poll().

@@ -17,6 +17,7 @@ from native.core.build_profiles import (
     compute_content_sha256,
     load_build_profile,
     resolve_cargo_bay_offsets,
+    resolve_cockpit_hud_offsets,
     resolve_location_targeting_offsets,
     validate_profile_dict,
 )
@@ -166,7 +167,13 @@ def _build_ship_session(
     struct.pack_into('<Q', lt_raw, 0x20, 0x0D0014E25FFE4B78)
     struct.pack_into('<d', lt_raw, 0xD0, 12345.0)
     struct.pack_into('<i', lt_raw, 0x17C, 4242)
-    struct.pack_into('<I', lt_raw, 0x184, 8)
+    lts_off = resolve_location_targeting_offsets(build_id)
+    lt_type_off = lts_off.lt_type_off if lts_off is not None else 0x188
+    if lt_type_off != 0x184:
+        struct.pack_into('<I', lt_raw, 0x184, 1)  # poison stale 4.4.2.1 slot
+    if lt_type_off != 0x188:
+        struct.pack_into('<I', lt_raw, 0x188, 1)  # poison stale 4.5.0.2 slot
+    struct.pack_into('<I', lt_raw, lt_type_off, 8)
     sess.put_heap(lt_addr, lt_raw)
 
     # Minimal CockpitHUD matching lts_sub
@@ -175,9 +182,15 @@ def _build_ship_session(
     cd_buf = bytearray(0x2000)
     struct.pack_into('<Q', cd_buf, 0x48, 0x2000)
     hud_off = 0x100
+    hud_offsets = resolve_cockpit_hud_offsets(build_id)
+    lts_ptr_off = hud_offsets.lts_ptr_off if hud_offsets is not None else 0x270
+    compass_mode_off = hud_offsets.compass_mode_off if hud_offsets is not None else 0x1084
     struct.pack_into('<Q', cd_buf, hud_off, MOD_BASE + _COCKPIT_HUD_VT_BY_BUILD[build_id])
-    struct.pack_into('<Q', cd_buf, hud_off + 0x270, lts_sub)
-    struct.pack_into('<i', cd_buf, hud_off + 0x1084, 8)
+    if lts_ptr_off != 0x270:
+        struct.pack_into('<Q', cd_buf, hud_off + 0x270, 0xFFFFFFFF)  # poison stale 4.4.2.1 slot
+        struct.pack_into('<i', cd_buf, hud_off + 0x1084, 1)
+    struct.pack_into('<Q', cd_buf, hud_off + lts_ptr_off, lts_sub)
+    struct.pack_into('<i', cd_buf, hud_off + compass_mode_off, 8)
     sess.put_module(cd_sp.pool_rva + cd_sp.slab_offset, struct.pack('<Q', cd_slab))
     sess.put_heap(cd_slab, cd_buf)
     return sess
@@ -244,6 +257,7 @@ class CargoAndLtsOffsetTests(unittest.TestCase):
                 map_buf_off=0x58 + 0x2F0,
                 locked_id_off=0x58 + 0x3AC,
                 read_size=0x440,
+                lt_type_off=0x188,
             ),
         )
         cb_leg = resolve_cargo_bay_offsets(BUILD_ED5A)
@@ -253,6 +267,7 @@ class CargoAndLtsOffsetTests(unittest.TestCase):
         self.assertEqual(cb_leg.vec_count_off, 0x3D8)
         self.assertEqual(lts_leg.map_count_off, 0x58 + 0x2C0)
         self.assertEqual(lts_leg.locked_id_off, 0x58 + 0x38C)
+        self.assertEqual(lts_leg.lt_type_off, 0x184)
 
         for unverified in (BUILD_ACF, BUILD_AB6, UNKNOWN_BUILD, '', None):
             with self.subTest(build=unverified):

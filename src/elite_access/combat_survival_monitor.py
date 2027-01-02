@@ -145,6 +145,7 @@ class CombatSurvivalMonitor:
         self._scoop_active: bool = False
         self._scoop_last_rate_text: str | None = None
         self._scoop_last_rate_num: float | None = None
+        self._latest_scoop_rate_num: float | None = None
         self._scoop_last_pace: float | None = None
         self._scoop_last_rate_at: float = -1e9
         self._scoop_heat_caution_at: float = -1e9
@@ -177,6 +178,7 @@ class CombatSurvivalMonitor:
         self._scoop_active = False
         self._scoop_last_rate_text = None
         self._scoop_last_rate_num = None
+        self._latest_scoop_rate_num = None
         self._scoop_last_pace = None
         self._scoop_last_rate_at = -1e9
         self._scoop_heat_caution_at = -1e9
@@ -204,6 +206,7 @@ class CombatSurvivalMonitor:
         now_mono: float | None = None,
         bindings: Any = None,
         suppress_reloading: bool = False,
+        suppress_scoop_heat_alerts: bool = False,
     ) -> list[tuple[str, int, str]]:
         """Process live snapshots and return ``(text, priority, key)`` alerts."""
         if docked:
@@ -227,7 +230,13 @@ class CombatSurvivalMonitor:
 
         if survival_snap is not None:
             self._update_interdiction(survival_snap, now=now, alerts=alerts)
-            self._update_fuel_scoop(survival_snap, now=now, verbosity=verbosity, alerts=alerts)
+            self._update_fuel_scoop(
+                survival_snap,
+                now=now,
+                verbosity=verbosity,
+                suppress_scoop_heat_alerts=suppress_scoop_heat_alerts,
+                alerts=alerts,
+            )
             self._update_notifications(survival_snap, now=now, alerts=alerts)
             self._update_hyperspace_info(survival_snap, now=now, verbosity=verbosity, alerts=alerts)
 
@@ -426,6 +435,7 @@ class CombatSurvivalMonitor:
         *,
         now: float,
         verbosity: str,
+        suppress_scoop_heat_alerts: bool = False,
         alerts: list[tuple[str, int, str]],
     ) -> None:
         active = bool(getattr(survival_snap, 'fuel_scoop_active', False))
@@ -434,37 +444,40 @@ class CombatSurvivalMonitor:
             return
 
         # 1. Live HUD scoop heat caution (>=68%) and critical (>=78%) warnings
-        heat_ratio = _extract_heat_ratio(
-            getattr(survival_snap, 'fuel_scoop_heat_value', None),
-            getattr(survival_snap, 'fuel_scoop_heat_text', None),
-        )
-        if heat_ratio is not None:
-            heat_pct = round(heat_ratio * 100.0)
-            if heat_ratio >= SCOOP_HEAT_CRITICAL_RATIO and (now - self._scoop_heat_critical_at) >= self._scoop_heat_cooldown_s:
-                self._scoop_heat_critical_at = now
-                self._scoop_heat_caution_at = now
-                alerts.append((
-                    t(
-                        '스쿠핑 열 위험 {pct}%, 즉시 항성에서 벗어나세요',
-                        'Fuel scoop heat critical {pct}%, pull away from the star immediately',
-                        pct=heat_pct,
-                    ),
-                    90, 'survival:scoop_heat_critical',
-                ))
-            elif heat_ratio >= SCOOP_HEAT_CAUTION_RATIO and (now - self._scoop_heat_caution_at) >= (self._scoop_heat_cooldown_s + 2.0):
-                self._scoop_heat_caution_at = now
-                alerts.append((
-                    t(
-                        '스쿠핑 열 주의 {pct}%, 항성에서 조금 멀어지세요',
-                        'Fuel scoop heat caution {pct}%, edge away from the star',
-                        pct=heat_pct,
-                    ),
-                    75, 'survival:scoop_heat_caution',
-                ))
+        if not suppress_scoop_heat_alerts:
+            heat_ratio = _extract_heat_ratio(
+                getattr(survival_snap, 'fuel_scoop_heat_value', None),
+                getattr(survival_snap, 'fuel_scoop_heat_text', None),
+            )
+            if heat_ratio is not None:
+                heat_pct = round(heat_ratio * 100.0)
+                if heat_ratio >= SCOOP_HEAT_CRITICAL_RATIO and (now - self._scoop_heat_critical_at) >= self._scoop_heat_cooldown_s:
+                    self._scoop_heat_critical_at = now
+                    self._scoop_heat_caution_at = now
+                    alerts.append((
+                        t(
+                            '스쿠핑 열 위험 {pct}%, 즉시 항성에서 벗어나세요',
+                            'Fuel scoop heat critical {pct}%, pull away from the star immediately',
+                            pct=heat_pct,
+                        ),
+                        90, 'survival:scoop_heat_critical',
+                    ))
+                elif heat_ratio >= SCOOP_HEAT_CAUTION_RATIO and (now - self._scoop_heat_caution_at) >= (self._scoop_heat_cooldown_s + 2.0):
+                    self._scoop_heat_caution_at = now
+                    alerts.append((
+                        t(
+                            '스쿠핑 열 주의 {pct}%, 항성에서 조금 멀어지세요',
+                            'Fuel scoop heat caution {pct}%, edge away from the star',
+                            pct=heat_pct,
+                        ),
+                        75, 'survival:scoop_heat_caution',
+                    ))
 
         # 2. Live scoop rate cue on start or significant rate/pace change
         rate_text = _clean_text(getattr(survival_snap, 'fuel_scoop_rate_text', None))
         rate_num = _extract_rate_number(rate_text)
+        if rate_num is not None:
+            self._latest_scoop_rate_num = rate_num
         pace = _finite_float(getattr(survival_snap, 'fuel_scoop_pace', None))
         if pace is not None and pace > 1.5:
             pace = pace / 100.0

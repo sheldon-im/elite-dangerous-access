@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 from typing import Any
 
+from native.core.compass_geometry import COMPASS_ALIGN_ENTER_DEG
+
 ASSETS_DIR = Path(__file__).resolve().parents[1] / 'assets' / 'soundscape'
 MAX_COLLIDER_EMITTERS = 4
 SOUNDSCAPE_RADIUS = 1.0
@@ -54,7 +56,7 @@ def _cross3(a: tuple[float, float, float], b: tuple[float, float, float]) -> tup
 def _angles_from_unit_vec(
     vec: tuple[float, float, float],
     *,
-    align_deg: float = 5.5,
+    align_deg: float = COMPASS_ALIGN_ENTER_DEG,
 ) -> tuple[float, float, float, bool, bool]:
     vx, vy, vz = _norm3(vec)
     in_front = vy >= 0.0
@@ -71,6 +73,7 @@ def parse_speed_lookahead_scale(
     supercruise: bool = False,
     speed_ms_fallback: float | None = None,
     speed_ms_native: float | None = None,
+    sco_active: bool = False,
 ) -> tuple[float, float | None]:
     """Parse live speed into ``(lookahead_scale, parsed_speed_mps)``.
 
@@ -112,11 +115,12 @@ def parse_speed_lookahead_scale(
         return (1.15 if supercruise else 1.0), None
 
     if supercruise:
-        # 30 km/s (3e4 m/s) -> 1.0x; 0.1c (3e7 m/s) -> ~1.6x; 20c+ (6e9 m/s) -> 2.4x
+        # 30 km/s (3e4 m/s) -> 1.0x; 0.1c (3e7 m/s) -> ~1.6x; 20c+ (6e9 m/s) -> 2.4x (capped at 2.0x under SCO)
         ratio = max(1.0, parsed_mps / 30_000.0)
         log_norm = min(1.0, math.log10(ratio) / 5.3)
+        max_sc = 2.0 if sco_active else 2.4
         scale = 1.0 + 1.40 * log_norm
-        return round(max(1.0, min(2.4, scale)), 3), parsed_mps
+        return round(max(1.0, min(max_sc, scale)), 3), parsed_mps
 
     # Normal space: <= 60 m/s -> 1.0x, 250 m/s -> ~1.55x, 450+ m/s -> 2.1x
     if parsed_mps <= 60.0:
@@ -218,6 +222,9 @@ class GuidedBeaconSolution:
     intentional_body_approach: bool = False
     detour_reason: str | None = None
     detour_alert_chime: bool = False
+    detour_slew_converged: bool = True
+    safety_tier: int = 0
+    safety_reason: str | None = None
 
     def to_record(self) -> dict[str, Any]:
         return {
@@ -241,7 +248,12 @@ class GuidedBeaconSolution:
         }
 
 
-def _clone_compass_snapshot(base_snap: Any, vec: tuple[float, float, float], *, align_deg: float = 5.5) -> Any:
+def _clone_compass_snapshot(
+    base_snap: Any,
+    vec: tuple[float, float, float],
+    *,
+    align_deg: float = COMPASS_ALIGN_ENTER_DEG,
+) -> Any:
     """Return a CompassSnapshot-compatible copy updated with a guided 3D vector."""
     az, el, off, in_front, aligned = _angles_from_unit_vec(vec, align_deg=align_deg)
     if base_snap is not None and hasattr(base_snap, '__dataclass_fields__'):

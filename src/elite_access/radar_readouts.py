@@ -216,11 +216,33 @@ def format_star_status_readout(
         )
 
     is_hazard = bool(getattr(body, 'is_hazard', False))
-    is_planet = bool(body_is_planet and not is_hazard and not scooping)
-    if is_planet:
+    is_danger_rgba = bool(getattr(body, 'is_danger_rgba', False))
+    raw_bcls = getattr(body, 'body_class', 'unknown')
+    body_class = raw_bcls.strip().casefold() if isinstance(raw_bcls, str) and raw_bcls.strip() else 'unknown'
+
+    if body_class == 'planet':
+        is_planet = True
+        is_star = False
         subj = '가장 가까운 천체(행성 근접)' if use_ko else 'Nearest body (near planet)'
-    else:
+    elif body_class == 'moon':
+        is_planet = True
+        is_star = False
+        subj = '가장 가까운 천체(위성 근접)' if use_ko else 'Nearest body (near moon)'
+    elif body_class == 'star':
+        is_planet = False
+        is_star = True
         subj = '가까운 항성' if use_ko else 'Nearest star'
+    elif body_class == 'other_celestial':
+        is_planet = False
+        is_star = False
+        subj = '가장 가까운 천체' if use_ko else 'Nearest celestial body'
+    else:
+        is_planet = bool(body_is_planet and not is_hazard and not scooping)
+        is_star = not is_planet
+        if is_planet:
+            subj = '가장 가까운 천체(행성 근접)' if use_ko else 'Nearest body (near planet)'
+        else:
+            subj = '가까운 항성' if use_ko else 'Nearest star'
 
     bearing = format_neutral_3d_bearing(
         getattr(body, 'x', None),
@@ -232,29 +254,32 @@ def format_star_status_readout(
 
     has_heat_pct = bool(_is_finite_number(heat_pct) and 0.0 <= float(heat_pct) <= 500.0)
     hot_thermal = bool(overheating or (has_heat_pct and float(heat_pct) >= 65.0))
-    if is_hazard or (not is_planet and hot_thermal):
-        parts.append('열권 근접' if use_ko else 'in thermal hazard zone')
-    elif not is_planet:
-        dist_n = getattr(body, 'distance_norm', None)
-        rad = getattr(body, 'radius', None)
-        if (
-            _is_finite_number(dist_n)
-            and float(dist_n) > 1e-4
-            and _is_finite_number(rad)
-            and float(rad) >= 0.0
-            and (float(rad) / float(dist_n)) >= 0.22
-        ):
-            parts.append('근접' if use_ko else 'close')
+    if is_star:
+        if is_hazard or is_danger_rgba or hot_thermal:
+            parts.append('열권 근접' if use_ko else 'in thermal hazard zone')
         else:
-            parts.append('위험 반경 밖' if use_ko else 'outside hazard zone')
+            dist_n = getattr(body, 'distance_norm', None)
+            rad = getattr(body, 'radius', None)
+            if (
+                _is_finite_number(dist_n)
+                and float(dist_n) > 1e-4
+                and _is_finite_number(rad)
+                and float(rad) >= 0.0
+                and (float(rad) / float(dist_n)) >= 0.22
+            ):
+                parts.append('근접' if use_ko else 'close')
+            else:
+                parts.append('위험 반경 밖' if use_ko else 'outside hazard zone')
+    elif is_danger_rgba or is_hazard:
+        parts.append('진입 금지 반경 근접' if use_ko else 'near exclusion zone')
 
     clean_rate = _clean_text(scoop_rate_text)
-    if scooping:
+    if scooping and is_star:
         if clean_rate:
             parts.append(f'연료 채취 중 {clean_rate}' if use_ko else f'scooping fuel {clean_rate}')
         else:
             parts.append('연료 채취 중' if use_ko else 'scooping fuel')
-    elif not is_planet:
+    elif is_star:
         if has_fuel_scoop is False:
             parts.append('연료 스쿠프 미장착' if use_ko else 'no fuel scoop')
         clean_cls = _clean_text(star_class)

@@ -4,7 +4,9 @@ from __future__ import annotations
 import io
 import math
 import struct
+import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 import wave
@@ -419,6 +421,101 @@ class ProximityBeaconTests(unittest.TestCase):
             beacon.update_proximity(0)
             self.assertEqual(beacon.status()['level'], 0)
             self.assertFalse(beacon.step_once())
+        finally:
+            beacon.close()
+
+    def test_update_celestial_decision_releases_lock_before_silencing_backend(self) -> None:
+        silence_calls = 0
+
+        class _RecordingBackend:
+            def play_tick(self, _level: int, **_kwargs) -> None:
+                pass
+
+            def silence(self) -> None:
+                nonlocal silence_calls
+                silence_calls += 1
+
+            def close(self) -> None:
+                pass
+
+        beacon = ProximityAudioBeacon(
+            enabled=True,
+            start_thread=False,
+            backend_factory=lambda **_kwargs: _RecordingBackend(),
+            _clock=lambda: 100.0,
+        )
+        try:
+            lvl2 = SimpleNamespace(
+                audio_cue_active=True,
+                audio_level=2,
+                audio_pan=0.5,
+                audio_pitch_bend=1.1,
+            )
+            lvl1 = SimpleNamespace(
+                audio_cue_active=True,
+                audio_level=1,
+                audio_pan=-0.4,
+                audio_pitch_bend=1.0,
+            )
+
+            for mode, decision in (('emergency_only', lvl1), ('off', lvl2)):
+                beacon.set_celestial_audio_mode('auto')
+                self.assertTrue(beacon.update_celestial_decision(lvl2))
+                self.assertTrue(beacon.step_once())
+                self.assertEqual(beacon.status()['level'], 2)
+
+                silence_calls = 0
+                beacon.set_celestial_audio_mode(mode)
+                real_silence = beacon._silence_backend_now
+                entered_silence = threading.Event()
+                result_box: list[bool] = []
+
+                def _wrapped_silence() -> None:
+                    entered_silence.set()
+                    real_silence()
+
+                with mock.patch.object(beacon, '_silence_backend_now', side_effect=_wrapped_silence):
+                    beacon._backend_lock.acquire()
+                    worker = threading.Thread(
+                        target=lambda: result_box.append(beacon.update_celestial_decision(decision)),
+                        daemon=True,
+                    )
+                    worker.start()
+                    try:
+                        self.assertTrue(entered_silence.wait(timeout=2.0))
+                        # While holding _backend_lock, _lock must already be free (no AB-BA inversion).
+                        acquired = beacon._lock.acquire(timeout=0.5)
+                        self.assertTrue(acquired, f'update_celestial_decision held _lock during silence in mode={mode}')
+                        beacon._lock.release()
+                    finally:
+                        beacon._backend_lock.release()
+                    worker.join(timeout=2.0)
+                    self.assertFalse(worker.is_alive())
+
+                self.assertEqual(result_box, [False])
+                self.assertFalse(beacon.status()['star_evasion_active'])
+                self.assertGreaterEqual(silence_calls, 1)
+
+            # With non-celestial proximity active and celestial mode 'off', PROX remains active.
+            beacon.set_celestial_audio_mode('off')
+            beacon.update_proximity(1)
+            self.assertFalse(beacon.update_celestial_decision(lvl2))
+            self.assertEqual(beacon.status()['level'], 1)
+            self.assertFalse(beacon.status()['star_evasion_active'])
+
+            # 'emergency_only' allows level 2 celestial decisions and blocks urgency 1 star evasion.
+            beacon.set_celestial_audio_mode('emergency_only')
+            self.assertTrue(beacon.update_celestial_decision(lvl2))
+            self.assertTrue(beacon.status()['star_evasion_active'])
+            self.assertFalse(
+                beacon.update_star_evasion(
+                    active=True,
+                    escape_local_ruf=(0.8, 0.0, 0.0),
+                    escape_direction_code='right',
+                    urgency=1,
+                ),
+            )
+            self.assertFalse(beacon.status()['star_evasion_active'])
         finally:
             beacon.close()
 

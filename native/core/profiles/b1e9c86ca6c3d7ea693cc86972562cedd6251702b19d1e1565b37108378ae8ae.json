@@ -66,7 +66,7 @@
     }
   },
   "build_id": "b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae",
-  "content_sha256": "0115aba132b685f374eea44459f7aac02937065a8fe9460bebf91a71d9638eb2",
+  "content_sha256": "c54afa8fb8ab3ccd559338dd1c7f06f1e7d0d940c9e5950ad7d78c617100e4a6",
   "game_version": "4.5.0.2",
   "pools": {
     "data_flow": [
@@ -557,9 +557,26 @@
       "vec_count": "0x428",
       "vec_data": "0x430"
     },
+    "cockpit_hud": {
+      "compass_mode_off": "0x1294",
+      "cruise_approach_off": "0x1440",
+      "cruise_dist_max_off": "0x1320",
+      "cruise_dist_min_off": "0x1300",
+      "cruise_dist_off": "0x1380",
+      "cruise_speed_max_off": "0x1340",
+      "cruise_speed_off": "0x13a0",
+      "lts_ptr_off": "0x278",
+      "read_size": "0x1460",
+      "safe_disengage_off": "0x1420",
+      "target_dist_str_off": "0xea0",
+      "target_name_off": "0xe78",
+      "target_system_off": "0xe80",
+      "target_type_token_off": "0xeb0"
+    },
     "location_targeting": {
       "iface_58_vtable": "0x53f3298",
       "locked_id_rel_58": "0x3ac",
+      "lt_type_off": "0x188",
       "map_buf_rel_58": "0x2f0",
       "map_cap_rel_58": "0x2e8",
       "map_count_rel_58": "0x2e0",

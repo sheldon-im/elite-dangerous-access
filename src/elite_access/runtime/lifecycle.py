@@ -11,9 +11,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import i18n, runtime_common as common
+from ..celestial_safety import VALID_AUDIO_MODES, VALID_DETOUR_POLICIES, VALID_GUARD_MODES
 from ..environment import read_bindings
 from ..i18n import pick
 from ..launcher_settings import LauncherSettings, VALID_AUDIO_VOLUMES, VALID_VERBOSITIES
+from ..post_jump_avoidance import VALID_POST_JUMP_BEHAVIORS, normalize_post_jump_behavior
 from ..product_provider import HostContextProof, ProviderStopProof
 from ..process_control import _RunningOwnerResult, same_identity
 from ..product_provider import ProductContext
@@ -344,6 +346,26 @@ class LifecycleMixin:
         self._pending_settings_ops.put(('proximity_audio', bool(enabled)))
         self._wake_provider()
 
+    def set_celestial_guard_mode(self, mode: str) -> None:
+        if isinstance(mode, str) and mode in VALID_GUARD_MODES:
+            self._pending_settings_ops.put(('celestial_guard_mode', mode))
+            self._wake_provider()
+
+    def set_post_jump_behavior(self, behavior: str) -> None:
+        if isinstance(behavior, str) and behavior in VALID_POST_JUMP_BEHAVIORS:
+            self._pending_settings_ops.put(('post_jump_behavior', behavior))
+            self._wake_provider()
+
+    def set_beacon_detour_policy(self, policy: str) -> None:
+        if isinstance(policy, str) and policy in VALID_DETOUR_POLICIES:
+            self._pending_settings_ops.put(('beacon_detour_policy', policy))
+            self._wake_provider()
+
+    def set_celestial_audio_mode(self, mode: str) -> None:
+        if isinstance(mode, str) and mode in VALID_AUDIO_MODES:
+            self._pending_settings_ops.put(('celestial_audio_mode', mode))
+            self._wake_provider()
+
     def set_eddn_enabled(self, enabled: bool) -> None:
         self._pending_settings_ops.put(('eddn', bool(enabled)))
         self._wake_provider()
@@ -376,17 +398,38 @@ class LifecycleMixin:
                     self.mining_sonar.set_enabled(self._mining_sonar_enabled)
                 self._audio_volume_percent = value.audio_volume_percent
                 set_synthizer_master_gain(audio_volume_percent_to_gain(self._audio_volume_percent))
-                self._proximity_audio_enabled = bool(value.proximity_audio_enabled)
+                raw_guard = getattr(value, 'celestial_guard_mode', 'balanced')
+                self._celestial_guard_mode = raw_guard if raw_guard in VALID_GUARD_MODES else 'balanced'
+                raw_detour = getattr(value, 'beacon_detour_policy', 'auto')
+                self._beacon_detour_policy = raw_detour if raw_detour in VALID_DETOUR_POLICIES else 'auto'
+                raw_cam = getattr(value, 'celestial_audio_mode', None)
+                self._celestial_audio_mode = (
+                    raw_cam if raw_cam in VALID_AUDIO_MODES
+                    else ('auto' if bool(value.proximity_audio_enabled) else 'off')
+                )
+                self._proximity_audio_enabled = (
+                    bool(value.proximity_audio_enabled) and self._celestial_audio_mode != 'off'
+                )
                 if self.proximity_beacon is not None:
                     self.proximity_beacon.set_enabled(self._proximity_audio_enabled)
+                    if hasattr(self.proximity_beacon, 'set_celestial_audio_mode'):
+                        self.proximity_beacon.set_celestial_audio_mode(self._celestial_audio_mode)
                 collider_snd = getattr(self, 'collider_soundscape', None)
                 if collider_snd is not None:
                     collider_snd.set_enabled(self._proximity_audio_enabled)
-                self._seamless_post_jump_beacon = bool(value.seamless_post_jump_beacon)
-                self._post_jump_avoidance_enabled = bool(value.post_jump_avoidance_enabled)
+                self._post_jump_behavior = normalize_post_jump_behavior(
+                    getattr(value, 'post_jump_behavior', None),
+                    enabled=bool(value.post_jump_avoidance_enabled),
+                    seamless_dethrottle_only=bool(value.seamless_post_jump_beacon),
+                )
+                self._post_jump_avoidance_enabled = (self._post_jump_behavior != 'off')
+                self._seamless_post_jump_beacon = (self._post_jump_behavior == 'dethrottle_only')
                 if self.post_jump_avoidance is not None:
-                    self.post_jump_avoidance.set_enabled(self._post_jump_avoidance_enabled)
-                    self.post_jump_avoidance.set_seamless_dethrottle_only(self._seamless_post_jump_beacon)
+                    if hasattr(self.post_jump_avoidance, 'set_behavior'):
+                        self.post_jump_avoidance.set_behavior(self._post_jump_behavior)
+                    else:
+                        self.post_jump_avoidance.set_enabled(self._post_jump_avoidance_enabled)
+                        self.post_jump_avoidance.set_seamless_dethrottle_only(self._seamless_post_jump_beacon)
                 if getattr(self.controller, '_ship_feedback', None) is not None:
                     self.controller._ship_feedback.post_jump_avoidance_enabled = self._post_jump_avoidance_enabled
                     self.controller._ship_feedback.seamless_post_jump_beacon = self._seamless_post_jump_beacon
@@ -420,15 +463,61 @@ class LifecycleMixin:
                 changed = True
             elif kind == 'post_jump_avoidance':
                 self._post_jump_avoidance_enabled = bool(value)
+                seamless = bool(getattr(self, '_seamless_post_jump_beacon', True))
+                self._post_jump_behavior = (
+                    ('dethrottle_only' if seamless else 'dethrottle_and_turn')
+                    if self._post_jump_avoidance_enabled
+                    else 'off'
+                )
                 if self.post_jump_avoidance is not None:
-                    self.post_jump_avoidance.set_enabled(self._post_jump_avoidance_enabled)
+                    if hasattr(self.post_jump_avoidance, 'set_behavior'):
+                        self.post_jump_avoidance.set_behavior(self._post_jump_behavior)
+                    else:
+                        self.post_jump_avoidance.set_enabled(self._post_jump_avoidance_enabled)
                 if getattr(self.controller, '_ship_feedback', None) is not None:
                     self.controller._ship_feedback.post_jump_avoidance_enabled = self._post_jump_avoidance_enabled
                 changed = True
-            elif kind == 'proximity_audio':
-                self._proximity_audio_enabled = bool(value)
+            elif kind == 'post_jump_behavior' and value in VALID_POST_JUMP_BEHAVIORS:
+                self._post_jump_behavior = value
+                self._post_jump_avoidance_enabled = (value != 'off')
+                self._seamless_post_jump_beacon = (value == 'dethrottle_only')
+                if self.post_jump_avoidance is not None:
+                    if hasattr(self.post_jump_avoidance, 'set_behavior'):
+                        self.post_jump_avoidance.set_behavior(value)
+                    else:
+                        self.post_jump_avoidance.set_enabled(self._post_jump_avoidance_enabled)
+                        self.post_jump_avoidance.set_seamless_dethrottle_only(self._seamless_post_jump_beacon)
+                if getattr(self.controller, '_ship_feedback', None) is not None:
+                    self.controller._ship_feedback.post_jump_avoidance_enabled = self._post_jump_avoidance_enabled
+                    self.controller._ship_feedback.seamless_post_jump_beacon = self._seamless_post_jump_beacon
+                changed = True
+            elif kind == 'celestial_guard_mode' and value in VALID_GUARD_MODES:
+                self._celestial_guard_mode = value
+                changed = True
+            elif kind == 'beacon_detour_policy' and value in VALID_DETOUR_POLICIES:
+                self._beacon_detour_policy = value
+                changed = True
+            elif kind == 'celestial_audio_mode' and value in VALID_AUDIO_MODES:
+                self._celestial_audio_mode = value
+                self._proximity_audio_enabled = (value != 'off')
                 if self.proximity_beacon is not None:
                     self.proximity_beacon.set_enabled(self._proximity_audio_enabled)
+                    if hasattr(self.proximity_beacon, 'set_celestial_audio_mode'):
+                        self.proximity_beacon.set_celestial_audio_mode(value)
+                collider_snd = getattr(self, 'collider_soundscape', None)
+                if collider_snd is not None:
+                    collider_snd.set_enabled(self._proximity_audio_enabled)
+                changed = True
+            elif kind == 'proximity_audio':
+                self._proximity_audio_enabled = bool(value)
+                if not self._proximity_audio_enabled:
+                    self._celestial_audio_mode = 'off'
+                elif getattr(self, '_celestial_audio_mode', 'off') == 'off':
+                    self._celestial_audio_mode = 'auto'
+                if self.proximity_beacon is not None:
+                    self.proximity_beacon.set_enabled(self._proximity_audio_enabled)
+                    if hasattr(self.proximity_beacon, 'set_celestial_audio_mode'):
+                        self.proximity_beacon.set_celestial_audio_mode(self._celestial_audio_mode)
                 collider_snd = getattr(self, 'collider_soundscape', None)
                 if collider_snd is not None:
                     collider_snd.set_enabled(self._proximity_audio_enabled)

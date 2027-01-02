@@ -20,6 +20,8 @@ import threading
 import time
 from typing import Any, Callable
 
+from native.core.compass_geometry import compass_display_horizontal_deg
+
 _UNSET = object()
 
 
@@ -104,6 +106,7 @@ def compute_align_pulse(
     orbital_pitch_deg: float | None = None,
     supercruise: bool = False,
     orbital_hold_level: bool = False,
+    glide_mode: bool = False,
 ) -> tuple[str, float] | None:
     """Compute the next steering pulse ``(axis_name, duration_s)`` or None.
 
@@ -162,21 +165,28 @@ def compute_align_pulse(
     yaw_div = 60.0 if is_scoop else 35.0
 
     can_pitch = abs(el) > axis_dz and abs(el) <= pitch_capture_deg
-    if can_pitch and orbital_active and supercruise and el < 0.0:
-        if orbital_hold_level and (orbital_pitch_deg is None or orbital_pitch_deg <= 1.0):
+    if can_pitch and orbital_active and (supercruise or glide_mode) and el < 0.0:
+        if supercruise and orbital_hold_level and (orbital_pitch_deg is None or orbital_pitch_deg <= 1.0):
             # Target is still too far for Glide (depression < 32 deg): align Yaw only,
             # never pull the nose below the horizon (0 deg) into an early Glide drop!
             can_pitch = False
         elif orbital_pitch_deg is not None and orbital_pitch_deg <= -46.0:
-            # Never push Orbital Cruise below -46 deg toward the -60 deg Too Steep drop limit.
+            # Never push Orbital Cruise or Glide below -46 deg toward the -60 deg Too Steep drop limit.
             can_pitch = False
-    can_yaw = abs(az) > axis_dz and abs(az) <= yaw_limit
+    lat_deg = compass_display_horizontal_deg(az, el)[0]
+    eff_yaw_deg = az if is_scoop else compass_display_horizontal_deg(az, el)[1]
+    can_yaw = abs(eff_yaw_deg) > axis_dz and abs(eff_yaw_deg) <= yaw_limit
 
     if orbital_active:
+        # Escape the high-elevation gimbal pole via pitch first when lateral error is already small.
+        if abs(el) >= 60.0 and can_pitch and abs(lat_deg) < 12.0:
+            axis = 'pitch_up' if el > 0.0 else 'pitch_down'
+            dur = max(pulse_min, min(pitch_max, abs(el) / pitch_div))
+            return axis, round(dur, 3)
         # Near planets, prefer yaw before pitch to avoid 3D gimbal roll drift.
         if can_yaw:
-            axis = 'yaw_right' if az > 0.0 else 'yaw_left'
-            dur = max(pulse_min, min(yaw_max, abs(az) / yaw_div))
+            axis = 'yaw_right' if eff_yaw_deg > 0.0 else 'yaw_left'
+            dur = max(pulse_min, min(yaw_max, abs(eff_yaw_deg) / yaw_div))
             return axis, round(dur, 3)
         if can_pitch:
             axis = 'pitch_up' if el > 0.0 else 'pitch_down'
@@ -185,13 +195,13 @@ def compute_align_pulse(
         return None
 
     # Level vertical pitch first when vertical error dominates or horizontal is outside yaw cone.
-    if can_pitch and (not can_yaw or abs(el) >= abs(az)):
+    if can_pitch and (not can_yaw or abs(el) >= abs(eff_yaw_deg)):
         axis = 'pitch_up' if el > 0.0 else 'pitch_down'
         dur = max(pulse_min, min(pitch_max, abs(el) / pitch_div))
         return axis, round(dur, 3)
     if can_yaw:
-        axis = 'yaw_right' if az > 0.0 else 'yaw_left'
-        dur = max(pulse_min, min(yaw_max, abs(az) / yaw_div))
+        axis = 'yaw_right' if eff_yaw_deg > 0.0 else 'yaw_left'
+        dur = max(pulse_min, min(yaw_max, abs(eff_yaw_deg) / yaw_div))
         return axis, round(dur, 3)
     return None
 
@@ -235,6 +245,7 @@ class CompassAlignAssist:
         self._orbital_pitch_deg: float | None = None
         self._supercruise = False
         self._orbital_hold_level = False
+        self._glide_mode = False
 
         self._latest_snap = None
         self._latest_snap_ns: int = 0
@@ -306,6 +317,7 @@ class CompassAlignAssist:
         orbital_pitch_deg: float | None = None,
         supercruise: bool | None = None,
         orbital_hold_level: bool | None = None,
+        glide_mode: bool | None = None,
     ) -> None:
         with self._cond:
             if docked is not None:
@@ -329,6 +341,8 @@ class CompassAlignAssist:
                 self._supercruise = bool(supercruise)
             if orbital_hold_level is not None:
                 self._orbital_hold_level = bool(orbital_hold_level)
+            if glide_mode is not None:
+                self._glide_mode = bool(glide_mode)
             self._cond.notify_all()
 
     def pause_for_speech(self, text_or_len: str | int, *, min_s: float = 0.45, max_s: float = 2.4) -> None:
@@ -405,6 +419,7 @@ class CompassAlignAssist:
                 orbital_pitch_deg=self._orbital_pitch_deg,
                 supercruise=self._supercruise,
                 orbital_hold_level=self._orbital_hold_level,
+                glide_mode=self._glide_mode,
             )
             if decision is None:
                 self._stall_streak = 0

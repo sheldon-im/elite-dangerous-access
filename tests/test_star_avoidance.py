@@ -753,6 +753,38 @@ class StarAvoidanceTests(unittest.TestCase):
                 self.assertIn(exp_fsd, warn)
                 self.assertIn('58%', warn)
 
+    def test_star_latched_removed_and_native_planet_not_promoted_to_star(self):
+        from elite_access.enhanced_beacon import EnhancedBeaconRouter
+
+        adv = StarAvoidanceAdvisor()
+        router = EnhancedBeaconRouter()
+        self.assertFalse(hasattr(adv, '_star_latched'))
+        self.assertFalse(hasattr(router, '_star_latched'))
+
+        planet_sp = RadarSphere(
+            kind='body',
+            is_hazard=False,
+            is_danger_rgba=True,
+            body_class='planet',
+            x=0.0,
+            y=0.0,
+            z=1.5,
+            radius=0.35,
+            rgba=(1.0, 0.2, 0.0, 1.0),
+            distance_norm=1.5,
+            clock=12,
+            elevation='level',
+            escape_local_ruf=(0.0, 1.0, 0.0),
+            escape_direction_code='up',
+            behind_safe=False,
+        )
+        snap = RadarSnapshot(visible=True, spheres=(planet_sp,))
+        sol = router.evaluate(
+            None, radar_snap=snap, supercruise=True, heat_pct=88.0, overheating=True, now_mono=10.0,
+        )
+        if sol.colliders:
+            self.assertTrue(all(c.kind != 'hazard_star' for c in sol.colliders))
+
 
 if __name__ == '__main__':
     unittest.main()

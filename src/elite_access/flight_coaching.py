@@ -48,12 +48,14 @@ class ManeuverCoachingMonitor:
         waypoint_active: bool = False,
         supercruise: bool = False,
         docked: bool = False,
+        glide_mode: bool = False,
         verbosity: str = 'normal',
         now_mono: float | None = None,
         bindings: Any = None,
+        suppress_roll_pitch: bool = False,
     ) -> list[tuple[str, int, str]]:
         """Evaluate normal-space Roll+Pitch maneuver and low-speed precision coaching cues."""
-        if docked or supercruise or verbosity == 'quiet':
+        if docked or supercruise or glide_mode or verbosity == 'quiet':
             self._roll_pitch_offset_since = None
             return []
 
@@ -62,7 +64,8 @@ class ManeuverCoachingMonitor:
 
         # 1. Roll + Pitch maneuver coaching when target/waypoint remains far off-axis laterally or behind.
         if (
-            compass_snap is not None
+            not suppress_roll_pitch
+            and compass_snap is not None
             and bool(getattr(compass_snap, 'active', False))
             and not bool(getattr(compass_snap, 'aligned', False))
         ):

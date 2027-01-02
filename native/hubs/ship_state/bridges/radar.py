@@ -61,6 +61,7 @@ from native.hubs.ship_state.bridges.radar_models import (
     VIEW_PAIRS_OFFSET,
     RadarBlip,
     RadarBridgeCache,
+    RadarCelestialEntry,
     RadarSnapshot,
     RadarSphere,
     _MAX_BLIPS_PER_BUCKET,
@@ -76,10 +77,12 @@ from native.hubs.ship_state.bridges.radar_models import (
     _finite_rgba,
     _is_plausible_user_ptr,
     _raw_bucket_counts,
+    classify_danger_rgba,
     compute_star_escape_vector,
     radar_local_to_compass_vector,
     radar_visible_offset,
 )
+from native.hubs.ship_state.bridges.radar_celestial import apply_radar_celestials
 from native.core.profile_resolvers import resolve_singleton_vtables
 from native.core.singleton_recipes import KNOWN_SINGLETON_VTABLES_BY_BUILD
 from native.hubs.ship_state.bridges.sensor_transforms import _read_batch_chunked
@@ -160,6 +163,7 @@ def _parse_radar_inst(
     *,
     radar_sys_addr: int,
     radar_obj_addr: int = 0,
+    robj_owner_slot: int = 0,
     view_count: int = 0,
     pair_count: int = 0,
     allow_batch: bool = True,
@@ -316,12 +320,15 @@ def _parse_radar_inst(
                 targeted_pos = (b.x, b.y, b.z)
                 break
 
-    spheres.sort(key=lambda s: (0 if s.is_hazard else 1, s.distance_norm))
+    celestial_entries, enriched_spheres, enriched_small = apply_radar_celestials(
+        session, radar_obj_addr, robj_owner_slot, spheres, small_spheres,
+    )
+    sorted_spheres = sorted(enriched_spheres, key=lambda s: (0 if s.is_hazard else 1, s.distance_norm))
     blips.sort(key=lambda b: (0 if b.targeted else 1, b.distance_norm))
     return RadarSnapshot(
         visible=True,
-        spheres=tuple(spheres),
-        small_spheres=tuple(small_spheres),
+        spheres=tuple(sorted_spheres),
+        small_spheres=enriched_small,
         blips=tuple(blips),
         targeted_position=targeted_pos,
         radar_sys_addr=radar_sys_addr,
@@ -333,6 +340,7 @@ def _parse_radar_inst(
         raw_blip_count=raw_blip_count,
         raw_sphere_count=raw_sphere_count,
         raw_bracket_count=raw_bracket_count,
+        celestial_entries=celestial_entries,
     )
 
 
@@ -403,6 +411,7 @@ def _read_radar_system(
                                         raw,
                                         radar_sys_addr=sys_addr,
                                         radar_obj_addr=robj if _is_plausible_user_ptr(robj) else 0,
+                                        robj_owner_slot=pairs_arr + hp * 16,
                                         view_count=int(view_count),
                                         pair_count=int(pair_count),
                                         allow_batch=allow_batch_scan,
@@ -482,6 +491,7 @@ def _read_radar_system(
                             raw,
                             radar_sys_addr=sys_addr,
                             radar_obj_addr=robj if _is_plausible_user_ptr(robj) else 0,
+                            robj_owner_slot=pairs_arr + j * 16,
                             view_count=int(view_count),
                             pair_count=pair_count,
                             visible_offset=visible_offset,
@@ -538,6 +548,7 @@ def _read_radar_system(
                 raw,
                 radar_sys_addr=sys_addr,
                 radar_obj_addr=robj if _is_plausible_user_ptr(robj) else 0,
+                robj_owner_slot=pairs_arr + j * 16,
                 view_count=int(view_count),
                 pair_count=int(pair_count),
                 allow_batch=False,

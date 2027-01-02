@@ -9,6 +9,7 @@ from elite_access.i18n import current_language
 from native.hubs.ship_state.bridges.collision import CollisionSpatialSnapshot
 from native.hubs.ship_state.bridges.docking import DockingPadSnapshot
 from native.hubs.ship_state.bridges.radar import RadarSnapshot
+from native.core.location_types import split_body_address
 from native.core.status import LiveStatusSnapshot
 from .constants import (
     _RE_SC_LEADING_PROMPT,
@@ -177,6 +178,20 @@ class ShipNavTargetView:
     @property
     def has_locked_target(self) -> bool:
         return self.locked_target_id >= 0 or bool(self.target_name)
+
+    @property
+    def body_id(self) -> int | None:
+        if self.body_address <= 0:
+            return None
+        _, bid = split_body_address(self.body_address)
+        return bid
+
+    @property
+    def system_address(self) -> int | None:
+        if self.body_address <= 0:
+            return None
+        sys_addr, _ = split_body_address(self.body_address)
+        return sys_addr if sys_addr > 0 else None
 
     @property
     def best_distance_m(self) -> float | None:

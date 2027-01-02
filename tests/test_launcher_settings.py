@@ -170,6 +170,69 @@ class LauncherSettingsTests(unittest.TestCase):
             path.write_text(json.dumps({'verbosity': 'normal'}), encoding='utf-8')
             self.assertEqual(load_launcher_settings(project).audio_volume_percent, 100)
 
+    def test_4_axis_celestial_defaults_normalization_legacy_migration_and_merge_non_clobber(self):
+        from elite_access.launcher_settings import (
+            VALID_BEACON_DETOUR_POLICIES,
+            VALID_CELESTIAL_AUDIO_MODES,
+            VALID_CELESTIAL_GUARD_MODES,
+            VALID_POST_JUMP_BEHAVIORS,
+        )
+        from elite_access.launcher_sync_helpers import merge_launcher_settings
+
+        # 1. Defaults & constructor normalization for legacy boolean flags.
+        defaults = LauncherSettings()
+        self.assertEqual(defaults.celestial_guard_mode, 'balanced')
+        self.assertEqual(defaults.post_jump_behavior, 'dethrottle_only')
+        self.assertEqual(defaults.beacon_detour_policy, 'auto')
+        self.assertEqual(defaults.celestial_audio_mode, 'auto')
+
+        cam_off = LauncherSettings(proximity_audio_enabled=False)
+        self.assertEqual(cam_off.celestial_audio_mode, 'off')
+        self.assertFalse(cam_off.proximity_audio_enabled)
+
+        pjb_off = LauncherSettings(post_jump_avoidance_enabled=False)
+        self.assertEqual(pjb_off.post_jump_behavior, 'off')
+        self.assertFalse(pjb_off.post_jump_avoidance_enabled)
+        self.assertFalse(pjb_off.seamless_post_jump_beacon)
+
+        pjb_turn = LauncherSettings(seamless_post_jump_beacon=False)
+        self.assertEqual(pjb_turn.post_jump_behavior, 'dethrottle_and_turn')
+        self.assertTrue(pjb_turn.post_jump_avoidance_enabled)
+        self.assertFalse(pjb_turn.seamless_post_jump_beacon)
+
+        # 2. from_mapping(to_dict()) round-trip across every valid axis value.
+        for cgm in VALID_CELESTIAL_GUARD_MODES:
+            for pjb in VALID_POST_JUMP_BEHAVIORS:
+                for bdp in VALID_BEACON_DETOUR_POLICIES:
+                    for cam in VALID_CELESTIAL_AUDIO_MODES:
+                        s = LauncherSettings(
+                            celestial_guard_mode=cgm,
+                            post_jump_behavior=pjb,
+                            beacon_detour_policy=bdp,
+                            celestial_audio_mode=cam,
+                        )
+                        rt = LauncherSettings.from_mapping(s.to_dict())
+                        self.assertEqual(rt, s)
+
+        # 3. Legacy JSON migration without 4-axis keys.
+        mig_seamless = LauncherSettings.from_mapping({'post_jump_avoidance_enabled': True, 'seamless_post_jump_beacon': True})
+        self.assertEqual(mig_seamless.post_jump_behavior, 'dethrottle_only')
+        mig_turn = LauncherSettings.from_mapping({'post_jump_avoidance_enabled': True, 'seamless_post_jump_beacon': False})
+        self.assertEqual(mig_turn.post_jump_behavior, 'dethrottle_and_turn')
+
+        # 4. merge_launcher_settings preserves non-updated axes cleanly.
+        cur = LauncherSettings(
+            celestial_guard_mode='alert_only',
+            post_jump_behavior='dethrottle_and_turn',
+            beacon_detour_policy='emergency_only',
+            celestial_audio_mode='emergency_only',
+        )
+        m1 = merge_launcher_settings(cur, celestial_guard_mode='assisted')
+        self.assertEqual(m1.celestial_guard_mode, 'assisted')
+        self.assertEqual(m1.post_jump_behavior, 'dethrottle_and_turn')
+        self.assertEqual(m1.beacon_detour_policy, 'emergency_only')
+        self.assertEqual(m1.celestial_audio_mode, 'emergency_only')
+
 
 if __name__ == '__main__':
     unittest.main()

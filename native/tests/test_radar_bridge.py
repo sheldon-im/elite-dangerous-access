@@ -1601,5 +1601,345 @@ class SensorBridgeAndFusionTests(unittest.TestCase):
         self.assertTrue(host_sc_attr._is_supercruise_active())
 
 
+class RadarCelestialBridgeTests(unittest.TestCase):
+    """Offline tests for radar_obj + 0x90 celestial icon_type, danger RGBA, and packet budget."""
+
+    def test_classify_danger_rgba_table(self) -> None:
+        from native.hubs.ship_state.bridges.radar_models import classify_danger_rgba
+
+        crimson = (76 / 255.0, 3 / 255.0, 7 / 255.0, 1.0)
+        amber = (79 / 255.0, 30 / 255.0, 0.0, 1.0)
+        cases = [
+            (crimson, True),
+            (amber, False),
+            ((0.20, 0.05, 0.0, 1.0), True),
+            ((0.199, 0.01, 0.0, 1.0), False),
+            ((0.30, 0.051, 0.0, 1.0), False),
+            (None, False),
+            ((0.3, 0.01, 0.0), False),
+            ((True, 0.01, 0.0, 1.0), False),
+            ((float('nan'), 0.01, 0.0, 1.0), False),
+            ((0.30, float('inf'), 0.0, 1.0), False),
+            ((3.0, 0.0, 0.0, 1.0), False),
+        ]
+        for rgba, expected in cases:
+            with self.subTest(rgba=rgba):
+                self.assertIs(classify_danger_rgba(rgba), expected)
+
+    @staticmethod
+    def _pack_celestial_entry(
+        entry_va: int,
+        *,
+        entry_kind: int,
+        icon_type: int | None,
+        scale: float,
+        pos: tuple[float, float, float],
+        has_sphere_a: bool = False,
+        has_sphere_b: bool = False,
+        radius: float = 0.0,
+        rgba_bytes: tuple[int, int, int, int] = (79, 30, 0, 255),
+        style: int = 0,
+        icon_ptr_override: int | None = None,
+        icon_cnt_override: int | None = None,
+    ) -> bytes:
+        buf = bytearray(0xD0)
+        struct.pack_into('<I', buf, 0x00, entry_kind)
+        if icon_type is not None:
+            struct.pack_into('<If', buf, 0x30, icon_type, scale)
+            cnt = 1 if icon_cnt_override is None else icon_cnt_override
+            ptr = (entry_va + 0x30) if icon_ptr_override is None else icon_ptr_override
+            struct.pack_into('<QQQ', buf, 0x80, 3, cnt, ptr)
+        else:
+            struct.pack_into('<QQQ', buf, 0x80, 3, 0, entry_va + 0x30)
+        struct.pack_into('<3f', buf, 0xA0, *pos)
+        buf[0xBC] = 1 if has_sphere_a else 0
+        buf[0xBD] = 1 if has_sphere_b else 0
+        struct.pack_into('<f', buf, 0xC0, radius)
+        struct.pack_into('<4B', buf, 0xC4, *rgba_bytes)
+        struct.pack_into('<I', buf, 0xC8, style)
+        return bytes(buf)
+
+    def test_radar_obj_inline_icons_sphere_matching_and_strict_owner_anchors(self) -> None:
+        mem: dict[int, bytes] = {}
+        sys_addr = 0x100000
+        views_arr = 0x110000
+        view_addr = 0x120000
+        pairs_arr = 0x130000
+        robj_addr = 0x135000
+        rinst_addr = 0x140000
+        entries_arr = 0x150000
+        body_buf_addr = 0x200000
+        small_buf_addr = 0x210000
+
+        def write(addr: int, data: bytes) -> None:
+            for idx, b in enumerate(data):
+                mem[addr + idx] = bytes((b,))
+
+        sys_buf = bytearray(0x100)
+        struct.pack_into('<QQ', sys_buf, RADAR_VIEWS_OFFSET, 1, views_arr)
+        write(sys_addr, bytes(sys_buf))
+        write(views_arr, struct.pack('<Q', view_addr))
+
+        view_buf = bytearray(0x80)
+        struct.pack_into('<QQ', view_buf, VIEW_PAIRS_OFFSET, 1, pairs_arr)
+        write(view_addr, bytes(view_buf))
+        write(pairs_arr, struct.pack('<QQ', robj_addr, rinst_addr))
+
+        # radar_obj + 0x90 -> [cap=8, cnt=5, ptr=entries_arr]
+        robj_buf = bytearray(0xB0)
+        struct.pack_into('<QQQ', robj_buf, 0x90, 8, 5, entries_arr)
+        write(robj_addr, bytes(robj_buf))
+
+        entries_blob = b''.join([
+            self._pack_celestial_entry(
+                entries_arr + 0 * 0xD0,
+                entry_kind=7, icon_type=5, scale=1.25, pos=(1.0, 0.0, 2.0),
+                has_sphere_a=True, radius=0.80, rgba_bytes=(79, 30, 0, 255), style=0,
+            ),
+            self._pack_celestial_entry(
+                entries_arr + 1 * 0xD0,
+                entry_kind=7, icon_type=7, scale=3.0, pos=(-0.50, 0.20, 0.90),
+                has_sphere_b=True, radius=0.45, rgba_bytes=(76, 3, 7, 255), style=0,
+            ),
+            self._pack_celestial_entry(
+                entries_arr + 2 * 0xD0,
+                entry_kind=7, icon_type=6, scale=0.4444, pos=(0.30, -0.10, -0.40),
+                has_sphere_a=True, radius=0.12, rgba_bytes=(79, 30, 0, 255), style=0,
+            ),
+            self._pack_celestial_entry(
+                entries_arr + 3 * 0xD0,
+                entry_kind=7, icon_type=8, scale=0.50, pos=(3.0, 0.0, 4.0),
+                has_sphere_a=False, radius=0.0, rgba_bytes=(79, 30, 0, 255), style=0,
+            ),
+            self._pack_celestial_entry(
+                entries_arr + 4 * 0xD0,
+                entry_kind=0, icon_type=None, scale=0.0, pos=(0.1, 0.0, 0.2),
+                has_sphere_a=False,
+            ),
+        ])
+        write(entries_arr, entries_blob)
+
+        # Body spheres: star exact, planet within 0.025 (dist ~ 0.014), unmatched far sphere (> 0.025)
+        body_spheres = [
+            (79 / 255.0, 30 / 255.0, 0.0, 1.0, 1.0, 0.0, 2.0, 0.80),
+            (76 / 255.0, 3 / 255.0, 7 / 255.0, 1.0, -0.49, 0.21, 0.90, 0.45),
+            (0.5, 0.4, 0.0, 1.0, 5.0, 0.0, 5.0, 0.30),
+        ]
+        small_spheres = [
+            (79 / 255.0, 30 / 255.0, 0.0, 1.0, 0.30, -0.10, -0.40, 0.12),
+        ]
+        write(body_buf_addr, b''.join(struct.pack('<8f', *s) for s in body_spheres))
+        write(small_buf_addr, b''.join(struct.pack('<8f', *s) for s in small_spheres))
+
+        rinst = bytearray(RADAR_INST_READ_SIZE)
+        rinst[RADAR_VISIBLE_OFFSET] = 1
+        struct.pack_into('<QQQ', rinst, 0x1E0, len(body_spheres), len(body_spheres), body_buf_addr)
+        struct.pack_into('<QQQ', rinst, 0xC0, len(small_spheres), len(small_spheres), small_buf_addr)
+        write(rinst_addr, bytes(rinst))
+
+        class _StrictRadarSession:
+            module_base = 0x7FF600000000
+            build_id = BUILD_ID
+            supports_vtable_scan = True
+            supports_fast_packet = True
+            closed = False
+            connection_failed = False
+            packet_id: int | None = None
+
+            def scan_vtable(self, rva: int, *, max_hits: int = 4, max_ms: int = 3000):
+                return [sys_addr] if rva == RADAR_VT else []
+
+            def begin(self, *_a, **_kw):
+                self.packet_id = 1
+
+            def end_retry(self):
+                self.packet_id = None
+                return {'validated': True}
+
+            def discard(self):
+                self.packet_id = None
+
+            def object_fields(self, addr: int, expected_vt: int, fields):
+                assert expected_vt == RADAR_VT
+                return {(off, sz): _raw_mem_read(mem, addr + off, sz) for off, sz in fields}
+
+            def read(self, addr: int, size: int, owner_slot: int, expected_owner: int, span: int) -> bytes:
+                return _strict_collector_read(self, mem, addr, size, owner_slot, expected_owner, span)
+
+        game = {'pid': 301, 'creation': 't0'}
+        snap = read_radar_snapshot(_StrictRadarSession(), game=game, cache=RadarBridgeCache(), now_mono=1.0)
+        self.assertIsNotNone(snap)
+        assert snap is not None
+        self.assertTrue(snap.visible)
+        self.assertEqual(len(snap.celestial_entries), 4)
+        self.assertEqual([e.body_class for e in snap.celestial_entries], ['star', 'planet', 'moon', 'other_celestial'])
+        self.assertEqual(len(snap.spheres), 3)
+
+        by_class = {s.body_class: s for s in snap.spheres}
+        self.assertIn('star', by_class)
+        self.assertIn('planet', by_class)
+        self.assertIn('unknown', by_class)
+        self.assertFalse(by_class['star'].is_danger_rgba)
+        self.assertTrue(by_class['planet'].is_danger_rgba)
+        self.assertFalse(by_class['unknown'].is_danger_rgba)
+        self.assertEqual(by_class['planet'].to_record()['body_class'], 'planet')
+        self.assertTrue(by_class['planet'].to_record()['is_danger_rgba'])
+        self.assertEqual(len(snap.small_spheres), 1)
+        self.assertEqual(snap.small_spheres[0].body_class, 'moon')
+
+    def test_heap_spilled_icon_fallback_cap_and_packet_anchor_propagation(self) -> None:
+        from native.hubs.ship_state.bridges.radar_celestial import (
+            MAX_HEAP_ICON_FALLBACK_READS,
+            read_radar_celestial_entries,
+        )
+
+        mem: dict[int, bytes] = {}
+        pairs_arr = 0x400000
+        robj_addr = 0x410000
+        entries_arr = 0x420000
+        heap_icon_base = 0x430000
+
+        def write(addr: int, data: bytes) -> None:
+            for idx, b in enumerate(data):
+                mem[addr + idx] = bytes((b,))
+
+        write(pairs_arr, struct.pack('<QQ', robj_addr, 0x405000))
+        robj_buf = bytearray(0xB0)
+        struct.pack_into('<QQQ', robj_buf, 0x90, 6, 6, entries_arr)
+        write(robj_addr, bytes(robj_buf))
+
+        icons = (5, 6, 7, 8, 5, 7)
+        blobs: list[bytes] = []
+        for idx, ic in enumerate(icons):
+            ip = heap_icon_base + idx * 0x40
+            write(ip, struct.pack('<If', ic, 1.0))
+            blobs.append(
+                self._pack_celestial_entry(
+                    entries_arr + idx * 0xD0,
+                    entry_kind=7,
+                    icon_type=0,
+                    scale=0.0,
+                    pos=(float(idx), 0.0, 1.0),
+                    has_sphere_a=False,
+                    icon_ptr_override=ip,
+                    icon_cnt_override=1,
+                )
+            )
+        write(entries_arr, b''.join(blobs))
+
+        class _HeapIconSession:
+            packet_id = 1
+            read_calls = 0
+
+            def read(self, addr: int, size: int, owner_slot: int, expected_owner: int, span: int) -> bytes:
+                self.read_calls += 1
+                return _strict_collector_read(self, mem, addr, size, owner_slot, expected_owner, span)
+
+        sess = _HeapIconSession()
+        entries = read_radar_celestial_entries(sess, robj_addr, pairs_arr)
+        self.assertEqual(len(entries), 6)
+        self.assertEqual(
+            [e.body_class for e in entries],
+            ['star', 'moon', 'planet', 'other_celestial', 'unknown', 'unknown'],
+        )
+        # 1 obj header + 1 entries array + MAX_HEAP_ICON_FALLBACK_READS (4)
+        self.assertEqual(sess.read_calls, 2 + MAX_HEAP_ICON_FALLBACK_READS)
+
+        # PacketAnchorChanged MUST propagate rather than being swallowed
+        class _AnchorSession:
+            def read(self, *_args):
+                raise PacketAnchorChanged(1, 'anchor_changed_in_celestial')
+
+        with self.assertRaises(PacketAnchorChanged):
+            read_radar_celestial_entries(_AnchorSession(), robj_addr, pairs_arr)
+
+        # NativeReadError fails open to () without raising
+        class _ReadErrSession:
+            def read(self, *_args):
+                raise NativeReadError('unmapped_robj')
+
+        self.assertEqual(read_radar_celestial_entries(_ReadErrSession(), robj_addr, pairs_arr), ())
+
+    def test_radar_fusion_preserves_celestial_entries_and_packet_budget(self) -> None:
+        from native.hubs.ship_state.bridges.radar import (
+            BLIP_BUCKETS,
+            SPHERE_BUCKETS,
+            _MAX_RADAR_INST_READS,
+            _MAX_VIEWS,
+            _PACKET_MAX_COMMANDS,
+        )
+        from native.hubs.ship_state.bridges.radar_celestial import MAX_HEAP_ICON_FALLBACK_READS
+        from native.hubs.ship_state.bridges.radar_fusion import enrich_radar_snapshot_with_sensors
+        from native.hubs.ship_state.bridges.radar_models import RadarCelestialEntry, RadarSnapshot, RadarSphere
+        from native.hubs.ship_state.bridges.sensor import SensorContact, SensorSnapshot
+
+        # Worst-case packet commands including radar_celestial (1 header + 1 blob + 4 heap icon reads)
+        worst_case_with_celestials = (
+            1 + 1 + (2 * _MAX_VIEWS) + _MAX_RADAR_INST_READS
+            + len(SPHERE_BUCKETS) + len(BLIP_BUCKETS) + 1
+            + 2 + MAX_HEAP_ICON_FALLBACK_READS
+        )
+        self.assertLessEqual(worst_case_with_celestials, _PACKET_MAX_COMMANDS)
+
+        cel_entry = RadarCelestialEntry(
+            entry_kind=7,
+            icon_type=7,
+            body_class='planet',
+            scale=3.0,
+            x=0.0,
+            y=0.0,
+            z=1.5,
+            has_sphere=True,
+            radius=0.5,
+            rgba=(76 / 255.0, 3 / 255.0, 7 / 255.0, 1.0),
+            is_danger_rgba=True,
+            style=0,
+        )
+        sphere = RadarSphere(
+            kind='body',
+            is_hazard=False,
+            x=0.0,
+            y=0.0,
+            z=1.5,
+            radius=0.5,
+            rgba=(76 / 255.0, 3 / 255.0, 7 / 255.0, 1.0),
+            distance_norm=1.5,
+            clock=12,
+            elevation='level',
+            escape_local_ruf=(0.0, 1.0, 0.0),
+            escape_direction_code='up',
+            behind_safe=False,
+            body_class='planet',
+            is_danger_rgba=True,
+        )
+        snap = RadarSnapshot(
+            visible=True,
+            spheres=(sphere,),
+            celestial_entries=(cel_entry,),
+        )
+        sensor = SensorSnapshot(
+            sensor_addr=0x20000000,
+            own_pos=(0.0, 0.0, 0.0),
+            own_vel=(0.0, 0.0, 50.0),
+            own_speed_mps=50.0,
+            locked_handle=0,
+            contacts=(
+                SensorContact(
+                    handle_obj=0x11110,
+                    flags=0x01,
+                    distance_m=1500.0,
+                    is_locked=False,
+                    is_dynamic=False,
+                    local_xyz_m=(0.0, 0.0, 1500.0),
+                    unit_xyz=(0.0, 0.0, 1.0),
+                ),
+            ),
+        )
+        fused = enrich_radar_snapshot_with_sensors(snap, sensor)
+        self.assertEqual(fused.celestial_entries, (cel_entry,))
+        self.assertEqual(fused.spheres[0].body_class, 'planet')
+        self.assertTrue(fused.spheres[0].is_danger_rgba)
+
+
 if __name__ == '__main__':
     unittest.main()

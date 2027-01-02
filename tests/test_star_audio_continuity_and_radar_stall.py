@@ -40,12 +40,21 @@ CW_VT = KNOWN_SINGLETON_VTABLES_BY_BUILD[BUILD_ID]['CollisionWarning']
 DOCK_CTRL_VT = KNOWN_SINGLETON_VTABLES_BY_BUILD[BUILD_ID]['DockingHudCtrl']
 
 
-def _sphere(x: float, y: float, z: float, radius: float, *, is_hazard: bool = False) -> RadarSphere:
+def _sphere(
+    x: float,
+    y: float,
+    z: float,
+    radius: float,
+    *,
+    is_hazard: bool = False,
+    body_class: str = 'unknown',
+) -> RadarSphere:
     dist = math.sqrt(x * x + y * y + z * z)
     esc_vec, esc_code, behind_safe = compute_star_escape_vector(x, y, z)
     return RadarSphere(
         kind=('hazard_body' if is_hazard else 'body'),
         is_hazard=is_hazard,
+        body_class=body_class,
         x=x,
         y=y,
         z=z,
@@ -296,7 +305,7 @@ class StarAudioContinuityAndRadarStallTests(unittest.TestCase):
             self.assertGreaterEqual(g0, 0.62)
             self.assertLessEqual(g0, COLLIDER_MAX_GAIN + 1e-6)
 
-            # Distant star past ang_ratio < 0.045 clears colliders and resets _star_latched
+            # Distant star past ang_ratio < 0.045 clears colliders (legacy _star_latched removed)
             sp_far = _sphere(-5.0, 0.0, -2.2, 0.20, is_hazard=False)
             sol_far = router.evaluate(
                 dest_ahead,
@@ -307,7 +316,7 @@ class StarAudioContinuityAndRadarStallTests(unittest.TestCase):
                 now_mono=now_mono + 1.0,
             )
             self.assertEqual(sol_far.colliders, ())
-            self.assertFalse(router._star_latched)
+            self.assertFalse(hasattr(router, '_star_latched'))
             # Subsequent close planet is classified as planet_body (not poisoned by old latch)
             sp_planet = _sphere(0.6, 0.0, 1.1, 0.22, is_hazard=False)
             sol_pl = router.evaluate(
@@ -329,10 +338,22 @@ class StarAudioContinuityAndRadarStallTests(unittest.TestCase):
             off_axis_deg=0.0, aligned=True, validated=True,
         )
         # Exact live snapshot geometry from 2026-12-19 22:05 KST: radar (x=-4.834, y=-1.498, z=0.568), r=0.349
-        live_star = _sphere(-4.834, -1.498, 0.568, 0.349, is_hazard=False)
+        live_star_unknown = _sphere(-4.834, -1.498, 0.568, 0.349, is_hazard=False)
+        live_star = _sphere(-4.834, -1.498, 0.568, 0.349, is_hazard=False, body_class='star')
         for clear_mode in ('planet', 'landing', 'normal_space', 'reset'):
             with self.subTest(clear_mode=clear_mode):
                 router = EnhancedBeaconRouter()
+                # Non-coercive flanking: unknown-class cool sphere does NOT stay latched past 35s
+                sol_flank_35 = router.evaluate(
+                    dest_ahead,
+                    radar_snap=RadarSnapshot(visible=True, spheres=(live_star_unknown,)),
+                    supercruise=True,
+                    speed_text='30.0 km/s',
+                    recent_jump_arrival=False,
+                    now_mono=46.0,
+                )
+                self.assertEqual(sol_flank_35.colliders, ())
+                # Native body_class='star' stays classified without legacy _star_latched until reset
                 sol1 = router.evaluate(
                     dest_ahead,
                     radar_snap=RadarSnapshot(visible=True, spheres=(live_star,)),
@@ -342,7 +363,6 @@ class StarAudioContinuityAndRadarStallTests(unittest.TestCase):
                     now_mono=10.0,
                 )
                 self.assertTrue(sol1.colliders and sol1.colliders[0].kind == 'hazard_star')
-                # Past 35s: recent_jump_arrival flips False, star MUST stay latched & audible
                 sol2 = router.evaluate(
                     dest_ahead,
                     radar_snap=RadarSnapshot(visible=True, spheres=(live_star,)),
@@ -382,7 +402,7 @@ class StarAudioContinuityAndRadarStallTests(unittest.TestCase):
                     )
                 else:
                     router.reset()
-                self.assertFalse(router._star_latched)
+                self.assertFalse(hasattr(router, '_star_latched'))
 
     def test_no_detour_oscillation_grace_hold_and_thermal_rear_alignment_ko_en(self):
         router = EnhancedBeaconRouter()

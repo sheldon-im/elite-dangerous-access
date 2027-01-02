@@ -38,12 +38,16 @@ def _make_sphere(
     *,
     radius: float = 0.25,
     is_hazard: bool = False,
+    is_danger_rgba: bool = False,
+    body_class: str = 'unknown',
 ) -> RadarSphere:
     dist = math.sqrt(x * x + y * y + z * z)
     esc_vec, esc_code, behind_safe = compute_star_escape_vector(x, y, z)
     return RadarSphere(
         kind=('hazard_body' if is_hazard else 'body'),
         is_hazard=is_hazard,
+        is_danger_rgba=is_danger_rgba,
+        body_class=body_class,
         x=x,
         y=y,
         z=z,
@@ -879,6 +883,35 @@ class RadarReadoutsTests(unittest.TestCase):
         self.assertIn('왼쪽 Alt + E', _SHORTCUT_HELP_KO)
         self.assertIn('Left Alt + F', _SHORTCUT_HELP_EN)
         self.assertIn('Left Alt + E', _SHORTCUT_HELP_EN)
+
+    def test_star_status_uses_native_body_class_and_danger_rgba_ko_en(self) -> None:
+        # Planet/moon with high heat & is_danger_rgba=True NEVER misreports as star.
+        for bcls, ko_sub, en_sub in (
+            ('planet', '행성 근접', 'near planet'),
+            ('moon', '위성 근접', 'near moon'),
+            ('other_celestial', '가장 가까운 천체', 'Nearest celestial body'),
+        ):
+            with self.subTest(body_class=bcls):
+                sp = _make_sphere(0.0, 0.2, 1.5, radius=0.35, is_hazard=False, is_danger_rgba=True, body_class=bcls)
+                snap = RadarSnapshot(visible=True, spheres=(sp,))
+                ko_txt = format_star_status_readout(snap, heat_pct=88.0, body_is_planet=False, ko=True)
+                en_txt = format_star_status_readout(snap, heat_pct=88.0, body_is_planet=False, ko=False)
+                self.assertIn(ko_sub, ko_txt)
+                self.assertIn('진입 금지 반경 근접', ko_txt)
+                self.assertNotIn('가까운 항성', ko_txt)
+                self.assertIn(en_sub, en_txt)
+                self.assertIn('near exclusion zone', en_txt)
+                self.assertNotIn('Nearest star', en_txt)
+
+        # Native body_class='star' with is_danger_rgba=True reports star thermal hazard even when body_is_planet=True.
+        star_sp = _make_sphere(0.2, 0.1, 2.0, radius=0.40, is_hazard=False, is_danger_rgba=True, body_class='star')
+        star_snap = RadarSnapshot(visible=True, spheres=(star_sp,))
+        ko_star = format_star_status_readout(star_snap, heat_pct=55.0, body_is_planet=True, ko=True)
+        en_star = format_star_status_readout(star_snap, heat_pct=55.0, body_is_planet=True, ko=False)
+        self.assertIn('가까운 항성', ko_star)
+        self.assertIn('열권 근접', ko_star)
+        self.assertIn('Nearest star', en_star)
+        self.assertIn('in thermal hazard zone', en_star)
 
 
 if __name__ == '__main__':

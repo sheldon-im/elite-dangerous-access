@@ -9,6 +9,7 @@ from ..flight_monitor import parse_normal_space_speed_ms
 from ..fuel_estimate import format_fuel_runtime
 from ..horizon_beacon import HorizonAudioBeacon
 from ..i18n import pick
+from ..planetary_monitor import is_body_self_target
 from ..post_jump_avoidance import parse_heat_percent
 from ..proximity_beacon import ProximityAudioBeacon
 from ..scoop_target_filter import (
@@ -20,6 +21,7 @@ from ..scoop_target_filter import (
 )
 from ..ui import UIProvider
 from ..ui.fss_polling import FSS_GUI_FOCUS
+from .celestial_safety_sync import format_obscured_hint_if_allowed
 
 WARNING_FROM = 75  # "Slow down" and everything more urgent
 
@@ -115,6 +117,7 @@ class FlightMonitorsMixin:
             and not suppress_flight_alarms
             and not docking_comp_now
             and not supercruise_now
+            and not (_val('flight.glide_mode') is True)
             and gui_focus_now in (None, 0)
             and not dash_open_now
             and is_fg_now
@@ -267,25 +270,24 @@ class FlightMonitorsMixin:
                 if t not in seen_txt:
                     seen_txt.append(t)
             if has_target_obscured:
-                star_adv = getattr(self, 'star_avoidance', None)
-                if star_adv is not None:
-                    provider_obs = getattr(self, 'provider', None)
-                    rad_snap = (
-                        provider_obs.latest_radar_snapshot(max_age_s=2.0)
-                        if isinstance(provider_obs, UIProvider)
-                        else None
-                    )
-                    near_planet_obs = bool(
-                        getattr(self, '_orbital_monitor_active', False)
-                        or getattr(self, '_orbital_hud_live', False)
-                        or _val('position.altitude') is not None
-                    )
-                    obscured_hint = star_adv.format_target_obscured_guidance(
-                        rad_snap,
-                        supercruise=supercruise_now,
-                        supercruise_key_label=self._format_bound_action_key('Supercruise'),
-                        body_is_planet=near_planet_obs,
-                    )
+                provider_obs = getattr(self, 'provider', None)
+                rad_snap = (
+                    provider_obs.latest_radar_snapshot(max_age_s=2.0)
+                    if isinstance(provider_obs, UIProvider)
+                    else None
+                )
+                near_planet_obs = bool(
+                    getattr(self, '_orbital_monitor_active', False)
+                    or getattr(self, '_orbital_hud_live', False)
+                    or _val('position.altitude') is not None
+                )
+                obscured_hint = format_obscured_hint_if_allowed(
+                    self,
+                    rad_snap,
+                    supercruise_now=supercruise_now,
+                    near_planet_obs=near_planet_obs,
+                )
+                if obscured_hint:
                     # Replace bare English obscured alert with actionable 3D star direction hint.
                     seen_txt = [
                         obscured_hint if 'obscured' in s.lower() else s
@@ -404,6 +406,7 @@ class FlightMonitorsMixin:
             recent_impact=impact_now,
             suppress_destination_approach=(suppress_dest_approach or non_ship_vehicle),
             suppress_ship_flight_alerts=non_ship_vehicle,
+            suppress_scoop_heat_alerts=(str(getattr(self, '_celestial_guard_mode', 'balanced') or 'balanced') != 'off'),
         )
         verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
         speed_ms = None
@@ -433,7 +436,37 @@ class FlightMonitorsMixin:
             (last_mode_dec is not None and getattr(last_mode_dec, 'is_combat', False))
             or getattr(self, '_cached_combat_context_active', False)
         )
-        coach_alerts = [] if (combat_now or non_ship_vehicle) else self.flight_monitor.evaluate_maneuver_coaching(
+        glide_now = _val('flight.glide_mode') is True
+        docking_comp_normal = bool(getattr(self, '_docking_computer_active', False)) and not supercruise_now
+        near_planet_normal = bool(
+            not non_ship_vehicle
+            and not supercruise_now
+            and not glide_now
+            and not docked_now
+            and (self._orbital_monitor_active or self._orbital_hud_live)
+        )
+        landing_gear_down = (_val('controls.landing_gear') is True)
+        body_name_f = _val('location.body')
+        dest_name_f = _val('navigation.destination') or dest_fallback
+        hud_tgt_f = getattr(latest, 'target_name', None) or getattr(latest, 'cruise_name', None)
+        get_ship_f = getattr(self, '_latest_ship_state_snapshot', None)
+        ship_snap_f = get_ship_f() if callable(get_ship_f) else None
+        nav_target_f = getattr(ship_snap_f, 'nav_target', None) if ship_snap_f is not None else None
+        suppress_roll_pitch_now = bool(
+            near_planet_normal
+            and (
+                landing_gear_down
+                or is_body_self_target(
+                    body_name=body_name_f,
+                    destination_name=dest_name_f,
+                    hud_target_name=hud_tgt_f,
+                    nav_target=nav_target_f,
+                    approach_body_id=getattr(self, '_current_approach_body_id', None),
+                    dest_body_id=getattr(self, '_current_dest_body_id', None),
+                )
+            )
+        )
+        coach_alerts = [] if (combat_now or non_ship_vehicle or docking_comp_normal) else self.flight_monitor.evaluate_maneuver_coaching(
             latest_cmp,
             speed_ms=speed_ms,
             throttle_ratio=throttle_ratio,
@@ -441,8 +474,10 @@ class FlightMonitorsMixin:
             waypoint_active=(getattr(latest_cmp, 'source', 'compass') == 'waypoint' if latest_cmp is not None else False),
             supercruise=supercruise_now,
             docked=docked_now,
+            glide_mode=glide_now,
             verbosity=verbosity,
             bindings=self.bindings,
+            suppress_roll_pitch=suppress_roll_pitch_now,
         )
         if coach_alerts:
             alerts = list(alerts) + list(coach_alerts)
@@ -508,16 +543,22 @@ class FlightMonitorsMixin:
         mass_locked_now = mass_locked_val if isinstance(mass_locked_val, bool) else None
         landing_gear_now = _val('controls.landing_gear') is True
         body_name_val = _val('location.body')
-        if isinstance(body_name_val, str) and body_name_val.strip():
-            self._last_orbital_body_name = body_name_val.strip()
         body_name = (
             body_name_val.strip()
             if isinstance(body_name_val, str) and body_name_val.strip()
-            else self._last_orbital_body_name
+            else None
+        )
+        dest_val = _val('navigation.destination')
+        destination_name = (
+            dest_val.strip()
+            if isinstance(dest_val, str) and dest_val.strip()
+            else None
         )
         alt_val = _val('position.altitude')
-        altitude_m = float(alt_val) if isinstance(alt_val, (int, float)) else None
+        altitude_m = float(alt_val) if isinstance(alt_val, (int, float)) and not isinstance(alt_val, bool) else None
         alt_mean_radius = _val('position.altitude_mean_radius') is True
+        pr_val = _val('position.planet_radius')
+        planet_radius_m = float(pr_val) if isinstance(pr_val, (int, float)) and not isinstance(pr_val, bool) else None
         gui_focus_val = _val('navigation.gui_focus')
         gui_focus_now = gui_focus_val if type(gui_focus_val) is int else None
         dash_open_now = bool(self.dashboard_gate is not None and self.dashboard_gate.is_open)
@@ -538,6 +579,9 @@ class FlightMonitorsMixin:
         planet_alerts: list[tuple[str, int, str]] = []
         fire_terrain_chime = False
         prev_hold_level = self._orbital_hold_level
+        horizon_target_pitch = 0.0
+        horizon_pitch_band: tuple[float, float] | None = None
+        saw_cue_res = False
         processed_any_sample = False
         raw_cmp = getattr(self, '_latest_raw_compass_snap', None)
         last_mode_att = getattr(self, '_last_beacon_mode_decision', None)
@@ -568,8 +612,10 @@ class FlightMonitorsMixin:
             cue_res = self.planetary_monitor.update(
                 snap,
                 body_name=body_name,
+                destination_name=destination_name,
                 altitude_m=altitude_m,
                 altitude_from_mean_radius=alt_mean_radius,
+                planet_radius_m=planet_radius_m,
                 mass_locked=mass_locked_now,
                 supercruise=supercruise_now,
                 glide_mode=glide_now,
@@ -582,6 +628,9 @@ class FlightMonitorsMixin:
                 bindings=getattr(self, 'bindings', None),
             )
             self._orbital_hold_level = cue_res.hold_level
+            horizon_target_pitch = float(getattr(cue_res, 'target_pitch_deg', 0.0) or 0.0)
+            horizon_pitch_band = getattr(cue_res, 'pitch_band', None)
+            saw_cue_res = True
             if cue_res.terrain_ready_chime:
                 fire_terrain_chime = True
             for text, prio, key in cue_res.alerts:
@@ -592,8 +641,10 @@ class FlightMonitorsMixin:
             cue_res = self.planetary_monitor.update(
                 None,
                 body_name=body_name,
+                destination_name=destination_name,
                 altitude_m=altitude_m,
                 altitude_from_mean_radius=alt_mean_radius,
+                planet_radius_m=planet_radius_m,
                 mass_locked=mass_locked_now,
                 supercruise=supercruise_now,
                 glide_mode=glide_now,
@@ -606,9 +657,25 @@ class FlightMonitorsMixin:
                 bindings=getattr(self, 'bindings', None),
             )
             self._orbital_hold_level = cue_res.hold_level
+            horizon_target_pitch = float(getattr(cue_res, 'target_pitch_deg', 0.0) or 0.0)
+            horizon_pitch_band = getattr(cue_res, 'pitch_band', None)
+            saw_cue_res = True
             for text, prio, key in cue_res.alerts:
                 latest_by_key[key] = (text, prio, key)
                 planet_alerts.append((text, prio, key))
+
+        hb = getattr(self, 'horizon_beacon', None)
+        if saw_cue_res and hb is not None:
+            set_pg = getattr(hb, 'set_pitch_guidance', None)
+            if callable(set_pg):
+                if horizon_pitch_band is not None and len(horizon_pitch_band) == 2:
+                    set_pg(
+                        horizon_target_pitch,
+                        band_min_deg=horizon_pitch_band[0],
+                        band_max_deg=horizon_pitch_band[1],
+                    )
+                else:
+                    set_pg(horizon_target_pitch)
 
         if self._orbital_hold_level != prev_hold_level and self.compass_align is not None:
             self.compass_align.update_context(orbital_hold_level=self._orbital_hold_level)
@@ -619,17 +686,52 @@ class FlightMonitorsMixin:
                 self.horizon_beacon.update_context(
                     docked=docked_now,
                     landed=landed_now,
+                    suspended=bool(
+                        _val('flight.supercruise_assist') is True
+                        or (bool(getattr(self, '_docking_computer_active', False)) and not supercruise_now)
+                    ),
                     gui_focus=gui_focus_now,
                     dashboard_open=dash_open_now,
                     foreground=is_fg_now,
                 )
             self.horizon_beacon.notify_terrain_ready()
 
-        if 'planet:pull_up' in latest_by_key:
+        if 'planet:glide_window' in latest_by_key:
+            tc = getattr(self, 'turn_countdown', None)
+            if tc is not None and callable(getattr(tc, 'note_manual_read', None)):
+                tc.note_manual_read()
+
+        if 'planet:pull_up' in latest_by_key or 'planet:glide_window' in latest_by_key:
             latest_by_key = {
                 k: v for k, v in latest_by_key.items()
                 if not (k.startswith('attitude:') and v[1] < 65)
             }
+
+        flight_audio = getattr(self, 'flight_alert_audio', None)
+        if flight_audio is not None:
+            cue_kind = (
+                'sc_decel_seven'
+                if 'planet:glide_window' in latest_by_key
+                else ('sc_decel_overspeed' if 'planet:drp_overspeed' in latest_by_key else None)
+            )
+            if cue_kind is not None:
+                in_game_fn = getattr(self, '_is_in_game_cockpit', None)
+                vehicle_val = _val('context.vehicle')
+                in_game_now = (
+                    (bool(in_game_fn()) and vehicle_val != 'on_foot')
+                    if callable(in_game_fn)
+                    else (vehicle_val in ('ship', 'srv', 'fighter'))
+                )
+                allowed = FlightAlertAudio.context_allows(
+                    in_game=in_game_now,
+                    supercruise=supercruise_now,
+                    docked=docked_now,
+                    landed=landed_now,
+                    gui_focus=gui_focus_now,
+                    dashboard_open=dash_open_now,
+                    foreground=is_fg_now,
+                )
+                flight_audio.play_cue(cue_kind, allowed=allowed)
 
         if planet_alerts or fire_terrain_chime:
             self.record('system', 'planetary_cue', {

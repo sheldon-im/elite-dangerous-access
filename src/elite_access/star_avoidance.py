@@ -158,6 +158,15 @@ def format_escape_action(code: str | None, *, ko: bool | None = None) -> str:
     return _ESCAPE_ACTION_EN.get(key, 'pitch up')
 
 
+def _body_class_of(body: Any) -> str:
+    raw = getattr(body, 'body_class', 'unknown')
+    if isinstance(raw, str) and raw.strip():
+        val = raw.strip().casefold()
+        if val in ('star', 'planet', 'moon', 'other_celestial', 'unknown'):
+            return val
+    return 'unknown'
+
+
 def format_star_evasion_callout(
     body: Any,
     *,
@@ -171,14 +180,16 @@ def format_star_evasion_callout(
     behind_safe = bool(getattr(body, 'behind_safe', False))
     esc_code = getattr(body, 'escape_direction_code', 'up')
     action = format_escape_action(esc_code, ko=use_ko)
+    bcls = _body_class_of(body)
+    effective_planet = (bcls in ('planet', 'moon')) or (bcls == 'unknown' and is_planet)
     if use_ko:
-        subj = '행성이' if is_planet else '항성이'
+        subj = '위성이' if bcls == 'moon' else ('행성이' if effective_planet else '항성이')
         if behind_safe:
             core = f'{subj} {bearing} 방향입니다, {action}'
         else:
             core = f'{subj} {bearing} 방향, {action}'
     else:
-        subj = 'Planet' if is_planet else 'Star'
+        subj = 'Moon' if bcls == 'moon' else ('Planet' if effective_planet else 'Star')
         core = f'{subj} at {bearing}, {action}'
     if prefix:
         return f'{prefix}. {core}'
@@ -275,7 +286,13 @@ class StarAvoidanceAdvisor:
         """Return immediate 3D bypass (supercruise, arming evasion audio) or SC-entry guidance."""
         use_ko = i18n.is_korean() if ko is None else bool(ko)
         body = getattr(radar_snap, 'primary_body', None) if (radar_snap is not None and getattr(radar_snap, 'visible', False)) else None
-        is_planet = bool(body_is_planet and not (body is not None and getattr(body, 'is_hazard', False)))
+        bcls = _body_class_of(body) if body is not None else 'unknown'
+        if bcls in ('planet', 'moon'):
+            is_planet = True
+        elif bcls in ('star', 'other_celestial'):
+            is_planet = False
+        else:
+            is_planet = bool(body_is_planet and not (body is not None and getattr(body, 'is_hazard', False)))
         if not supercruise:
             self.clear_obscured()
             key_lbl = (supercruise_key_label or '').strip()
@@ -344,15 +361,21 @@ class StarAvoidanceAdvisor:
         now_mono: float | None = None,
         ko: bool | None = None,
     ) -> str | None:
-        """Warn immediately if the pilot starts FSD charging while hot or facing a hazard star."""
+        """Warn immediately if the pilot starts FSD charging while overheating or facing a hazard star."""
         now = time.monotonic() if now_mono is None else float(now_mono)
         if (now - self._last_fsd_warn_mono) < 6.0:
             return None
         body = getattr(radar_snap, 'primary_body', None) if (radar_snap is not None and getattr(radar_snap, 'visible', False)) else None
-        hot = bool(overheating) or bool(scooping) or (
-            isinstance(heat_pct, (int, float)) and math.isfinite(heat_pct) and heat_pct >= 68.0
+        bcls = _body_class_of(body) if body is not None else 'unknown'
+        is_non_star = bcls in ('planet', 'moon', 'other_celestial')
+        heat_high = isinstance(heat_pct, (int, float)) and math.isfinite(heat_pct) and float(heat_pct) >= 85.0
+        hot = bool(overheating) or heat_high or (not is_non_star and bool(scooping))
+        front_hazard = bool(
+            not is_non_star
+            and body is not None
+            and getattr(body, 'is_hazard', False)
+            and not getattr(body, 'behind_safe', False)
         )
-        front_hazard = bool(body is not None and getattr(body, 'is_hazard', False) and not getattr(body, 'behind_safe', False))
         if not hot and not front_hazard:
             return None
 
@@ -361,12 +384,18 @@ class StarAvoidanceAdvisor:
         heat_part = ''
         if isinstance(heat_pct, (int, float)) and math.isfinite(heat_pct):
             heat_part = f', 열 {int(round(heat_pct))}%' if use_ko else f', heat {int(round(heat_pct))}%'
-        if use_ko:
+        if is_non_star:
+            prefix = (
+                f'주의, 과열 상태에서 FSD 충전 중입니다{heat_part}'
+                if use_ko
+                else f'Warning, charging FSD while overheating{heat_part}'
+            )
+        elif use_ko:
             prefix = f'주의, 항성 열권에서 FSD 충전 중입니다{heat_part}'
         else:
             prefix = f'Warning, charging FSD while hot near star{heat_part}'
         if body is not None:
-            return format_star_evasion_callout(body, prefix=prefix, ko=use_ko)
+            return format_star_evasion_callout(body, prefix=prefix, is_planet=is_non_star, ko=use_ko)
         if use_ko:
             return f'{prefix}. 먼저 항성에서 멀어져 열을 식히세요'
         return f'{prefix}. Move away from the star to cool down first'
@@ -385,15 +414,60 @@ class StarAvoidanceAdvisor:
         intentional_body_approach: bool = False,
         audio_evasion_active: bool = False,
         suppress_speech: bool = False,
+        safety_decision: Any = None,
         now_mono: float | None = None,
         ko: bool | None = None,
     ) -> StarGuidanceDecision:
-        """Evaluate live 3D radar + thermal state for spatial audio and low-fatigue speech."""
+        """Evaluate live 3D radar + thermal state or mirror ``SafetyDecision`` without competing cues."""
         now = time.monotonic() if now_mono is None else float(now_mono)
-        if not supercruise:
-            self._obscured_until_mono = 0.0
         visible = bool(radar_snap is not None and getattr(radar_snap, 'visible', False))
         body = getattr(radar_snap, 'primary_body', None) if visible else None
+
+        if safety_decision is not None:
+            if not supercruise:
+                self._obscured_until_mono = 0.0
+            if getattr(safety_decision, 'planetary_monitor_owns_presentation', False):
+                self._was_danger = False
+                self._was_behind_safe = bool(getattr(body, 'behind_safe', False)) if body is not None else None
+                return StarGuidanceDecision(
+                    behind_safe=bool(getattr(body, 'behind_safe', False)) if body is not None else False,
+                    blocks_forward_path=False,
+                    primary_body_present=(body is not None),
+                )
+            use_ko = i18n.is_korean() if ko is None else bool(ko)
+            tier_val = int(getattr(safety_decision, 'tier', 0) or 0)
+            detour_active = bool(getattr(safety_decision, 'detour_active', False))
+            audio_active = bool(getattr(safety_decision, 'audio_cue_active', False))
+            esc_vec = getattr(safety_decision, 'detour_local_ruf', None) or (
+                getattr(body, 'escape_local_ruf', None) if body is not None else None
+            )
+            esc_code = getattr(safety_decision, 'detour_direction_code', None) or (
+                getattr(body, 'escape_direction_code', None) if body is not None else None
+            )
+            behind_safe = bool(getattr(body, 'behind_safe', False)) if body is not None else (esc_code == 'forward_clear')
+            speech_ev = getattr(safety_decision, 'speech_event', None)
+            speech_fn = getattr(safety_decision, 'speech_text', None)
+            speech_txt = None
+            if not suppress_speech and callable(speech_fn):
+                speech_txt = speech_fn('ko' if use_ko else 'en')
+            prio = int(getattr(safety_decision, 'speech_priority', 70) or 70)
+            self._was_danger = tier_val >= 2
+            self._was_behind_safe = behind_safe
+            return StarGuidanceDecision(
+                speech=speech_txt,
+                priority=prio,
+                key=(f'star:{speech_ev}:{int(now * 10)}' if speech_txt else None),
+                audio_active=audio_active,
+                escape_local_ruf=esc_vec,
+                escape_direction_code=esc_code,
+                urgency=(2 if tier_val >= 3 else (1 if tier_val >= 1 else 0)),
+                behind_safe=behind_safe,
+                blocks_forward_path=detour_active,
+                primary_body_present=(body is not None),
+            )
+
+        if not supercruise:
+            self._obscured_until_mono = 0.0
         if body is None:
             self._was_danger = False
             self._was_behind_safe = None
@@ -437,7 +511,13 @@ class StarAvoidanceAdvisor:
             hot_critical = self._hot_critical_latched
             hot_caution = self._hot_caution_latched
         is_hazard_sphere = bool(getattr(body, 'is_hazard', False))
-        is_planet = bool(body_is_planet and not is_hazard_sphere and not scooping)
+        bcls = _body_class_of(body)
+        if bcls in ('planet', 'moon', 'other_celestial'):
+            is_planet = True
+        elif bcls == 'star':
+            is_planet = False
+        else:
+            is_planet = bool(body_is_planet and not is_hazard_sphere and not scooping)
         behind_safe = bool(getattr(body, 'behind_safe', False))
         clear_of_nose = bool(getattr(body, 'clear_of_nose', behind_safe))
         body_dist = float(getattr(body, 'distance_norm', 0.0) or 0.0)
@@ -606,19 +686,34 @@ class StarAvoidanceAdvisor:
         parts: list[str] = []
         body = getattr(radar_snap, 'primary_body', None)
         if body is not None:
-            is_planet = bool(body_is_planet and not body.is_hazard)
+            bcls = _body_class_of(body)
+            is_danger_rgba = bool(getattr(body, 'is_danger_rgba', False))
+            if bcls == 'planet':
+                is_planet = True
+            elif bcls == 'moon':
+                is_planet = True
+            elif bcls in ('star', 'other_celestial'):
+                is_planet = False
+            else:
+                is_planet = bool(body_is_planet and not body.is_hazard)
             bearing = format_clock_bearing(body.clock, body.elevation, ko=use_ko)
             if body.behind_safe:
                 if use_ko:
-                    parts.append(f'{"행성" if is_planet else "항성"} {bearing}, 등 뒤 안전')
+                    lbl = '위성' if bcls == 'moon' else ('행성' if is_planet else ('천체' if bcls == 'other_celestial' else '항성'))
+                    parts.append(f'{lbl} {bearing}, 등 뒤 안전')
                 else:
-                    parts.append(f'{"Planet" if is_planet else "Star"} at {bearing}, clear behind')
+                    lbl = 'Moon' if bcls == 'moon' else ('Planet' if is_planet else ('Body' if bcls == 'other_celestial' else 'Star'))
+                    parts.append(f'{lbl} at {bearing}, clear behind')
             else:
                 action = format_escape_action(body.escape_direction_code, ko=use_ko)
-                if body.is_hazard:
-                    tag, en_tag = '위험 항성', 'Hazard star'
-                elif is_planet:
-                    tag, en_tag = '주변 행성', 'Nearby planet'
+                if bcls == 'moon':
+                    tag, en_tag = ('위험 반경 위성', 'Moon hazard') if (is_danger_rgba or body.is_hazard) else ('주변 위성', 'Nearby moon')
+                elif bcls == 'planet' or is_planet:
+                    tag, en_tag = ('위험 반경 행성', 'Planet hazard') if (is_danger_rgba or body.is_hazard) else ('주변 행성', 'Nearby planet')
+                elif bcls == 'other_celestial':
+                    tag, en_tag = '주변 천체', 'Nearby body'
+                elif body.is_hazard or is_danger_rgba or bcls == 'star':
+                    tag, en_tag = ('위험 항성', 'Hazard star') if (body.is_hazard or is_danger_rgba) else ('주변 항성', 'Nearby star')
                 else:
                     tag, en_tag = '주변 천체', 'Nearby body'
                 if use_ko:

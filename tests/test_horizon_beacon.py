@@ -334,6 +334,62 @@ class HorizonBeaconTests(unittest.TestCase):
         finally:
             beacon.close()
 
+    def test_horizon_pitch_guidance_band_inverted_hysteresis_suspended_and_gui_focus_sentinel(self):
+        created: list[_FakeHorizonBackend] = []
+        beacon = HorizonAudioBeacon(
+            backend_factory=lambda **kw: (created.append(_FakeHorizonBackend(**kw)) or created[-1]),
+            lazy_init=False,
+        )
+        beacon._ensure_thread_locked = lambda: None
+        try:
+            self.assertTrue(beacon.set_enabled(True))
+            t_ns = 1_000_000_000
+            # Continuous pan ramp has no step discontinuity at 3.0 deg
+            self.assertLess(abs(compute_roll_guidance_pan(3.01)), 0.02)
+            # Symmetric semitone pitch bend
+            up = compute_pitch_guidance_bend(20.0)
+            dn = compute_pitch_guidance_bend(-20.0)
+            self.assertAlmostEqual(up * dn, 1.0, places=6)
+
+            # Glide safe pitch band (-46..-12): -30 is level/silent, -52 wakes lower tone, -6 wakes higher tone
+            beacon.set_pitch_guidance(-30.0, band_min_deg=-46.0, band_max_deg=-12.0)
+            beacon.update_orbital(SimpleNamespace(active=True, pitch_deg=-30.0, roll_deg=0.0), now_ns=t_ns)
+            self.assertTrue(beacon.status()['is_level'])
+            self.assertEqual(beacon.status()['pitch_band'], (-46.0, -12.0))
+            self.assertEqual(compute_pitch_guidance_bend(-30.0, pitch_band=(-46.0, -12.0)), 1.0)
+            self.assertLess(compute_pitch_guidance_bend(-52.0, pitch_band=(-46.0, -12.0)), 0.95)
+            self.assertGreater(compute_pitch_guidance_bend(-6.0, pitch_band=(-46.0, -12.0)), 1.05)
+
+            # Switching target pitch re-evaluates _is_level immediately (no stale silence!)
+            beacon.set_pitch_guidance(0.0)
+            self.assertFalse(beacon.status()['is_level'])
+
+            # Inverted +-180 deg hysteresis keeps recovery pan side steady across +179 -> -179 flip
+            beacon.update_orbital(SimpleNamespace(active=True, pitch_deg=0.0, roll_deg=179.0), now_ns=t_ns)
+            pan1, _, _, _ = beacon._compute_targets_locked(t_ns)
+            self.assertEqual(pan1, -1.0)
+            beacon.update_orbital(SimpleNamespace(active=True, pitch_deg=0.0, roll_deg=-179.0), now_ns=t_ns)
+            pan2, _, _, _ = beacon._compute_targets_locked(t_ns)
+            self.assertEqual(pan2, -1.0)
+
+            # _UNSET sentinel: update_context(docked=False) must NOT clobber gui_focus=2
+            beacon.update_context(gui_focus=2)
+            beacon.update_context(docked=False)
+            with beacon._lock:
+                self.assertEqual(beacon._gui_focus, 2)
+            beacon.update_context(gui_focus=0)
+
+            # suspended=True silences tone and clears pending chimes (SCA / normal-space auto-dock)
+            beacon.update_context(suspended=True)
+            beacon.notify_terrain_ready()
+            beacon.step_once(now_ns=t_ns)
+            self.assertTrue(beacon.status()['suspended'])
+            self.assertEqual(created[0].terrain_chimes, 0)
+            with beacon._lock:
+                self.assertFalse(beacon._context_allows_locked())
+        finally:
+            beacon.close()
+
 
 if __name__ == '__main__':
     unittest.main()

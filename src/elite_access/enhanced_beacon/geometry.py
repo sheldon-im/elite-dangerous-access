@@ -5,7 +5,17 @@ from dataclasses import is_dataclass, replace
 import math
 from typing import Any
 
-from .models import _cross3, _dot3, _is_finite_number, _norm3
+from .models import (
+    ColliderPoint,
+    GuidedBeaconSolution,
+    MIN_BEACON_DUCK_SCALE,
+    _angles_from_unit_vec,
+    _clone_compass_snapshot,
+    _cross3,
+    _dot3,
+    _is_finite_number,
+    _norm3,
+)
 
 THERMAL_ESCAPE_ENTER_HEAT_PCT: float = 65.0
 THERMAL_ESCAPE_EXIT_HEAT_PCT: float = 57.0
@@ -662,3 +672,190 @@ def evaluate_arrival_auto_target_suppression(
     ):
         return (False, suppress_approach, next_state)
     return (True, suppress_approach, next_state)
+
+
+def build_solution_from_safety_decision(
+    router: Any,
+    *,
+    compass_snap: Any | None,
+    base_goal: tuple[float, float, float],
+    has_dest: bool,
+    colliders: list[ColliderPoint],
+    safety_decision: Any,
+    safety_situation: Any | None,
+    lookahead_scale: float,
+    has_native_tele: bool,
+    safe_disengage_now: bool,
+    speed_too_fast_now: bool,
+    nav_dist_now: float | None,
+    nav_eta_now: float | None,
+    heat_pct: float | None,
+    recent_jump_arrival: bool,
+    now: float,
+) -> GuidedBeaconSolution:
+    """Build ``GuidedBeaconSolution`` directly from Layer 2 ``SafetyDecision`` authority."""
+    planetary_owns = bool(getattr(safety_decision, 'planetary_monitor_owns_presentation', False))
+    tier_val = int(getattr(safety_decision, 'tier', 0) or 0)
+    reason_str = str(getattr(safety_decision, 'reason', 'clear') or 'clear')
+    beacon_active_sit = bool(getattr(safety_situation, 'beacon_active', True)) if safety_situation is not None else True
+    audio_allowed = bool(getattr(safety_decision, 'audio_cue_active', False)) and not planetary_owns and (beacon_active_sit or tier_val >= 3)
+
+    if planetary_owns:
+        router._detour_active = False
+        router._detour_kind = None
+        router._clear_since_mono = None
+        router._committed_tangent = None
+        router._opposite_side_since_mono = None
+        router._smoothed_vec = base_goal
+        az, el, off, in_front, aligned = _angles_from_unit_vec(base_goal)
+        return GuidedBeaconSolution(
+            colliders=(),
+            guided_vector=base_goal,
+            guided_azimuth_deg=az,
+            guided_elevation_deg=el,
+            guided_off_axis_deg=off,
+            guided_in_front=in_front,
+            guided_aligned=aligned,
+            guided_snapshot=compass_snap,
+            detour_active=False,
+            detour_kind=None,
+            detour_entered=False,
+            path_just_cleared=False,
+            beacon_duck_scale=1.0,
+            lookahead_scale=float(getattr(safety_decision, 'lookahead_scale', lookahead_scale) or lookahead_scale),
+            primary_collider_position=None,
+            safe_disengage_ready=safe_disengage_now,
+            speed_too_fast=speed_too_fast_now,
+            nav_distance_m=nav_dist_now,
+            nav_eta_s=nav_eta_now,
+            telemetry_source=('ship_state_hub' if has_native_tele else 'hud'),
+            intentional_body_approach=True,
+            detour_reason=None,
+            detour_alert_chime=False,
+            detour_slew_converged=False,
+            safety_tier=tier_val,
+            safety_reason=reason_str,
+        )
+
+    bcls = str(getattr(safety_situation, 'threat_body_class', 'unknown') or 'unknown').casefold()
+    detour_active = bool(getattr(safety_decision, 'detour_active', False))
+    detour_entered = bool(getattr(safety_decision, 'detour_entered', False))
+    path_just_cleared = bool(getattr(safety_decision, 'detour_cleared_geometrically', False))
+    detour_slew_converged = bool(getattr(safety_decision, 'detour_slew_converged', False))
+    detour_kind: str | None = (
+        ('planet_body' if bcls in ('planet', 'moon', 'other_celestial') else 'hazard_star')
+        if detour_active
+        else None
+    )
+    detour_reason: str | None = None
+    if tier_val >= 3:
+        detour_reason = 'impact' if 'impact' in reason_str else 'thermal'
+
+    # Single celestial audio channel: keep at most 1 celestial collider when audio is allowed.
+    active_colliders: tuple[ColliderPoint, ...] = ()
+    if audio_allowed:
+        if colliders:
+            preferred_kind = 'planet_body' if bcls in ('planet', 'moon', 'other_celestial') else 'hazard_star'
+            chosen = next((c for c in colliders if c.kind == preferred_kind), colliders[0])
+            active_colliders = (chosen,)
+        elif safety_situation is not None and getattr(safety_situation, 'threat_present', False):
+            truf = getattr(safety_situation, 'threat_local_ruf', None)
+            if isinstance(truf, tuple) and len(truf) == 3:
+                pos_u = _norm3((float(truf[0]), float(truf[2]), float(truf[1])))
+                kind_syn = 'planet_body' if bcls in ('planet', 'moon', 'other_celestial') else 'hazard_star'
+                lvl = int(getattr(safety_decision, 'audio_level', 1) or 1)
+                gain = 0.85 if lvl >= 2 else 0.55
+                active_colliders = (
+                    ColliderPoint(
+                        collider_id=f'sc:{kind_syn}:0',
+                        kind=kind_syn,
+                        position_unit=pos_u,
+                        gain=gain,
+                        pitch_bend=1.05 if lvl >= 2 else 0.98,
+                        threat=0.90 if lvl >= 2 else 0.55,
+                        angular_radius_deg=float(getattr(safety_situation, 'threat_angular_radius_deg', 12.0) or 12.0),
+                        off_axis_deg=float(getattr(safety_situation, 'threat_off_axis_deg', 45.0) or 45.0),
+                        distance_metric=float(getattr(safety_situation, 'threat_distance_norm', 1.0) or 1.0),
+                        is_hazard=(bcls == 'star'),
+                    ),
+                )
+
+    max_threat = max((c.threat for c in active_colliders), default=0.0)
+    duck_scale = (
+        1.0
+        if (max_threat <= 0.05 and not detour_active)
+        else max(MIN_BEACON_DUCK_SCALE, min(1.0, 1.0 - 0.42 * (max_threat ** 0.72)))
+    )
+
+    router._detour_active = detour_active
+    router._detour_kind = detour_kind
+    if not detour_active:
+        router._clear_since_mono = None
+        router._committed_tangent = None
+        router._opposite_side_since_mono = None
+
+    detour_vec = getattr(safety_decision, 'detour_compass_vector', None)
+    if detour_active and detour_vec is not None:
+        guided_vec = _norm3(detour_vec)
+        router._smoothed_vec = guided_vec
+        az, el, off, in_front, aligned = _angles_from_unit_vec(guided_vec)
+        guided_snap = _clone_compass_snapshot(compass_snap, guided_vec) if (has_dest or detour_active) else None
+    else:
+        guided_vec = base_goal
+        router._smoothed_vec = guided_vec
+        az, el, off, in_front, aligned = _angles_from_unit_vec(guided_vec)
+        guided_snap = compass_snap
+
+    eff_lookahead = float(getattr(safety_decision, 'lookahead_scale', lookahead_scale) or lookahead_scale)
+    trans_ctx = dict(
+        detour_kind=detour_kind,
+        heat_pct=heat_pct,
+        hot_latched=(tier_val >= 3),
+        thermal_escape=(tier_val >= 3),
+        recent_jump=recent_jump_arrival,
+        arrival_latched=detour_active,
+        arc_min_deg=getattr(safety_situation, 'threat_angular_radius_deg', None) if safety_situation is not None else None,
+        primary_off_axis_deg=getattr(safety_situation, 'threat_off_axis_deg', None) if safety_situation is not None else None,
+        guided_az=az,
+        guided_el=el,
+    )
+    if detour_entered:
+        router._emit_transition('detour_enter', **trans_ctx)
+    if path_just_cleared:
+        router._emit_transition('path_clear', **trans_ctx)
+
+    return GuidedBeaconSolution(
+        colliders=active_colliders,
+        guided_vector=guided_vec,
+        guided_azimuth_deg=az,
+        guided_elevation_deg=el,
+        guided_off_axis_deg=off,
+        guided_in_front=in_front,
+        guided_aligned=aligned,
+        guided_snapshot=guided_snap,
+        detour_active=detour_active,
+        detour_kind=detour_kind,
+        detour_entered=detour_entered,
+        path_just_cleared=path_just_cleared,
+        beacon_duck_scale=round(duck_scale, 3),
+        lookahead_scale=eff_lookahead,
+        primary_collider_position=(active_colliders[0].position_unit if active_colliders else None),
+        safe_disengage_ready=safe_disengage_now,
+        speed_too_fast=speed_too_fast_now,
+        nav_distance_m=nav_dist_now,
+        nav_eta_s=nav_eta_now,
+        telemetry_source=('ship_state_hub' if has_native_tele else 'hud'),
+        intentional_body_approach=bool(getattr(safety_situation, 'is_intended_body', False)),
+        detour_reason=(detour_reason if detour_active else None),
+        detour_alert_chime=bool(
+            detour_entered
+            and (
+                tier_val >= 3
+                or bool(getattr(safety_situation, 'threat_is_hazard', False))
+                or bool(getattr(safety_situation, 'threat_is_danger_rgba', False))
+            )
+        ),
+        detour_slew_converged=detour_slew_converged,
+        safety_tier=tier_val,
+        safety_reason=reason_str,
+    )

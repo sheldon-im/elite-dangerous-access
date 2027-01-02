@@ -18,7 +18,7 @@ Everything below works in the Live ship game (**Elite Dangerous: Horizons** and 
    - Use the **Galaxy Map** and **System Map**: search for star systems, plot routes, browse map filters, and read system info cards.
 2. **Flying, Hyperspace & Supercruise:**
    - Line up with your destination using a 3D directional audio beacon and spoken clock/angle guidance.
-   - Hear automatic Supercruise deceleration prompts (the 7-second rule), `SAFE DISENGAGE READY` alerts, route and fuel checks, and automatic post-jump star safety (cuts throttle to 0% on arrival and activates the 3D directional beacon so you can steer safely clear).
+   - Hear automatic Supercruise deceleration prompts (the 7-second rule), `SAFE DISENGAGE READY` alerts, route and fuel checks, and non-coercive celestial safety guidance (`CelestialSafetyGuard` with configurable post-jump behavior defaulting to cutting throttle to 0% on arrival, plus `Left Alt + X` 1-shot target/body bypass).
 3. **Trading, Missions, Exploration, Laser Mining & Cargo Salvage:**
    - Fly data courier, commodity delivery, and cargo salvage missions from start to finish, earn credits, and buy and outfit new ships.
    - Find the bodies and signals of a system with the Full Spectrum Scanner (FSS), using spoken directions, beacon ticks, and tuning tones (game build 4.5.0.2).
@@ -26,12 +26,12 @@ Everything below works in the Live ship game (**Elite Dangerous: Horizons** and 
    - Track floating cargo canisters in 360° with 3D audio cues and distance callouts while scooping.
 4. **Docking & Planetary Surface Ports:**
    - Hear 7.5 km docking-range alerts and use an **Advanced Docking Computer** smoothly, or follow manual landing-pad alignment cues (`Left Alt + L`) once docking is granted—both inside stations and on exterior pads (outposts and surface ports).
-   - Descend to planetary surface ports through **Orbital Cruise** and **Glide** with altitude, gravity, pitch/roll, and horizon audio cues.
+   - Descend to planetary surface ports through **Orbital Cruise** and **Glide** with scale-invariant spherical descent geometry, altitude, gravity, pitch/roll, and horizon audio cues (which lock onto the announced dive angle with a chime and stay quiet inside the safe Glide band).
 5. **Manual Space Combat & Emergencies:**
    - Aim manually in space combat using a stereo audio crosshair, a steady firing-cone lock tone, and 3D cues for nearby ships and obstacles.
    - Hear shield, hull, heat, damaged-module, and interdiction alerts—including your active key bindings for countermeasures—plus accidental `Tab` boost protection near stations or obstacles.
 6. **Quick Ship Dashboard, Accessible Elite Launcher & Bilingual Support:**
-   - Press `/` anytime to browse ship status or trigger 23 ship controls, or use quick `Left Alt` shortcuts in flight.
+   - Press `/` anytime to browse ship status or trigger 26 ship and celestial-safety controls, or use quick `Left Alt` shortcuts in flight.
    - Manage **Frontier Launcher** directly inside the accessibility launcher's **Elite Launcher** tabs (open via Steam, choose your game version, check updates or validate files, adjust launcher settings, and browse launcher news).
    - Includes the `EliteAccessKeyboard` v2 keyboard-only preset designed to prevent NVDA key conflicts and accidental cargo ejection.
    - Automatically matches your Windows language (**English** or **Korean**), with an option to switch anytime in the launcher.
@@ -78,7 +78,7 @@ Portable builds can check for and install updates directly from the `Latest` rel
 ## Essential Shortcuts
 
 - **`/`:** Open or close the ship dashboard (`F` Fuel, `S` Shields, `H` Hull/Heat, `P` Power Pips, `G` Ship Systems, `T` Target, `N` Nav/FSD, `L` Location/Docking, `C` Cargo, `M` Missions, `W` Warnings, `R` Comms, `A` Coordinates, `U` Universe & Mining, `I`/`K` Help).
-- **`Left Alt` Flight Quick-Reads:** `S` speed and proximity, `D` destination distance and Supercruise ETA, or your next jump, `H` shields/hull/heat, `V` flight summary, `C` 3D compass/scoop beacon, `G` destination direction and angle, `R` route, next jump, fuel and FSD readiness, `M` ship messages and damaged modules, `O` objectives, `P` planetary attitude and altitude, `A` horizon audio beacon, `L` docking pad alignment, `T` target and weapons/hardpoints, `B` nearby stars/bodies and 3D radar contacts, `F` nearest star and fuel-scoop status, `E` hostile contact bearing and distance, `U` surrounding universe and mining briefing, `N` 3D mining asteroid sonar, `K` live mining status.
+- **`Left Alt` Flight Quick-Reads:** `S` speed and proximity, `D` destination distance and Supercruise ETA, or your next jump, `H` shields/hull/heat, `V` flight summary, `C` 3D compass/scoop beacon, `G` destination direction and angle, `R` route, next jump, fuel and FSD readiness, `M` ship messages and damaged modules, `O` objectives, `P` planetary attitude and altitude, `A` horizon audio beacon, `L` docking pad alignment, `T` target and weapons/hardpoints, `B` nearby stars/bodies and 3D radar contacts, `F` nearest star/planet and fuel-scoop status, `X` 1-shot celestial detour bypass for the current target/body, `E` hostile contact bearing and distance, `U` surrounding universe and mining briefing, `N` 3D mining asteroid sonar, `K` live mining status.
 - **Global Controls:** `Ctrl + Alt + F9` help, `Ctrl + Alt + F10` repeat last announcement, `Ctrl + Alt + F11` switch speech verbosity, `Ctrl + Alt + F12` stop mod (keeps the game running).
 
 For the full keyboard layout, starter-system walkthrough, and mission tips, read the [Player Tutorial](tutorial.md).

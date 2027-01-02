@@ -6,9 +6,9 @@ Implements the user-approved A-option audio design:
 - Low-frequency fundamental diffracts naturally around the head so opposite-side
   targets remain audible even when listening with a single earphone, while subtle
   upper partials engage head-shadow and pinna spectral cues.
-- When the ship enters the aligned cone (in front & off_axis <= 5.5 deg), the
+- When the ship enters the aligned cone (in front & off_axis <= 6.5 deg), the
   solid tone smoothly fades out and plays a warm, low-fatigue ascending two-tone
-  chime (G4 -> D5) dead center once, with hysteresis exit at > 8.0 deg.
+  chime (G4 -> D5) dead center once, with hysteresis exit at > 9.5 deg.
 - Immediately silences on toggle off, no active target, docking, open panels,
   open '/' dashboard, foreground loss, or shutdown.
 """
@@ -20,6 +20,9 @@ import threading
 import time
 from typing import Any, Callable
 
+from native.core.compass_geometry import COMPASS_ALIGN_ENTER_DEG
+
+from ._beacon_math import DEFAULT_AUDIO_TICK_S, exp_smoothing_alpha, slerp_unit_vec
 from ._spatial_synth import (
     DEFAULT_BASE_HZ,
     DEFAULT_UPPER_AIR,
@@ -32,9 +35,12 @@ from ._spatial_synth import (
 )
 
 
+_UNSET = object()
+
 DEFAULT_RADIUS = 2.0
-ALIGN_ENTER_DEG = 6.5
+ALIGN_ENTER_DEG = COMPASS_ALIGN_ENTER_DEG
 ALIGN_EXIT_DEG = 9.5
+ABEAM_HYSTERESIS_VY = 0.045
 # Cargo scoop: predicted miss / allowed miss at which a locked beacon starts sounding again.
 SCOOP_PATH_EXIT_ERROR = 1.25
 STALE_TIMEOUT_NS = 2_500_000_000
@@ -42,7 +48,19 @@ SOLID_MAX_GAIN = 0.68
 CHIME_GAIN = 0.68
 REAR_PULSE_PERIOD_S = 0.42
 REAR_PULSE_ON_S = 0.14
-REAR_PITCH_SCALE = 0.84
+REAR_PITCH_SCALE = 0.92
+
+# Frame-rate-independent exponential smoothing time constants (matched to 60 Hz feel).
+_TAU_POS_NORMAL_S = 0.030
+_TAU_POS_COMBAT_S = 0.013
+_TAU_GAIN_ATTACK_S = 0.047
+_TAU_GAIN_DECAY_S = 0.028
+_TAU_REAR_ATTACK_S = 0.021
+_TAU_REAR_DECAY_S = 0.0146
+_TAU_PITCH_NORMAL_S = 0.047
+_TAU_PITCH_COMBAT_S = 0.021
+_TAU_DUCK_DOWN_S = 0.058
+_TAU_DUCK_UP_S = 0.110
 
 
 _SYNTHIZER_LOCK = threading.Lock()
@@ -268,7 +286,7 @@ class SynthizerHrtfBackend:
         self._reap_chimes()
         self._src.position.value = position
         self._src.gain.value = max(0.0, min(1.0, float(gain)))
-        self._gen.pitch_bend.value = max(0.65, min(1.5, float(pitch_bend)))
+        self._gen.pitch_bend.value = max(0.60, min(1.55, float(pitch_bend)))
 
     def play_lock_chime(self) -> None:
         if self._closed:
@@ -348,6 +366,7 @@ class SpatialCompassBeacon:
 
         self._target_active = False
         self._target_in_front = True
+        self._effective_in_front = True
         self._target_vec: tuple[float, float, float] = (0.0, 1.0, 0.0)
         self._target_el_deg = 0.0
         self._last_compass_ns: int | None = None
@@ -467,6 +486,7 @@ class SpatialCompassBeacon:
                 self._locked_aligned = False
                 self._pending_chime = False
                 self._suppress_lock_chime = False
+                self._effective_in_front = True
                 self._target_duck_scale = 1.0
                 self._cur_duck_scale = 1.0
                 self._cur_gain = 0.0
@@ -523,7 +543,7 @@ class SpatialCompassBeacon:
         self,
         *,
         docked: bool | None = None,
-        gui_focus: int | None = None,
+        gui_focus: Any = _UNSET,
         dashboard_open: bool | None = None,
         foreground: bool | None = None,
     ) -> None:
@@ -532,7 +552,7 @@ class SpatialCompassBeacon:
             prev = (self._docked, self._gui_focus, self._dashboard_open, self._foreground)
             if docked is not None:
                 self._docked = bool(docked)
-            if gui_focus is not None or docked is not None:
+            if gui_focus is not _UNSET:
                 self._gui_focus = gui_focus
             if dashboard_open is not None:
                 self._dashboard_open = bool(dashboard_open)
@@ -595,6 +615,7 @@ class SpatialCompassBeacon:
                     or self._suppress_lock_chime
                 )
                 self._target_active = False
+                self._effective_in_front = True
                 self._locked_aligned = False
                 self._pending_chime = False
                 self._suppress_lock_chime = False
@@ -606,9 +627,17 @@ class SpatialCompassBeacon:
             self._target_active = True
             self._last_compass_ns = now_ns
             in_front = bool(getattr(snapshot, 'in_front', False))
-            self._target_in_front = in_front
             vec = tuple(float(c) for c in snapshot.vector)
-            self._target_vec = _enhance_near_center_vector((vec[0], vec[1], vec[2]), in_front)
+            vy_raw = vec[1]
+            if not was_active or getattr(snapshot, 'source', None) == 'cargo_scoop':
+                self._effective_in_front = in_front
+            elif vy_raw >= ABEAM_HYSTERESIS_VY:
+                self._effective_in_front = True
+            elif vy_raw <= -ABEAM_HYSTERESIS_VY:
+                self._effective_in_front = False
+            eff_in_front = self._effective_in_front
+            self._target_in_front = eff_in_front
+            self._target_vec = _enhance_near_center_vector((vec[0], vec[1], vec[2]), eff_in_front)
             if not was_active:
                 self._cur_vec = self._target_vec
             self._target_el_deg = float(getattr(snapshot, 'elevation_deg', 0.0))
@@ -645,8 +674,9 @@ class SpatialCompassBeacon:
             if (was_ticking != now_ticking) or (not was_chime and self._pending_chime):
                 self._cond.notify_all()
 
-    def step_once(self) -> None:
+    def step_once(self, *, dt_s: float | None = None) -> None:
         """Advance smoothing & backend audio by one tick (also callable directly in tests)."""
+        dt = DEFAULT_AUDIO_TICK_S if dt_s is None else float(dt_s)
         with self._backend_lock:
             with self._lock:
                 need_init = (
@@ -670,7 +700,8 @@ class SpatialCompassBeacon:
                     and not stale
                     and not self._yield_to_crosshair
                 )
-                duck_alpha = 0.25 if self._target_duck_scale < self._cur_duck_scale else 0.14
+                duck_tau = _TAU_DUCK_DOWN_S if self._target_duck_scale < self._cur_duck_scale else _TAU_DUCK_UP_S
+                duck_alpha = exp_smoothing_alpha(dt, duck_tau)
                 self._cur_duck_scale += (self._target_duck_scale - self._cur_duck_scale) * duck_alpha
                 if abs(self._target_duck_scale - self._cur_duck_scale) < 0.005:
                     self._cur_duck_scale = self._target_duck_scale
@@ -692,33 +723,27 @@ class SpatialCompassBeacon:
                         phase = (time.monotonic() - self._phase_t0) % REAR_PULSE_PERIOD_S
                         target_gain = (SOLID_MAX_GAIN * 0.92 * self._cur_duck_scale) if phase < REAR_PULSE_ON_S else 0.0
 
-                # Smooth 3D position interpolation (snappier in combat pursuit to cut overshoot lag)
-                alpha_pos = 0.72 if self._combat_pursuit else 0.42
-                vx = self._cur_vec[0] + (self._target_vec[0] - self._cur_vec[0]) * alpha_pos
-                vy = self._cur_vec[1] + (self._target_vec[1] - self._cur_vec[1]) * alpha_pos
-                vz = self._cur_vec[2] + (self._target_vec[2] - self._cur_vec[2]) * alpha_pos
-                mag = math.sqrt(vx * vx + vy * vy + vz * vz)
-                if mag > 1e-4:
-                    vx, vy, vz = vx / mag, vy / mag, vz / mag
+                # Frame-rate-independent SLERP position smoothing (snappier in combat pursuit).
+                pos_tau = _TAU_POS_COMBAT_S if self._combat_pursuit else _TAU_POS_NORMAL_S
+                alpha_pos = exp_smoothing_alpha(dt, pos_tau)
+                vx, vy, vz = slerp_unit_vec(self._cur_vec, self._target_vec, alpha_pos)
                 self._cur_vec = (vx, vy, vz)
 
                 if not self._target_in_front and can_play and not self._locked_aligned:
-                    alpha_gain = 0.68 if target_gain == 0.0 else 0.55
+                    gain_tau = _TAU_REAR_DECAY_S if target_gain == 0.0 else _TAU_REAR_ATTACK_S
                 else:
-                    alpha_gain = 0.45 if target_gain == 0.0 else 0.30
+                    gain_tau = _TAU_GAIN_DECAY_S if target_gain == 0.0 else _TAU_GAIN_ATTACK_S
+                alpha_gain = exp_smoothing_alpha(dt, gain_tau)
                 self._cur_gain += (target_gain - self._cur_gain) * alpha_gain
                 if target_gain == 0.0 and self._cur_gain < 0.008:
                     self._cur_gain = 0.0
 
                 target_pitch = _elevation_pitch_bend(self._target_el_deg)
                 if not self._target_in_front:
-                    if self._combat_pursuit:
-                        # Preserve clear up/down pitch contrast behind the ship so the pilot knows
-                        # immediately whether Pitch Up (I) or Pitch Down (K) flips faster.
-                        target_pitch = max(0.65, min(1.42, target_pitch * 0.92))
-                    else:
-                        target_pitch = max(0.65, target_pitch * REAR_PITCH_SCALE)
-                alpha_pitch = 0.55 if self._combat_pursuit else 0.30
+                    # Preserve clear up/down pitch contrast behind the ship; pulsing cadence already signals rear.
+                    target_pitch = max(0.60, min(1.42, target_pitch * REAR_PITCH_SCALE))
+                pitch_tau = _TAU_PITCH_COMBAT_S if self._combat_pursuit else _TAU_PITCH_NORMAL_S
+                alpha_pitch = exp_smoothing_alpha(dt, pitch_tau)
                 self._cur_pitch += (target_pitch - self._cur_pitch) * alpha_pitch
 
                 pos = (vx * self._radius, vy * self._radius, vz * self._radius)
@@ -739,18 +764,27 @@ class SpatialCompassBeacon:
                     self._cond.notify_all()
 
     def _audio_loop(self) -> None:
+        last_tick_mono: float | None = None
         while True:
             with self._cond:
+                was_parked = False
                 while not self._stop.is_set() and not self._should_tick_locked():
+                    was_parked = True
                     self._cond.wait()
                 if self._stop.is_set():
                     return
-            self.step_once()
+            now_mono = time.monotonic()
+            if was_parked or last_tick_mono is None:
+                dt_s = DEFAULT_AUDIO_TICK_S
+            else:
+                dt_s = now_mono - last_tick_mono
+            last_tick_mono = now_mono
+            self.step_once(dt_s=dt_s)
             with self._cond:
                 if self._stop.is_set():
                     return
                 if self._should_tick_locked():
-                    self._cond.wait(1.0 / 60.0)
+                    self._cond.wait(DEFAULT_AUDIO_TICK_S)
 
     def status(self) -> dict[str, Any]:
         with self._lock:
@@ -775,6 +809,7 @@ class SpatialCompassBeacon:
             self._enabled = False
             self._locked_aligned = False
             self._pending_chime = False
+            self._effective_in_front = True
             self._cur_gain = 0.0
             self._stop.set()
             self._cond.notify_all()

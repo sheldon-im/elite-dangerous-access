@@ -135,6 +135,7 @@ class LauncherWindowTests(unittest.TestCase):
                     frame.btn_speech_test,
                     frame.btn_help,
                     frame.btn_check_update,
+                    *frame.safety_controls.label_controls(),
                 ],
             ),
             (
@@ -1043,6 +1044,63 @@ class LauncherWindowTests(unittest.TestCase):
             finally:
                 frame.Close()
                 self._app.ProcessPendingEvents()
+
+    def test_4_axis_safety_controls_unique_mnemonics_ko_en_and_update_setting_non_clobber(self):
+        from elite_access.launcher_settings import (
+            VALID_BEACON_DETOUR_POLICIES,
+            VALID_CELESTIAL_AUDIO_MODES,
+            VALID_CELESTIAL_GUARD_MODES,
+            VALID_POST_JUMP_BEHAVIORS,
+        )
+
+        # Updating individual 4-axis settings via LauncherController preserves all sibling axes.
+        s1 = self.controller.update_setting(celestial_guard_mode='alert_only')
+        self.assertEqual(s1.celestial_guard_mode, 'alert_only')
+        self.assertEqual(s1.post_jump_behavior, 'dethrottle_only')
+        s2 = self.controller.update_setting(post_jump_behavior='dethrottle_and_turn')
+        self.assertEqual(s2.celestial_guard_mode, 'alert_only')
+        self.assertEqual(s2.post_jump_behavior, 'dethrottle_and_turn')
+        s3 = self.controller.update_setting(beacon_detour_policy='emergency_only')
+        self.assertEqual(s3.beacon_detour_policy, 'emergency_only')
+        self.assertEqual(s3.post_jump_behavior, 'dethrottle_and_turn')
+        s4 = self.controller.update_setting(celestial_audio_mode='emergency_only')
+        self.assertEqual(s4.celestial_audio_mode, 'emergency_only')
+        self.assertEqual(s4.celestial_guard_mode, 'alert_only')
+        self.assertEqual(load_launcher_settings(self.project), s4)
+
+        frame = LauncherFrame(self.controller, auto_start=False)
+        try:
+            sc = frame.safety_controls
+            self.assertEqual(
+                sc.choice_celestial_guard_mode.GetSelection(),
+                VALID_CELESTIAL_GUARD_MODES.index('alert_only'),
+            )
+            self.assertEqual(
+                sc.choice_post_jump_behavior.GetSelection(),
+                VALID_POST_JUMP_BEHAVIORS.index('dethrottle_and_turn'),
+            )
+            self.assertEqual(
+                sc.choice_beacon_detour_policy.GetSelection(),
+                VALID_BEACON_DETOUR_POLICIES.index('emergency_only'),
+            )
+            self.assertEqual(
+                sc.choice_celestial_audio_mode.GetSelection(),
+                VALID_CELESTIAL_AUDIO_MODES.index('emergency_only'),
+            )
+            self._assert_unique_mnemonics(frame)
+
+            # Switch to English and check unique mnemonics across the entire frame including 4-axis controls.
+            frame.choice_language.SetSelection(VALID_LANGUAGES.index('en'))
+            frame._on_language_changed(wx.CommandEvent(wx.wxEVT_CHOICE))
+            self._app.ProcessPendingEvents()
+            self._assert_unique_mnemonics(frame)
+            self.assertEqual(sc.choice_celestial_guard_mode.GetName(), 'Celestial Safety Guard')
+            self.assertEqual(sc.choice_post_jump_behavior.GetName(), 'Post-Jump Behavior')
+            self.assertEqual(sc.choice_beacon_detour_policy.GetName(), 'Beacon Detour Policy')
+            self.assertEqual(sc.choice_celestial_audio_mode.GetName(), 'Celestial Audio Mode')
+        finally:
+            frame.Close()
+            self._app.ProcessPendingEvents()
 
 
 if __name__ == '__main__':

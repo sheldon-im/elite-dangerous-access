@@ -19,6 +19,7 @@ from ..scoop_target_filter import (
 )
 from ..state_catalog import state_entry_value
 from ..ui import UIProvider
+from .celestial_safety_sync import apply_radar_safety_decision
 
 _ORIG_COMPANION_SNAPSHOT = AccessibilityEngine.companion_snapshot
 _ORIG_LOADOUT_MODULES = AccessibilityEngine.loadout_modules
@@ -61,6 +62,7 @@ class TacticalMonitorsMixin:
             and not docked_now
             and not docking_comp_now
             and not supercruise_now
+            and not (_val('flight.glide_mode') is True)
             and gui_focus_now in (None, 0)
             and not dash_open_now
             and is_fg_now
@@ -278,84 +280,20 @@ class TacticalMonitorsMixin:
             if callable(getattr(self, '_evaluate_enhanced_beacon', None))
             else None
         )
-        collider_snd = getattr(self, 'collider_soundscape', None)
-        beacon_guiding_star = bool(self.spatial_beacon is not None and self.spatial_beacon.enabled)
-        soundscape_star_active = bool(
-            allow_audio and beacon_guiding_star and collider_snd is not None and collider_snd.enabled
-            and not collider_snd.status().get('backend_error') and enh_sol is not None
-            and any(c.kind == 'hazard_star' for c in enh_sol.colliders)
+        apply_radar_safety_decision(
+            self,
+            latest_snap,
+            enh_sol,
+            allow_audio=allow_audio,
+            allow_speech=allow_speech,
+            supercruise_now=supercruise_now,
+            docked_now=docked_now,
+            near_planet_now=near_planet_now,
+            landing_approach_now=landing_approach_now,
+            overheating_now=overheating_now,
+            scooping_now=scooping_now,
+            impact_now=impact_now,
         )
-        star_adv = getattr(self, 'star_avoidance', None)
-        if star_adv is None:
-            return
-
-        # Pre-check audio availability before evaluating speech cooldowns.
-        # When Enhanced 3D Beacon detour + 3D collider soundscape is actively guiding,
-        # suppress redundant legacy verbal star-evasion chatter.
-        suppress_legacy_star_speech = (not allow_speech) or bool(
-            soundscape_star_active and enh_sol is not None and enh_sol.detour_active
-            and self.spatial_beacon is not None and self.spatial_beacon.enabled
-        )
-        decision = star_adv.evaluate(
-            latest_snap, overheating=overheating_now, heat_pct=self._fresh_heat_pct(),
-            scooping=scooping_now, impact=impact_now, supercruise=supercruise_now,
-            body_is_planet=near_planet_now, suppress_planet_looming=landing_approach_now,
-            intentional_body_approach=bool(enh_sol is not None and getattr(enh_sol, 'intentional_body_approach', False)),
-            audio_evasion_active=(allow_audio or soundscape_star_active),
-            suppress_speech=suppress_legacy_star_speech,
-        )
-        prev_blocks = bool(getattr(self, '_star_blocks_forward_path', False))
-        new_blocks = bool(decision.blocks_forward_path and supercruise_now and not docked_now)
-        if new_blocks != prev_blocks:
-            self._star_blocks_forward_path = new_blocks
-            self._sync_dashboard_context()
-
-        if soundscape_star_active:
-            if self.proximity_beacon is not None:
-                self.proximity_beacon.update_star_evasion(
-                    active=False,
-                    behind_safe=decision.behind_safe,
-                    suppressed=False,
-                )
-        elif allow_audio and decision.audio_active:
-            if self.proximity_beacon is None:
-                self.proximity_beacon = ProximityAudioBeacon(enabled=True)
-            if self.proximity_beacon.enabled:
-                self.proximity_beacon.update_star_evasion(
-                    active=True,
-                    escape_local_ruf=decision.escape_local_ruf,
-                    escape_direction_code=decision.escape_direction_code,
-                    urgency=decision.urgency,
-                    behind_safe=decision.behind_safe,
-                    suppressed=False,
-                )
-                if self.proximity_beacon.status().get('backend_error'):
-                    self._proximity_error_announced = True
-        elif self.proximity_beacon is not None:
-            self.proximity_beacon.update_star_evasion(
-                active=False,
-                behind_safe=decision.behind_safe,
-                suppressed=False,
-            )
-        if self.proximity_beacon is not None:
-            self.state['proximity_beacon'] = self.proximity_beacon.status()
-
-        if decision.speech and allow_speech:
-            msg = self.engine.make_message(
-                decision.speech,
-                decision.priority,
-                f'{decision.key or "star:evade"}:{time.monotonic_ns()}',
-                scope='status',
-            )
-            self.deliver([msg])
-            self.record('system', 'star_avoidance_alert', {
-                'trigger': 'thermal_radar',
-                'text': decision.speech,
-                'priority': decision.priority,
-                'behind_safe': decision.behind_safe,
-                'escape_direction': decision.escape_direction_code,
-                'radar': latest_snap.to_record(),
-            })
 
     def _poll_docking_monitor(self) -> None:
         if self.engine is None or self._docking_samples.empty():
@@ -445,6 +383,7 @@ class TacticalMonitorsMixin:
                 verbosity=verbosity,
                 bindings=self.bindings,
                 suppress_reloading=bool(hardpoints_now is True or getattr(self, '_cached_combat_context_active', False)),
+                suppress_scoop_heat_alerts=(str(getattr(self, '_celestial_guard_mode', 'balanced') or 'balanced') != 'off'),
             )
             if alerts:
                 all_alerts.extend(alerts)

@@ -14,6 +14,10 @@ from typing import Any, Mapping
 
 from .accessibility import AccessibilityEngine, FOCUS, GUI_FOCUS, INFO
 from .dashboard_help import dashboard_help_text
+from .dashboard_safety_items import (
+    build_celestial_safety_dashboard_items,
+    handle_celestial_safety_dashboard_action,
+)
 from .dashboard_universe import build_universe_category_for_dashboard, format_universe_quick_read
 from .docking_reasons import docking_denied_reason
 from .i18n import format_credits, format_tons, is_korean, pick, plural_en, position_text, t
@@ -625,6 +629,8 @@ class ShipDashboard:
         bindings: Mapping[str, Any] | None = None,
         post_jump_avoidance_getter=None,
         on_toggle_post_jump_avoidance=None,
+        celestial_settings_getter=None,
+        on_cycle_celestial_setting=None,
         runtime_module_faults_getter=None,
         ship_messages_getter=None,
         orbital_snapshot_getter=None,
@@ -637,6 +643,8 @@ class ShipDashboard:
         self._bindings = bindings
         self._post_jump_avoidance_getter = post_jump_avoidance_getter
         self._on_toggle_post_jump_avoidance = on_toggle_post_jump_avoidance
+        self._celestial_settings_getter = celestial_settings_getter
+        self._on_cycle_celestial_setting = on_cycle_celestial_setting
         self._runtime_module_faults_getter = runtime_module_faults_getter
         self._ship_messages_getter = ship_messages_getter
         self._orbital_snapshot_getter = orbital_snapshot_getter
@@ -1046,18 +1054,13 @@ class ShipDashboard:
                     item_id, label, f'{state_val}, {key_hint}',
                     action_name=action_name, action_context=active_ctx,
                 ))
-                if (item_id == 'ctrl.stop_speed'
-                        and callable(self._post_jump_avoidance_getter)
-                        and callable(self._on_toggle_post_jump_avoidance)):
-                    avoid_on = bool(self._post_jump_avoidance_getter())
-                    items.append(DashboardItem(
-                        'ctrl.post_jump_avoidance',
-                        pick('도약 후 자동 안전 회피', 'Post-jump star avoidance'),
-                        pick('켜짐 (Enter로 끄기)', 'On (Enter to turn off)')
-                        if avoid_on
-                        else pick('꺼짐 (Enter로 켜기)', 'Off (Enter to turn on)'),
-                        action_name='__toggle_post_jump_avoidance__',
-                        action_context='internal',
+                if item_id == 'ctrl.stop_speed':
+                    items.extend(build_celestial_safety_dashboard_items(
+                        DashboardItem,
+                        celestial_settings_getter=self._celestial_settings_getter,
+                        on_cycle_celestial_setting=self._on_cycle_celestial_setting,
+                        post_jump_avoidance_getter=self._post_jump_avoidance_getter,
+                        on_toggle_post_jump_avoidance=self._on_toggle_post_jump_avoidance,
                     ))
             return items
         if cat_id == 'ship':
@@ -1555,13 +1558,13 @@ class ShipDashboard:
             if item.action_name is None:
                 text = f'{item.label}: {item.detail_text or item.value_text}'
                 return DashboardResult((self._msg(text, 'detail'),))
-            if item.action_name == '__toggle_post_jump_avoidance__' and callable(self._on_toggle_post_jump_avoidance):
-                now_on = bool(self._on_toggle_post_jump_avoidance())
-                state_lbl = pick('켜짐', 'on') if now_on else pick('꺼짐', 'off')
-                return DashboardResult((self._msg(
-                    t('도약 후 자동 안전 회피 {state}', 'Post-jump star avoidance {state}', state=state_lbl),
-                    'action',
-                ),))
+            safety_msg = handle_celestial_safety_dashboard_action(
+                item.action_name,
+                on_cycle_celestial_setting=self._on_cycle_celestial_setting,
+                on_toggle_post_jump_avoidance=self._on_toggle_post_jump_avoidance,
+            )
+            if safety_msg is not None:
+                return DashboardResult((self._msg(safety_msg, 'action'),))
             binding = self._lookup_binding(item.action_name, item.action_context)
             if binding is None:
                 text = t(

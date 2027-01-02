@@ -416,6 +416,7 @@ class ProximityAudioBeacon:
         self._impact = False
         self._suppressed = False
         self._effective_level = 0
+        self._celestial_audio_mode = 'auto'
 
         # Spatial forward obstacle evasion overlay (takes priority over omnidirectional PROX).
         self._evasion_impact_state = 0
@@ -696,6 +697,83 @@ class ProximityAudioBeacon:
                 self._ensure_backend()
         return evasion_live
 
+    def set_celestial_audio_mode(self, mode: str) -> str:
+        """Configure celestial audio mode ('off' | 'emergency_only' | 'auto')."""
+        norm = mode.strip().casefold() if isinstance(mode, str) else 'auto'
+        if norm not in ('off', 'emergency_only', 'auto'):
+            norm = 'auto'
+        need_silence = False
+        with self._cond:
+            self._celestial_audio_mode = norm
+            if norm == 'off' or (norm == 'emergency_only' and self._star_evasion_urgency < 2):
+                self._star_evasion_urgency = 0
+                self._star_evasion_pan = 0.0
+                self._star_evasion_pitch_bend = 1.0
+                self._star_evasion_cue_kind = None
+                self._star_evasion_period_s = None
+                prev_eff = self._effective_level
+                self._effective_level = self._compute_effective_level_locked()
+                if self._effective_level == 0:
+                    self._last_tick_at = None
+                    need_silence = prev_eff > 0
+            self._cond.notify_all()
+        if need_silence:
+            self._silence_backend_now()
+        return norm
+
+    def update_celestial_decision(self, decision: Any, *, suppressed: bool = False) -> bool:
+        """Drive celestial evasion audio strictly from a ``SafetyDecision``."""
+        if decision is None or suppressed or not bool(getattr(decision, 'audio_cue_active', False)):
+            return self.update_star_evasion(active=False, behind_safe=True, suppressed=suppressed)
+        lvl = int(getattr(decision, 'audio_level', 1) or 1)
+        pan = float(getattr(decision, 'audio_pan', 0.0) or 0.0)
+        pitch = float(getattr(decision, 'audio_pitch_bend', 1.0) or 1.0)
+        period_s = 0.22 if lvl >= 2 else 0.34
+        need_silence = False
+        need_sync_init = False
+        star_live = False
+        with self._cond:
+            if self._closed:
+                return False
+            prev_eff = self._effective_level
+            prev_urg = self._star_evasion_urgency
+            if self._celestial_audio_mode == 'off' or (self._celestial_audio_mode == 'emergency_only' and lvl < 2):
+                self._star_evasion_urgency = 0
+                self._star_evasion_pan = 0.0
+                self._star_evasion_pitch_bend = 1.0
+                self._star_evasion_period_s = None
+                self._star_evasion_cue_kind = None
+            else:
+                self._suppressed = False
+                self._star_evasion_urgency = max(1, lvl)
+                self._star_evasion_pan = max(-1.0, min(1.0, pan)) if math.isfinite(pan) else 0.0
+                self._star_evasion_pitch_bend = max(0.70, min(1.42, pitch)) if math.isfinite(pitch) else 1.0
+                self._star_evasion_period_s = period_s
+                self._star_evasion_cue_kind = 'evade'
+            new_eff = self._compute_effective_level_locked()
+            self._effective_level = new_eff
+            star_live = bool(
+                new_eff > 0
+                and self._evasion_cue_kind is None
+                and self._star_evasion_cue_kind is not None
+                and self._backend_error is None
+            )
+            if new_eff == 0:
+                self._last_tick_at = None
+                need_silence = (prev_eff > 0) or (self._backend is not None)
+            else:
+                if new_eff > prev_eff or self._star_evasion_urgency > prev_urg:
+                    self._last_tick_at = None
+                need_sync_init = (not self._lazy_init) and (self._backend is None)
+                self._ensure_thread_locked()
+            self._cond.notify_all()
+        if need_silence:
+            self._silence_backend_now()
+        elif need_sync_init:
+            with self._backend_lock:
+                self._ensure_backend()
+        return star_live
+
     def update_star_evasion(
         self,
         *,
@@ -726,18 +804,23 @@ class ProximityAudioBeacon:
                 return False
             prev_eff = self._effective_level
             prev_urg = self._star_evasion_urgency
+            mode_blocks = (
+                self._celestial_audio_mode == 'off'
+                or (self._celestial_audio_mode == 'emergency_only' and int(urgency or 1) < 2)
+            )
+            eff_params = None if mode_blocks else params
             if suppressed:
                 self._suppressed = True
-            elif params is not None:
+            elif eff_params is not None:
                 self._suppressed = False
-            if params is None:
+            if eff_params is None:
                 self._star_evasion_urgency = 0
                 self._star_evasion_pan = 0.0
                 self._star_evasion_pitch_bend = 1.0
                 self._star_evasion_period_s = None
                 self._star_evasion_cue_kind = None
             else:
-                pan, pitch_bend, period_s, cue_kind = params
+                pan, pitch_bend, period_s, cue_kind = eff_params
                 self._star_evasion_urgency = max(1, int(urgency or 1))
                 self._star_evasion_pan = pan
                 self._star_evasion_pitch_bend = pitch_bend

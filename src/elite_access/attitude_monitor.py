@@ -28,6 +28,7 @@ SETTLE_DELAY_S = 0.28
 SETTLE_MIN_DELTA_ATTITUDE_DEG = 3.0
 SETTLE_MIN_DELTA_HEADING_DEG = 4.0
 STEP_COOLDOWN_S = 0.35
+HEADING_GIMBAL_LOCK_PITCH_DEG = 75.0
 
 ATTITUDE_PRIORITY = 45
 INVERTED_PRIORITY = 65
@@ -215,8 +216,15 @@ class AttitudeSpeechMonitor:
                 self._roll_last_move = now
                 self._anchor_roll = roll_f
 
+        heading_gimbal_locked = bool(pitch_f is not None and abs(pitch_f) >= HEADING_GIMBAL_LOCK_PITCH_DEG)
         if hdg_f is not None:
-            if self._anchor_heading is None or abs(_circular_delta_deg(hdg_f, self._anchor_heading)) >= MOTION_THRESHOLD_DEG:
+            if heading_gimbal_locked:
+                # Suppress gimbal-pole heading noise during steep climbs/dives without losing sync.
+                self._heading_moving = False
+                self._anchor_heading = hdg_f
+                self._spoken_heading = hdg_f
+                self._last_heading_step = None
+            elif self._anchor_heading is None or abs(_circular_delta_deg(hdg_f, self._anchor_heading)) >= MOTION_THRESHOLD_DEG:
                 self._heading_moving = True
                 self._heading_last_move = now
                 self._anchor_heading = hdg_f
@@ -323,7 +331,7 @@ class AttitudeSpeechMonitor:
                         self._spoken_roll = c_norm
                         self._last_roll_step = c_norm
 
-        if hdg_f is not None:
+        if hdg_f is not None and not heading_gimbal_locked:
             if self._heading_moving and can_step and prev_hdg is not None:
                 crossed = _crossed_step_circular(prev_hdg, hdg_f, self._step_deg)
                 if crossed is not None and crossed != self._last_heading_step:
@@ -354,7 +362,7 @@ class AttitudeSpeechMonitor:
                 self._spoken_roll = roll_f
                 self._last_roll_step = None
 
-        if hdg_f is not None and self._heading_moving and (now - self._heading_last_move) >= self._settle_delay_s:
+        if hdg_f is not None and not heading_gimbal_locked and self._heading_moving and (now - self._heading_last_move) >= self._settle_delay_s:
             self._heading_moving = False
             if (self._spoken_heading is None
                     or abs(_circular_delta_deg(hdg_f, self._spoken_heading)) >= SETTLE_MIN_DELTA_HEADING_DEG):

@@ -35,6 +35,7 @@ _SIMPLE_TOPIC_HANDLERS: dict[str, str] = {
     'universe_status': '_handle_universe_status_hotkey',
     'mining_sonar': '_handle_mining_sonar_hotkey',
     'mining_status': '_handle_mining_status_hotkey',
+    'celestial_bypass': '_hotkey_celestial_bypass',
 }
 
 
@@ -129,6 +130,7 @@ class HotkeysMixin:
             detour_kind=(sol.detour_kind if sol is not None else None),
             safe_disengage_ready=bool(sol is not None and getattr(sol, 'safe_disengage_ready', False)),
             lock_key_hint=lock_hint,
+            detour_slew_converged=bool(getattr(sol, 'detour_slew_converged', True)) if sol is not None else True,
         )
         if callable(getattr(self, '_note_turn_countdown_manual_read', None)):
             self._note_turn_countdown_manual_read()
@@ -206,8 +208,9 @@ class HotkeysMixin:
                 )
             else:
                 preserve_t = bool(interdicted_active or getattr(self, '_escape_align_active', False))
-            detour_susp_t = bool(sol_now_toggle is not None and getattr(sol_now_toggle, 'detour_active', False)) and not preserve_t
-            star_susp_t = bool(getattr(self, '_star_blocks_forward_path', False)) and sc_now_toggle and not preserve_t
+            allow_raw_escape_t = bool(preserve_t and not getattr(self, '_escape_align_is_jump', False))
+            detour_susp_t = bool(sol_now_toggle is not None and getattr(sol_now_toggle, 'detour_active', False)) and not allow_raw_escape_t
+            star_susp_t = bool(getattr(self, '_star_blocks_forward_path', False)) and sc_now_toggle and not allow_raw_escape_t
             self.compass_align.update_context(
                 suspended=(not align_allowed or interdicted_active or sca_active or detour_susp_t or star_susp_t),
             )
@@ -630,27 +633,27 @@ class HotkeysMixin:
         if self._hotkey_out_of_game_blocked() or self.engine is None:
             return
         from ..radar_readouts import build_star_status_readout
-
         text, snap = build_star_status_readout(self, max_age_s=2.5)
         msg = self.engine.make_message(text, 55, f'hud:star_status:{time.monotonic_ns()}', scope='hud_query')
         self.deliver([msg])
-        self.record('system', 'star_status_read', {
-            'text': text,
-            'radar': snap.to_record() if snap is not None else None,
-        })
+        self.record('system', 'star_status_read', {'text': text, 'radar': snap.to_record() if snap is not None else None})
 
     def _handle_hostile_status_hotkey(self) -> None:
         if self._hotkey_out_of_game_blocked() or self.engine is None:
             return
         from ..radar_readouts import build_hostile_status_readout
-
         text, snap = build_hostile_status_readout(self, max_age_s=2.5)
         msg = self.engine.make_message(text, 55, f'hud:hostile_status:{time.monotonic_ns()}', scope='hud_query')
         self.deliver([msg])
-        self.record('system', 'hostile_status_read', {
-            'text': text,
-            'radar': snap.to_record() if snap is not None else None,
-        })
+        self.record('system', 'hostile_status_read', {'text': text, 'radar': snap.to_record() if snap is not None else None})
+
+    def _hotkey_celestial_bypass(self) -> None:
+        if self._hotkey_out_of_game_blocked() or self.engine is None:
+            return
+        from .celestial_safety_sync import toggle_celestial_bypass_hotkey
+        text, armed, meta = toggle_celestial_bypass_hotkey(self)
+        self.deliver([self.engine.make_message(text, 60, f'hud:celestial_bypass:{time.monotonic_ns()}', scope='hud_query')])
+        self.record('system', 'celestial_bypass_toggle', {'armed': armed, 'text': text, **meta})
 
     def _handle_combat_status_hotkey(self) -> None:
         if self._hotkey_out_of_game_blocked():

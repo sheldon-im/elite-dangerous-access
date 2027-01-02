@@ -8,13 +8,20 @@ import threading
 import time
 from typing import Any
 
+from native.core.location_types import is_planetary_body_target_type, is_surface_target_type
+from native.core.compass_geometry import COMPASS_ALIGN_ENTER_DEG
+
+from ..celestial_safety import FlightPhase, TargetIntent
 from ..enhanced_beacon import (
     ColliderSoundscapeEngine,
     GuidedBeaconSolution,
     is_self_targeted_star,
+    parse_speed_lookahead_scale,
     ship_angular_speed_deg_s,
 )
 from ..i18n import pick
+from ..planetary_geometry import is_in_orbital_cruise_band
+from ..planetary_monitor import is_body_self_target
 from ..scoop_target_filter import (
     ScoopTargetFilter,
     filter_collector_limpet_collision,
@@ -22,10 +29,50 @@ from ..scoop_target_filter import (
     is_scoop_reading,
 )
 from ..ui import UIProvider
+from .celestial_safety_sync import _reset_celestial_safety_state, evaluate_celestial_safety
 
 SCANNER_PICTURE_S = 2.5
 SAY_BLIND_S = 4.0
 POST_JUMP_SPEECH_QUIET_S = 4.0
+
+
+_HORIZONTAL_POLE_MIN_NORM = 0.25
+
+
+def _flatten_compass_horizontal(cmp_snap: Any) -> Any:
+    """Clamp downward CompassSnapshot pitch onto the horizontal plane (vz=0).
+
+    Leaves level/upward vectors (``vz >= 0``) untouched so overhead targets
+    keep accurate 3D elevation guidance, and stabilizes near-nadir poles
+    (horizontal norm < ``0.25``) to straight-ahead instead of amplifying noise.
+    """
+    if cmp_snap is None or not getattr(cmp_snap, 'active', False) or not is_dataclass(cmp_snap):
+        return cmp_snap
+    vec = getattr(cmp_snap, 'vector', None)
+    if not isinstance(vec, (tuple, list)) or len(vec) != 3:
+        return cmp_snap
+    vx, vy, vz = float(vec[0]), float(vec[1]), float(vec[2])
+    if not (math.isfinite(vx) and math.isfinite(vy) and math.isfinite(vz)):
+        return cmp_snap
+    if vz >= 0.0:
+        return cmp_snap
+    horiz = math.hypot(vx, vy)
+    if horiz >= _HORIZONTAL_POLE_MIN_NORM:
+        nx, ny = vx / horiz, vy / horiz
+    else:
+        nx, ny = 0.0, 1.0
+    az_deg = math.degrees(math.atan2(nx, ny))
+    in_front = ny >= 0.0
+    aligned = in_front and abs(az_deg) <= COMPASS_ALIGN_ENTER_DEG
+    return replace(
+        cmp_snap,
+        vector=(nx, ny, 0.0),
+        azimuth_deg=az_deg,
+        elevation_deg=0.0,
+        off_axis_deg=abs(az_deg),
+        in_front=in_front,
+        aligned=aligned,
+    )
 
 
 class EnhancedBeaconSyncMixin:
@@ -163,6 +210,7 @@ class EnhancedBeaconSyncMixin:
             router = getattr(self, 'enhanced_router', None)
             if router is not None:
                 router.reset()
+            _reset_celestial_safety_state(self, reset_bypass=bool(close_soundscape or clear_seamless))
             countdown = getattr(self, 'turn_countdown', None)
             if countdown is not None:
                 countdown.reset()
@@ -322,6 +370,7 @@ class EnhancedBeaconSyncMixin:
                 'docking_computer': False, 'supercruise_assist': False, 'gui_focus': 0,
                 'dash_open': False, 'is_fg': True, 'system_name': None, 'body_name': None,
                 'dest_name': None, 'near_planet': False, 'approach_bid': None, 'dest_bid': None,
+                'altitude_m': None, 'planet_radius_m': None,
                 'star_bid': None, 'star_name': None, 'sys_addr': None,
                 'verbosity': 'normal', 'post_jump_active': False,
             }
@@ -349,10 +398,12 @@ class EnhancedBeaconSyncMixin:
         ref_fn = getattr(self, '_refresh_arrival_auto_target_cache', None)
         if callable(ref_fn):
             dest_name_now, dest_bid_now = ref_fn(dest_name_now, dest_bid_now)
+        alt_m_val = _val('position.altitude')
+        planet_radius_val = _val('position.planet_radius')
         near_planet_now = bool(
             getattr(self, '_orbital_monitor_active', False)
             or getattr(self, '_orbital_hud_live', False)
-            or _val('position.altitude') is not None
+            or alt_m_val is not None
         )
         ctrl = getattr(self, 'controller', None)
         pja = getattr(self, 'post_jump_avoidance', None)
@@ -364,14 +415,26 @@ class EnhancedBeaconSyncMixin:
             else (vehicle_val in ('ship', 'srv', 'fighter'))
         )
         fsd_jump_now = bool(_val('flight.fsd_jump') is True or getattr(self, '_hyperspace_jump_in_progress', False))
+        fuel_m = _val('fuel.main')
+        fuel_c = _val('ship.fuel_capacity')
+        fuel_pct = (
+            max(0.0, min(100.0, (float(fuel_m) / float(fuel_c)) * 100.0))
+            if (isinstance(fuel_m, (int, float)) and not isinstance(fuel_m, bool)
+                and isinstance(fuel_c, (int, float)) and not isinstance(fuel_c, bool) and fuel_c > 0)
+            else None
+        )
         ctx = {
             'in_game': in_game_now,
             'fsd_jump': fsd_jump_now,
             'docked': docked_now,
+            'landed': _val('vehicle.landed') is True,
             'supercruise': supercruise_now,
             'glide': glide_now,
+            'fsd_charging': _val('flight.fsd_charging') is True,
+            'sco_active': _val('flight.supercruise_overcharge') is True,
             'overheating': overheating_now,
             'scooping': scooping_now,
+            'fuel_pct': fuel_pct,
             'cargo_scoop': _val('controls.cargo_scoop') is True,
             'interdicted': interdicted_now,
             'docking_computer': bool(getattr(self, '_docking_computer_active', False)),
@@ -383,6 +446,8 @@ class EnhancedBeaconSyncMixin:
             'body_name': body_name_now,
             'dest_name': dest_name_now,
             'near_planet': near_planet_now,
+            'altitude_m': alt_m_val,
+            'planet_radius_m': planet_radius_val,
             'near_star': bool(getattr(self, '_star_neighborhood_active', False)) and not near_planet_now,
             'approach_bid': getattr(self, '_current_approach_body_id', None),
             'dest_bid': dest_bid_now,
@@ -482,6 +547,14 @@ class EnhancedBeaconSyncMixin:
                     hud_name, _hud_dist = hud_meta_fn(max_age_s=6.0)
                 if hud_name:
                     dest_name_now = hud_name
+        t_code = getattr(nav_target, 'target_type_code', None) if nav_target is not None else None
+        t_name_str = str(getattr(nav_target, 'target_type_name', '') or '') if nav_target is not None else ''
+        surface_nav_target = bool(
+            (isinstance(t_code, int) and not isinstance(t_code, bool) and (
+                is_surface_target_type(t_code) or is_planetary_body_target_type(t_code)
+            ))
+            or t_name_str in ('planet', 'planet_non_landable', 'surface_port', 'surface_settlement', 'surface_or_signal')
+        )
         same_body_dest = bool(
             (approach_bid is not None and dest_bid is not None and approach_bid == dest_bid)
             or (
@@ -490,10 +563,14 @@ class EnhancedBeaconSyncMixin:
                 and body_name_now.strip()
                 and dest_name_now.strip().casefold() == body_name_now.strip().casefold()
             )
-            or (
-                nav_target is not None
-                and getattr(nav_target, 'target_type_name', '') in ('planet', 'surface_or_signal')
-            )
+            or surface_nav_target
+        )
+        body_self_target_now = is_body_self_target(
+            body_name=body_name_now,
+            destination_name=dest_name_now,
+            nav_target=nav_target,
+            approach_body_id=approach_bid,
+            dest_body_id=dest_bid,
         )
         dest_is_primary_star_now = is_self_targeted_star(
             supercruise=supercruise_now, body_is_planet=near_planet_now,
@@ -555,8 +632,32 @@ class EnhancedBeaconSyncMixin:
             col_ts = float(getattr(self, '_latest_collision_snap_mono', 0.0) or 0.0)
             if col_snap is not None and col_ts > 0.0 and (now_m - col_ts) > 2.5:
                 col_snap = None
+            sb = getattr(self, 'spatial_beacon', None)
+            beacon_live = bool(sb is not None and sb.enabled)
             spd_txt = getattr(self, '_latest_hud_speed_text', None)
             fresh_heat = self._fresh_heat_pct()
+            sco_now = bool(ctx.get('sco_active', False))
+            lookahead_val, _ = parse_speed_lookahead_scale(
+                spd_txt,
+                supercruise=supercruise_now,
+                speed_ms_native=native_speed_ms,
+                sco_active=sco_now,
+            )
+            safety_sit, safety_dec = evaluate_celestial_safety(
+                self,
+                ctx=ctx,
+                ship_snap=ship_snap,
+                rad_snap=rad_snap,
+                raw_cmp=raw_cmp,
+                beacon_live=beacon_live,
+                lookahead_scale=lookahead_val,
+                obscured_now=obscured_now,
+                impact_now=impact_now,
+                heat_pct=fresh_heat,
+                now_mono=now_m,
+                from_callback=is_bg,
+                _lock_held=True,
+            )
             if not supercruise_now:
                 scoop_filter = getattr(self, '_scoop_filter_beacon', None)
                 scoop_ref = compass_snap if compass_snap is not None else fresh_scoop_reference(
@@ -581,6 +682,13 @@ class EnhancedBeaconSyncMixin:
                 and not getattr(self, '_escape_align_active', False)
                 and bool(getattr(router, 'leading_around', False))
             )
+            eff_landing_approach = bool(
+                landing_approach_now
+                or safety_sit.target_intent == TargetIntent.SURFACE_LANDING
+                or safety_dec.planetary_monitor_owns_presentation
+            )
+            if glide_now:
+                col_snap = None
             solution = self._quiet_solution(raw_cmp) if blind else router.evaluate(
                 raw_cmp,
                 radar_snap=rad_snap,
@@ -590,7 +698,7 @@ class EnhancedBeaconSyncMixin:
                 speed_ms_native=native_speed_ms,
                 ship_physics=ship_physics,
                 nav_target=nav_target,
-                landing_approach=landing_approach_now,
+                landing_approach=eff_landing_approach,
                 body_is_planet=near_planet_now,
                 recent_jump_arrival=recent_jump_now,
                 near_star=bool(ctx.get('near_star', False)),
@@ -602,6 +710,9 @@ class EnhancedBeaconSyncMixin:
                 dest_is_primary_star=dest_is_primary_star_now,
                 same_body_dest=same_body_dest,
                 arrival_auto_active=bool(getattr(self, '_arrival_auto_target', None) is not None),
+                sco_active=sco_now,
+                safety_decision=safety_dec,
+                safety_situation=safety_sit,
             )
             self._latest_enhanced_solution = solution
             if not is_bg and isinstance(getattr(self, 'state', None), dict):
@@ -645,32 +756,59 @@ class EnhancedBeaconSyncMixin:
                 heat_pct=fresh_heat,
                 obscured_now=obscured_now,
             )
-            sb = getattr(self, 'spatial_beacon', None)
-            beacon_live = bool(sb is not None and sb.enabled)
-            play_clear_chime = bool(solution.path_just_cleared and not preserve_escape_vec)
-            play_warn_chime = bool(beacon_live and getattr(solution, 'detour_alert_chime', False) and not preserve_escape_vec)
+            guard_mode_now = str(getattr(self, '_celestial_guard_mode', 'balanced') or 'balanced')
+            audio_mode_now = str(getattr(self, '_celestial_audio_mode', 'auto') or 'auto')
+            clear_chime_audio_ok = bool(
+                beacon_live
+                and guard_mode_now != 'off'
+                and audio_mode_now == 'auto'
+                and not safety_dec.bypass_active
+                and not safety_dec.planetary_monitor_owns_presentation
+                and safety_sit.phase != FlightPhase.SUPERCRUISE_SCA
+            )
+            play_clear_chime = bool(solution.path_just_cleared and not preserve_escape_vec and clear_chime_audio_ok)
+            play_warn_chime = bool(beacon_live and getattr(solution, 'detour_alert_chime', False) and not preserve_escape_vec and not safety_dec.planetary_monitor_owns_presentation)
 
-            # 1. Update 3D collider soundscape (muted during normal-space docking computer;
-            #    omit hazard_star loop while the safe-direction guide beacon is off so players
-            #    never hear an orphaned star-location rumble without a guide tone).
+            # 1. Update 3D collider soundscape (single celestial audio channel arbitration:
+            #    only plays celestial audio when SafetyDecision.audio_cue_active is True and
+            #    guide beacon is live; otherwise strips celestial colliders cleanly).
             cockpit_clear = (
                 in_game_now
                 and not docked_now
+                and not bool(ctx.get('landed', False))
                 and gui_focus_now in (None, 0)
                 and not dss_mode_now
                 and not dash_open_now
                 and is_fg_now
             )
-            soundscape_allowed = cockpit_clear and not (docking_comp_now and not supercruise_now)
+            celestial_audio_ok = bool(
+                safety_dec.audio_cue_active
+                and not safety_dec.planetary_monitor_owns_presentation
+                and beacon_live
+            )
+            soundscape_allowed = (
+                cockpit_clear
+                and not glide_now
+                and not (docking_comp_now and not supercruise_now)
+                and not sca_now
+            )
             soundscape_colliders = (
                 solution.colliders
-                if beacon_live
-                else tuple(c for c in solution.colliders if c.kind != 'hazard_star')
+                if celestial_audio_ok
+                else tuple(c for c in solution.colliders if c.kind not in ('hazard_star', 'planet_body'))
             )
             if getattr(self, '_proximity_audio_enabled', True) and soundscape_allowed and (soundscape_colliders or play_clear_chime or play_warn_chime):
                 snd = self._ensure_collider_soundscape_locked()
                 if snd is not None:
-                    snd.update_context(docked=docked_now, gui_focus=gui_focus_now, dashboard_open=dash_open_now, foreground=is_fg_now)
+                    snd.update_context(
+                        docked=docked_now,
+                        landed=bool(ctx.get('landed', False)),
+                        gui_focus=gui_focus_now,
+                        dashboard_open=dash_open_now,
+                        foreground=is_fg_now,
+                        sca_active=sca_now,
+                        celestial_audio_allowed=celestial_audio_ok,
+                    )
                     snd.update_colliders(soundscape_colliders)
                     if play_clear_chime:
                         snd.play_path_clear_chime()
@@ -683,9 +821,12 @@ class EnhancedBeaconSyncMixin:
                 if existing_snd is not None:
                     existing_snd.update_context(
                         docked=docked_now,
+                        landed=bool(ctx.get('landed', False)),
                         gui_focus=gui_focus_now,
                         dashboard_open=dash_open_now,
                         foreground=is_fg_now,
+                        sca_active=sca_now,
+                        celestial_audio_allowed=celestial_audio_ok,
                     )
                     existing_snd.update_colliders(())
                     if not is_bg and isinstance(getattr(self, 'state', None), dict):
@@ -697,14 +838,46 @@ class EnhancedBeaconSyncMixin:
                 if preserve_escape_vec
                 else (solution.guided_snapshot if solution.guided_snapshot is not None else raw_cmp)
             )
+            auto_pilot_pauses_beacon = bool(sca_now or (docking_comp_now and not supercruise_now))
+            alt_ctx = ctx.get('altitude_m')
+            rad_ctx = ctx.get('planet_radius_m')
+            if not is_bg and callable(getattr(self, '_read_valid_state', None)):
+                if alt_ctx is None:
+                    alt_ctx = self._read_valid_state('position.altitude')
+                if rad_ctx is None:
+                    rad_ctx = self._read_valid_state('position.planet_radius')
+            in_oc_alt_band = True if alt_ctx is None else is_in_orbital_cruise_band(alt_ctx, rad_ctx)
+            orbital_horizontal_only = bool(
+                not glide_now
+                and not sca_now
+                and in_oc_alt_band
+                and safety_sit.phase == FlightPhase.ORBITAL_CRUISE
+                and (bool(getattr(self, '_orbital_hold_level', False)) or safety_sit.target_obscured)
+                and not preserve_escape_vec
+                and not solution.detour_active
+            )
+            beacon_cmp = _flatten_compass_horizontal(effective_cmp) if orbital_horizontal_only else effective_cmp
+            eff_cmp_src = getattr(effective_cmp, 'source', None) if effective_cmp is not None else None
+            suppress_body_self_normal_beacon = bool(
+                not supercruise_now
+                and not glide_now
+                and not docked_now
+                and not bool(ctx.get('landed', False))
+                and near_planet_now
+                and body_self_target_now
+                and not combat_mode_now
+                and not preserve_escape_vec
+                and not solution.detour_active
+                and eff_cmp_src in ('compass', None, '')
+            )
             mining_mode_now = bool(dec is not None and getattr(dec, 'is_mining', False))
             if sb is not None:
                 sb.set_duck_scale(1.0 if preserve_escape_vec else solution.beacon_duck_scale)
-                if mining_mode_now or dss_mode_now:
+                if mining_mode_now or dss_mode_now or auto_pilot_pauses_beacon or suppress_body_self_normal_beacon:
                     sb.update_compass(None)
                 elif not (combat_mode_now and compass_snap is None):
                     sb.update_compass(
-                        effective_cmp,
+                        beacon_cmp,
                         suppress_lock_chime=(False if preserve_escape_vec else solution.detour_active),
                     )
 
@@ -715,11 +888,14 @@ class EnhancedBeaconSyncMixin:
                 eff_src = getattr(effective_cmp, 'source', None) if effective_cmp is not None else None
                 if combat_mode_now or dss_mode_now or (not allow_align and not escape_active) or eff_src in ('radar_target', 'radar_contact'):
                     ca.update_compass(None)
+                elif auto_pilot_pauses_beacon or suppress_body_self_normal_beacon:
+                    ca.update_context(suspended=True, glide_mode=glide_now)
+                    ca.update_compass(None)
                 elif escape_active and preserve_escape_vec:
-                    ca.update_context(suspended=(post_jump_active or interdicted_now or sca_now))
+                    ca.update_context(suspended=(post_jump_active or interdicted_now or sca_now), glide_mode=glide_now)
                     ca.update_compass(raw_cmp)
                 elif solution.detour_active or (escape_active and not preserve_escape_vec):
-                    ca.update_context(suspended=True)
+                    ca.update_context(suspended=True, glide_mode=glide_now)
                     ca.update_compass(None)
                 else:
                     veh_now = getattr(self, '_cached_vehicle_ctx', None)
@@ -730,25 +906,57 @@ class EnhancedBeaconSyncMixin:
                             if isinstance(v_live, str):
                                 veh_now = v_live
                     if veh_now in ('srv', 'on_foot'):
-                        ca.update_context(suspended=True)
+                        ca.update_context(suspended=True, glide_mode=glide_now)
                         ca.update_compass(None)
                     else:
                         star_blocks = bool(getattr(self, '_star_blocks_forward_path', False)) and supercruise_now
-                        ca.update_context(suspended=(post_jump_active or interdicted_now or star_blocks or sca_now))
-                        ca.update_compass(effective_cmp)
+                        ca.update_context(suspended=(post_jump_active or interdicted_now or star_blocks or sca_now), glide_mode=glide_now)
+                        ca.update_compass(beacon_cmp)
 
             self._note_blind_beacon(blind, cockpit_clear and beacon_live and not suppress_whispers and enqueue_speech, now_m)
 
-            # 4. Real-time turning countdown + detour/path-clear transitions (delivered on main thread)
-            cd_path_clear = False if preserve_escape_vec else solution.path_just_cleared
+            # 4. SafetyDecision transitions + real-time turning countdown (delivered on main thread)
+            eq = getattr(self, '_enhanced_speech_queue', None)
             if (
+                enqueue_speech
+                and cockpit_clear
+                and not suppress_whispers
+                and not preserve_escape_vec
+                and not safety_dec.planetary_monitor_owns_presentation
+                and safety_dec.speech_event
+                and eq is not None
+            ):
+                s_txt = safety_dec.speech_text()
+                s_key = (safety_dec.speech_event, int(safety_dec.tier), s_txt)
+                if s_txt and s_key != getattr(self, '_last_celestial_speech_key', None):
+                    self._last_celestial_speech_key = s_key
+                    eq.put((s_txt, int(safety_dec.speech_priority or 60), f'safety:{safety_dec.speech_event}'))
+            elif not safety_dec.speech_event:
+                self._last_celestial_speech_key = None
+
+            orbital_dive_horizontal_countdown = bool(
+                not glide_now
+                and not sca_now
+                and in_oc_alt_band
+                and safety_sit.phase == FlightPhase.ORBITAL_CRUISE
+                and not bool(getattr(self, '_orbital_hold_level', False))
+                and not safety_sit.target_obscured
+                and not preserve_escape_vec
+                and not solution.detour_active
+            )
+            countdown_cmp = _flatten_compass_horizontal(beacon_cmp) if orbital_dive_horizontal_countdown else beacon_cmp
+            cd_path_clear = False if (preserve_escape_vec or safety_dec.planetary_monitor_owns_presentation) else solution.path_just_cleared
+            countdown = getattr(self, 'turn_countdown', None)
+            if auto_pilot_pauses_beacon or suppress_body_self_normal_beacon:
+                if countdown is not None:
+                    countdown.reset()
+            elif (
                 enqueue_speech
                 and cockpit_clear
                 and beacon_live
                 and not suppress_whispers
-                and (effective_cmp is not None or cd_path_clear)
+                and (countdown_cmp is not None or cd_path_clear)
             ):
-                countdown = getattr(self, 'turn_countdown', None)
                 if countdown is not None:
                     sol_reason = getattr(solution, 'detour_reason', None)
                     cd_danger = bool(
@@ -759,16 +967,17 @@ class EnhancedBeaconSyncMixin:
                         countdown.reset()
                     else:
                         cue = countdown.update(
-                            effective_cmp,
+                            countdown_cmp,
                             detour_active=(False if preserve_escape_vec else solution.detour_active),
                             detour_kind=(None if preserve_escape_vec else solution.detour_kind),
                             detour_reason=(None if preserve_escape_vec else sol_reason),
                             detour_entered=(False if preserve_escape_vec else solution.detour_entered),
                             path_just_cleared=cd_path_clear,
+                            detour_slew_converged=bool(getattr(safety_dec, 'detour_slew_converged', False)),
+                            suppress_detour_transitions=True,
                             verbosity=verbosity,
                             angular_speed_deg_s=ship_angular_speed_deg_s(ship_physics),
                         )
-                        eq = getattr(self, '_enhanced_speech_queue', None)
                         if cue is not None and eq is not None:
                             eq.put(cue)
             return solution
@@ -797,17 +1006,16 @@ class EnhancedBeaconSyncMixin:
             self._read_valid_state('flight.fsd_jump') is True
             or getattr(self, '_hyperspace_jump_in_progress', False)
         )
-        can_speak = bool(
+        can_speak_base = bool(
             in_game_now
             and not fsd_jump_now
-            and sb is not None
-            and sb.enabled
             and not combat_suppress
             and not (dash_gate is not None and dash_gate.is_open)
             and not (type(gui_val) is int and gui_val != 0)
             and self._is_game_foreground()
         )
-        if not can_speak:
+        beacon_on = bool(sb is not None and sb.enabled)
+        if not can_speak_base:
             self._drain_queue(q)
             return
         stop_ev = getattr(self, 'stop', None)
@@ -818,7 +1026,8 @@ class EnhancedBeaconSyncMixin:
             except Exception:
                 break
             if item is not None:
-                latest_by_kind.append(item)
+                if beacon_on or str(item[2]).startswith('safety:'):
+                    latest_by_kind.append(item)
         if not latest_by_kind:
             return
         post_jump_speech_quiet = bool(
