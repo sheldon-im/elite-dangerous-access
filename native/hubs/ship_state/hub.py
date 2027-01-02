@@ -24,6 +24,10 @@ from native.hubs.ship_state.bridges.radar import (
     RadarSnapshot,
     read_radar_snapshot,
 )
+from native.hubs.ship_state.bridges.system_bodies import (
+    SystemBodiesCache,
+    read_system_bodies_checked,
+)
 from native.core.status import LiveStatusSnapshot, NativeStatusBridge
 from native.core.pools import CobraPoolRegistry
 from .cockpit_reader import CockpitTelemetryMixin
@@ -35,6 +39,8 @@ from .constants import (
 )
 from .telemetry_reader import ShipTelemetryReaderMixin
 from .views import (
+    NearbyBodyView,
+    NearbyRingView,
     ShipComputerView,
     ShipMiningView,
     ShipStateSnapshot,
@@ -51,6 +57,7 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
         self.collision_cache = CollisionBridgeCache()
         self.docking_cache = DockingBridgeCache()
         self.radar_cache = RadarBridgeCache(invisible_rescan_cooldown_s=8.0)
+        self.system_bodies_cache = SystemBodiesCache()
         self.pool_registry = CobraPoolRegistry(
             KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD,
             pool_group='ship_component',
@@ -71,6 +78,7 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
         self.collision_cache.invalidate()
         self.docking_cache.clear()
         self.radar_cache = RadarBridgeCache(invisible_rescan_cooldown_s=8.0)
+        self.system_bodies_cache.invalidate()
         self.pool_registry.invalidate()
         self._player_ship_entity = 0
         self._comp_slot_cache.clear()
@@ -180,6 +188,9 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
             nav_target=updates['nav_target'] if 'nav_target' in updates else prev.nav_target,
             ship_computer=updates['ship_computer'] if 'ship_computer' in updates else prev.ship_computer,
             mining=updates['mining'] if 'mining' in updates else prev.mining,
+            body_physics=updates['body_physics'] if 'body_physics' in updates else prev.body_physics,
+            nearby_bodies=updates['nearby_bodies'] if 'nearby_bodies' in updates else prev.nearby_bodies,
+            nearby_rings=updates['nearby_rings'] if 'nearby_rings' in updates else prev.nearby_rings,
             active_components=updates.get('active_components', prev.active_components),
         )
         self._latest = merged
@@ -269,17 +280,54 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
             self._merge_latest(docking=snap)
         return snap
 
+    def read_system_bodies(
+        self,
+        session,
+        game: dict[str, Any],
+        *,
+        radar_obj_addr: int | None = None,
+        own_pos: tuple[float, float, float] | None = None,
+        own_axes: tuple[
+            tuple[float, float, float],
+            tuple[float, float, float],
+            tuple[float, float, float],
+        ] | None = None,
+    ) -> tuple[tuple[NearbyBodyView, ...], tuple[NearbyRingView, ...]]:
+        """Read ``SensorSystem + 0xB40`` nearby bodies & planetary rings in ``RUF`` coords."""
+        ok, bid, _mb = self._ensure_identity(session, game)
+        if not ok or bid is None:
+            return (), ()
+        robj = radar_obj_addr if radar_obj_addr is not None else (
+            self._latest.radar.radar_obj_addr if (self._latest is not None and self._latest.radar is not None) else 0
+        )
+        if not robj:
+            return (), ()
+        bodies, rings, read_ok = read_system_bodies_checked(
+            session,
+            radar_obj_addr=robj,
+            build_id=bid,
+            cache=self.system_bodies_cache,
+            own_pos=own_pos,
+            own_axes=own_axes,
+        )
+        if read_ok:
+            self._merge_latest(nearby_bodies=bodies, nearby_rings=rings)
+        return bodies, rings
+
     def read_radar(
         self,
         session,
         game: dict[str, Any],
         *,
         now_mono: float | None = None,
+        include_system_bodies: bool = False,
     ) -> RadarSnapshot | None:
         """Read 3D holographic RadarRenderSystem blips & celestial spheres via radar_bridge."""
         snap = read_radar_snapshot(session, game=game, cache=self.radar_cache, now_mono=now_mono)
         if snap is not None:
             self._merge_latest(radar=snap)
+            if include_system_bodies and snap.radar_obj_addr:
+                self.read_system_bodies(session, game, radar_obj_addr=snap.radar_obj_addr)
         return snap
 
     def read_ship_computer(
@@ -447,6 +495,7 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
         include_collision: bool = False,
         include_docking: bool = False,
         include_radar: bool = False,
+        include_system_bodies: bool = False,
         include_telemetry: bool = True,
         include_ship_computer: bool = False,
         include_components: bool = False,
@@ -573,6 +622,20 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
             rad = read_radar_snapshot(session, game=game, cache=self.radar_cache, now_mono=now_mono)
             if rad is not None:
                 updates['radar'] = rad
+
+        if include_system_bodies:
+            rad_for_sys = updates.get('radar') or (self._latest.radar if self._latest is not None else None)
+            robj = rad_for_sys.radar_obj_addr if rad_for_sys is not None else 0
+            if robj:
+                bodies, rings, sys_ok = read_system_bodies_checked(
+                    session,
+                    radar_obj_addr=robj,
+                    build_id=_bid,
+                    cache=self.system_bodies_cache,
+                )
+                if sys_ok:
+                    updates['nearby_bodies'] = bodies
+                    updates['nearby_rings'] = rings
 
         if len(updates) > 1:
             self._merge_latest(**updates)

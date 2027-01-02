@@ -19,6 +19,7 @@ from ..enhanced_beacon import (
     parse_speed_lookahead_scale,
     ship_angular_speed_deg_s,
 )
+from ..enhanced_beacon.ring_speech import RingSpeechMonitor
 from ..i18n import pick
 from ..planetary_geometry import is_in_orbital_cruise_band
 from ..planetary_monitor import is_body_self_target
@@ -214,6 +215,8 @@ class EnhancedBeaconSyncMixin:
             countdown = getattr(self, 'turn_countdown', None)
             if countdown is not None:
                 countdown.reset()
+            if (rsm := getattr(self, 'ring_speech_monitor', None)) is not None:
+                rsm.reset()
             self._latest_enhanced_solution = None
             self._latest_raw_compass_snap = self._latest_scoop_reference = None
             self._latest_raw_compass_snap_mono = 0.0
@@ -535,6 +538,9 @@ class EnhancedBeaconSyncMixin:
         ship_physics = getattr(ship_snap, 'physics', None) if ship_snap is not None else None
         nav_target = getattr(ship_snap, 'nav_target', None) if ship_snap is not None else None
         native_speed_ms = getattr(ship_snap, 'best_speed_m_s', None) if ship_snap is not None else None
+        sc_bodies_ok = bool(supercruise_now and not docked_now and not bool(ctx.get('landed', False)) and not fsd_jump_now and ship_snap is not None)
+        nearby_rings = tuple(getattr(ship_snap, 'nearby_rings', ()) or ()) if sc_bodies_ok else ()
+        nearby_bodies = tuple(getattr(ship_snap, 'nearby_bodies', ()) or ()) if sc_bodies_ok else ()
 
         if not dest_name_now and nav_target is not None and getattr(nav_target, 'target_name', ''):
             dest_name_now = nav_target.target_name
@@ -613,6 +619,8 @@ class EnhancedBeaconSyncMixin:
                 countdown = getattr(self, 'turn_countdown', None)
                 if countdown is not None:
                     countdown.reset()
+                if (rsm := getattr(self, 'ring_speech_monitor', None)) is not None:
+                    rsm.reset()
                 if fsd_jump_now:
                     eq = getattr(self, '_enhanced_speech_queue', None)
                     if eq is not None:
@@ -675,7 +683,7 @@ class EnhancedBeaconSyncMixin:
                     )
             active_detour_kind = getattr(router, 'detour_kind', None)
             is_normal_obstacle_detour = (not supercruise_now and active_detour_kind == 'normal_obstacle')
-            sensor_missing = (col_snap is None) if is_normal_obstacle_detour else (rad_snap is None)
+            sensor_missing = (col_snap is None) if is_normal_obstacle_detour else (False if active_detour_kind == 'ring_approach' else (rad_snap is None))
             blind = (
                 sensor_missing
                 and not interdicted_now
@@ -713,6 +721,8 @@ class EnhancedBeaconSyncMixin:
                 sco_active=sco_now,
                 safety_decision=safety_dec,
                 safety_situation=safety_sit,
+                nearby_rings=nearby_rings, nearby_bodies=nearby_bodies, body_physics=(getattr(ship_snap, 'body_physics', None) if ship_snap is not None else None),
+                ring_bypass=bool(getattr(safety_dec, 'bypass_active', False) or str(getattr(self, '_celestial_guard_mode', 'balanced') or 'balanced').strip().casefold() in ('off', 'alert_only') or str(getattr(self, '_beacon_detour_policy', 'auto') or 'auto').strip().casefold() == 'never'), now_mono=now_m,
             )
             self._latest_enhanced_solution = solution
             if not is_bg and isinstance(getattr(self, 'state', None), dict):
@@ -933,6 +943,33 @@ class EnhancedBeaconSyncMixin:
                     eq.put((s_txt, int(safety_dec.speech_priority or 60), f'safety:{safety_dec.speech_event}'))
             elif not safety_dec.speech_event:
                 self._last_celestial_speech_key = None
+
+            ring_mon = self.ring_speech_monitor = getattr(self, 'ring_speech_monitor', None) or RingSpeechMonitor()
+            ring_nav_allowed = bool(
+                beacon_live
+                and not preserve_escape_vec
+                and not auto_pilot_pauses_beacon
+                and not safety_dec.planetary_monitor_owns_presentation
+                and int(getattr(safety_dec, 'tier', 0) or 0) < 3
+                and not getattr(safety_dec, 'override_beacon_target', False)
+                and not getattr(safety_dec, 'bypass_active', False)
+            )
+            ring_active = bool(
+                ring_nav_allowed
+                and (
+                    solution.detour_kind == 'ring_approach'
+                    or (solution.detour_kind is None and getattr(solution, 'ring_stage', None) == 'direct' and solution.path_just_cleared)
+                    or ring_mon.has_pending_transition
+                )
+            )
+            ring_can_speak = bool(enqueue_speech and cockpit_clear and not suppress_whispers and not post_jump_speech_quiet)
+            if not ring_active:
+                ring_mon.reset()
+            elif ring_can_speak and eq is not None:
+                if (ring_cue := ring_mon.update(solution, verbosity=verbosity, now_mono=now_m, can_speak=True)) is not None:
+                    eq.put(ring_cue)
+            else:
+                ring_mon.update(solution, verbosity=verbosity, now_mono=now_m, can_speak=False)
 
             orbital_dive_horizontal_countdown = bool(
                 not glide_now

@@ -48,13 +48,17 @@ class MonitorPollingMixin:
                 st_flags = getattr(cur_st, 'flags', 0)
                 in_ship = bool(st_flags & (1 << 24))
                 docked_or_landed = bool(st_flags & 3)
+                supercruise_sc = (
+                    bool(st_flags & (1 << 4))
+                    and not docked_or_landed
+                    and not bool(st_flags & ((1 << 16) | (1 << 30)))
+                )
                 ship_interval = 5.0 if (cur_ship is not None and docked_or_landed) else 1.0
                 if (in_ship or cur_ship is None) and (time.monotonic() - loop_state.last_ship_state_poll) >= ship_interval:
                     ship_fn = getattr(reader, 'read_ship_state_snapshot', None)
                     if callable(ship_fn):
                         try:
-                            ss_res = ship_fn(
-                                self._context,
+                            kw = dict(
                                 include_status=False,
                                 include_collision=False,
                                 include_docking=False,
@@ -62,6 +66,10 @@ class MonitorPollingMixin:
                                 include_telemetry=True,
                                 include_components=False,
                             )
+                            try:
+                                ss_res = ship_fn(self._context, include_system_bodies=supercruise_sc, **kw)
+                            except TypeError:
+                                ss_res = ship_fn(self._context, **kw)
                             if ss_res is not None:
                                 ss_snap, ss_ns = ss_res
                                 with self._lock:
@@ -244,14 +252,32 @@ class MonitorPollingMixin:
             if fg_rad and (now_rad - loop_state.last_radar_monitor_poll) >= radar_monitor_iv:
                 rad_fn = getattr(reader, 'read_radar_snapshot', None)
                 if callable(rad_fn):
+                    with self._lock:
+                        cur_st_rad = self._last_native_status
+                    st_flags_rad = getattr(cur_st_rad, 'flags', 0) if cur_st_rad is not None else 0
+                    supercruise_sc = (
+                        bool(st_flags_rad & (1 << 4))
+                        and not bool(st_flags_rad & 3)
+                        and not bool(st_flags_rad & ((1 << 16) | (1 << 30)))
+                    )
                     try:
-                        rad_res = rad_fn(self._context)
+                        if supercruise_sc:
+                            try:
+                                rad_res = rad_fn(self._context, include_system_bodies=True)
+                            except TypeError:
+                                rad_res = rad_fn(self._context)
+                        else:
+                            rad_res = rad_fn(self._context)
                         if rad_res is not None:
                             rad_snap, rad_ns = rad_res
+                            ship_hub = getattr(reader, '_ship_hub', None)
+                            hub_latest = ship_hub.latest_snapshot() if (supercruise_sc and ship_hub is not None) else None
                             with self._lock:
                                 self._last_radar_snapshot = rad_snap
                                 self._last_radar_ns = rad_ns
                                 self._radar_read_seq += 1
+                                if hub_latest is not None:
+                                    self._last_ship_state_snapshot = hub_latest
                             if callable(radar_monitor_cb):
                                 radar_monitor_cb(rad_snap)
                     except Exception:

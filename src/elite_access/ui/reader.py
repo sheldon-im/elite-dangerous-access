@@ -516,7 +516,7 @@ class _DefaultScaleformReader:
             return None
         return snapshot, time.monotonic_ns()
 
-    def read_radar_snapshot(self, context: ProductContext):
+    def read_radar_snapshot(self, context: ProductContext, *, include_system_bodies: bool = False):
         session, _cache = self._ensure_session(context)
         hub = self._ensure_ship_hub()
         game = {
@@ -525,7 +525,10 @@ class _DefaultScaleformReader:
             'path': context.executable,
             'build_id': context.build_id,
         }
-        snapshot = hub.read_radar(session, game)
+        try:
+            snapshot = hub.read_radar(session, game, include_system_bodies=include_system_bodies)
+        except TypeError:
+            snapshot = hub.read_radar(session, game)
         if snapshot is None:
             return None
         return snapshot, time.monotonic_ns()
@@ -560,6 +563,7 @@ class _DefaultScaleformReader:
         include_radar: bool = False,
         include_telemetry: bool = True,
         include_components: bool = False,
+        include_system_bodies: bool = False,
     ):
         """Read unified direct-memory ShipStateSnapshot via ShipStateHub."""
         session, _cache = self._ensure_session(context)
@@ -570,9 +574,7 @@ class _DefaultScaleformReader:
             'path': context.executable,
             'build_id': context.build_id,
         }
-        snap = hub.read_snapshot(
-            session,
-            game,
+        kw = dict(
             include_status=include_status,
             include_collision=include_collision,
             include_docking=include_docking,
@@ -580,6 +582,10 @@ class _DefaultScaleformReader:
             include_telemetry=include_telemetry,
             include_components=include_components,
         )
+        try:
+            snap = hub.read_snapshot(session, game, include_system_bodies=include_system_bodies, **kw)
+        except TypeError:
+            snap = hub.read_snapshot(session, game, **kw)
         if snap is None:
             return None
         return snap, time.monotonic_ns()

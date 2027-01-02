@@ -574,6 +574,10 @@ class FlightMonitorsMixin:
             else None
         )
         verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
+        get_ship = getattr(self, '_latest_ship_state_snapshot', None)
+        ship_snap = get_ship() if callable(get_ship) else None
+        ship_body_physics = getattr(ship_snap, 'body_physics', None) if ship_snap is not None else None
+        ship_nav_target = getattr(ship_snap, 'nav_target', None) if ship_snap is not None else None
 
         latest_by_key: dict[str, tuple[str, int, str]] = {}
         planet_alerts: list[tuple[str, int, str]] = []
@@ -626,6 +630,8 @@ class FlightMonitorsMixin:
                 compass_snap=compass_snap,
                 verbosity=verbosity,
                 bindings=getattr(self, 'bindings', None),
+                body_physics=ship_body_physics,
+                nav_target=ship_nav_target,
             )
             self._orbital_hold_level = cue_res.hold_level
             horizon_target_pitch = float(getattr(cue_res, 'target_pitch_deg', 0.0) or 0.0)
@@ -655,6 +661,8 @@ class FlightMonitorsMixin:
                 compass_snap=compass_snap,
                 verbosity=verbosity,
                 bindings=getattr(self, 'bindings', None),
+                body_physics=ship_body_physics,
+                nav_target=ship_nav_target,
             )
             self._orbital_hold_level = cue_res.hold_level
             horizon_target_pitch = float(getattr(cue_res, 'target_pitch_deg', 0.0) or 0.0)

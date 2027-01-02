@@ -692,6 +692,9 @@ def build_solution_from_safety_decision(
     heat_pct: float | None,
     recent_jump_arrival: bool,
     now: float,
+    nearby_rings: tuple[Any, ...] = (), nearby_bodies: tuple[Any, ...] = (),
+    body_physics: Any | None = None, ring_bypass: bool = False,
+    guard_mode: str | None = None, detour_policy: str | None = None,
 ) -> GuidedBeaconSolution:
     """Build ``GuidedBeaconSolution`` directly from Layer 2 ``SafetyDecision`` authority."""
     planetary_owns = bool(getattr(safety_decision, 'planetary_monitor_owns_presentation', False))
@@ -707,6 +710,8 @@ def build_solution_from_safety_decision(
         router._committed_tangent = None
         router._opposite_side_since_mono = None
         router._smoothed_vec = base_goal
+        if getattr(router, '_ring_guide', None) is not None:
+            router._ring_guide.reset()
         az, el, off, in_front, aligned = _angles_from_unit_vec(base_goal)
         return GuidedBeaconSolution(
             colliders=(),
@@ -807,24 +812,7 @@ def build_solution_from_safety_decision(
         guided_snap = compass_snap
 
     eff_lookahead = float(getattr(safety_decision, 'lookahead_scale', lookahead_scale) or lookahead_scale)
-    trans_ctx = dict(
-        detour_kind=detour_kind,
-        heat_pct=heat_pct,
-        hot_latched=(tier_val >= 3),
-        thermal_escape=(tier_val >= 3),
-        recent_jump=recent_jump_arrival,
-        arrival_latched=detour_active,
-        arc_min_deg=getattr(safety_situation, 'threat_angular_radius_deg', None) if safety_situation is not None else None,
-        primary_off_axis_deg=getattr(safety_situation, 'threat_off_axis_deg', None) if safety_situation is not None else None,
-        guided_az=az,
-        guided_el=el,
-    )
-    if detour_entered:
-        router._emit_transition('detour_enter', **trans_ctx)
-    if path_just_cleared:
-        router._emit_transition('path_clear', **trans_ctx)
-
-    return GuidedBeaconSolution(
+    sol = GuidedBeaconSolution(
         colliders=active_colliders,
         guided_vector=guided_vec,
         guided_azimuth_deg=az,
@@ -859,3 +847,32 @@ def build_solution_from_safety_decision(
         safety_tier=tier_val,
         safety_reason=reason_str,
     )
+    from .ring_speech import apply_ring_detour_to_solution
+    eff_gm = str(guard_mode or getattr(safety_decision, 'celestial_guard_mode', '') or getattr(safety_decision, 'guard_mode', '') or '').strip().casefold()
+    eff_dp = str(detour_policy or getattr(safety_decision, 'beacon_detour_policy', '') or getattr(safety_decision, 'detour_policy', '') or '').strip().casefold()
+    ring_ok = bool(
+        not detour_active and not getattr(safety_decision, 'override_beacon_target', False)
+        and not getattr(safety_decision, 'bypass_active', False) and not getattr(safety_decision, 'manual_steering_yielded', False)
+        and tier_val < 3 and beacon_active_sit
+        and reason_str not in ('guard_off', 'manual_steering_yield', 'reset_phase', 'bypassed')
+        and eff_gm not in ('off', 'alert_only') and eff_dp != 'never'
+    )
+    sol = apply_ring_detour_to_solution(getattr(router, '_ring_guide', None), sol, compass_snap=compass_snap, base_goal=base_goal, has_dest=has_dest, nearby_rings=nearby_rings, nearby_bodies=nearby_bodies, body_physics=body_physics, ring_bypass=ring_bypass, nav_dist_now=nav_dist_now, allow_ring=ring_ok, now=now)
+    router._detour_active, router._detour_kind, router._smoothed_vec = sol.detour_active, sol.detour_kind, sol.guided_vector
+    trans_ctx = dict(
+        detour_kind=sol.detour_kind,
+        heat_pct=heat_pct,
+        hot_latched=(tier_val >= 3),
+        thermal_escape=(tier_val >= 3),
+        recent_jump=recent_jump_arrival,
+        arrival_latched=sol.detour_active,
+        arc_min_deg=getattr(safety_situation, 'threat_angular_radius_deg', None) if safety_situation is not None else None,
+        primary_off_axis_deg=getattr(safety_situation, 'threat_off_axis_deg', None) if safety_situation is not None else None,
+        guided_az=sol.guided_azimuth_deg,
+        guided_el=sol.guided_elevation_deg,
+    )
+    if sol.detour_entered:
+        router._emit_transition('detour_enter', **trans_ctx)
+    if sol.path_just_cleared:
+        router._emit_transition('path_clear', **trans_ctx)
+    return sol

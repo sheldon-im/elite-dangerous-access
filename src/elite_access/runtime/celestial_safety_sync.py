@@ -215,6 +215,7 @@ def _build_safety_situation_input(
     sys_addr = raw_sys if (not isinstance(raw_sys, bool) and isinstance(raw_sys, int) and raw_sys > 0) else 0
     recent_jump_mono = float(getattr(worker, '_last_fsd_jump_arrival_mono', -1e9))
     post_jump_arr = bool(supercruise and 0.0 <= (now - recent_jump_mono) <= 35.0)
+    sc_bodies_ok = bool(supercruise and not docked and not landed and not hyperspace and ship_snap is not None)
 
     return SafetySituationInput(
         now_mono=now,
@@ -253,6 +254,8 @@ def _build_safety_situation_input(
         dashboard_open=bool(ctx.get('dash_open', False)),
         docking_computer_active=bool(ctx.get('docking_computer', False)),
         compass_mode=getattr(nav_target, 'compass_mode', None),
+        body_physics=(getattr(ship_snap, 'body_physics', None) if sc_bodies_ok else None),
+        nearby_bodies=(tuple(getattr(ship_snap, 'nearby_bodies', ()) or ()) if sc_bodies_ok else ()),
     )
 
 

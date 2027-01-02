@@ -7,6 +7,7 @@ import struct
 
 from elite_access.native_client import NativeReadError
 from native.core.build_profiles import (
+    resolve_body_physics_offsets,
     resolve_cargo_bay_offsets,
     resolve_cockpit_hud_offsets,
     resolve_location_targeting_offsets,
@@ -216,6 +217,8 @@ KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD: dict[str, tuple[CobraComponentPoolSpec, ...
         CobraComponentPoolSpec('VesselAltitudeComponent', 0x60713C0, vtable_rva=0x53E0560),
         CobraComponentPoolSpec('TerrainLandingEvaluationComponent', 0x608A410, vtable_rva=0x5432F50),
         CobraComponentPoolSpec('ShipDockingOffencesComponent', 0x6070740, vtable_rva=0x53C8CC8),
+        CobraComponentPoolSpec('CruiseModeComponent', 0x606D630, vtable_rva=0x53F0D40),
+        CobraComponentPoolSpec('SpaceLocationComponent', 0x60A7000, vtable_rva=0x55F5900),
         # Player Cockpit entity components
         CobraComponentPoolSpec('ExternalToolsDataStore', 0x60730E0, vtable_rva=0x53EE170),
         CobraComponentPoolSpec('CockpitOrbitalHudComponent', 0x607F1D0, vtable_rva=0x54061D8),
@@ -458,6 +461,8 @@ _COMPONENT_SUBSPANS: dict[str, tuple[int, tuple[tuple[int, int], ...]]] = {
         ((0x00, 0x40), (_DEFENCE_SHIELD_RATIO_OFF, 8), (_DEFENCE_SHIELD_MAX_MJ_OFF, 8), (_DEFENCE_ARCHETYPE_PTR_OFF, 0x20)),
     ),
     'ShipPersonalisationComponent': (_PERSONALISATION_READ_SIZE, ((0x00, 0x40), (_PERSONALISATION_SHIP_NAME_OFF, 0x20))),
+    'CruiseModeComponent': (0x500, ((0x00, 0x40), (0x4E0, 0x18))),
+    'SpaceLocationComponent': (0x1C8, ((0x00, 0x40), (0x140, 0x88))),
     'LocationTargetingSystem': (0x420, ((0x00, 0x40), (_LTS_MAP_COUNT_OFF, 0x18), (_LTS_LOCKED_ID_OFF, 4))),
 }
 
@@ -556,6 +561,22 @@ def _component_subspan_for_build(
         return (
             lts_off.read_size,
             ((0x00, 0x40), (lts_off.map_count_off, 0x18), (lts_off.locked_id_off, 4)),
+        )
+    if comp_name == 'CruiseModeComponent':
+        bp_off = resolve_body_physics_offsets(build_id)
+        if bp_off is None:
+            return None
+        return (
+            bp_off.cruise_read_size,
+            ((0x00, 0x40), (bp_off.cruise_body_off, bp_off.cruise_body_distance_off - bp_off.cruise_body_off + 8)),
+        )
+    if comp_name == 'SpaceLocationComponent':
+        bp_off = resolve_body_physics_offsets(build_id)
+        if bp_off is None:
+            return None
+        return (
+            bp_off.place_read_size,
+            ((0x00, 0x40), (bp_off.place_body_id_off, bp_off.place_read_size - bp_off.place_body_id_off)),
         )
     return _COMPONENT_SUBSPANS.get(comp_name)
 

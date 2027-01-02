@@ -1672,6 +1672,448 @@ class ShipStateHubEnhancedBeaconTests(unittest.TestCase):
                     self.assertIsNotNone(sol_sc_blind)
                     self.assertEqual(sol_sc_blind.guided_snapshot.source, 'no_scanner')
 
+    def test_supercruise_ring_approach_speech_and_safety_bypass_sca_suppression_ko_en(self):
+        import math
+        import queue
+        import threading
+        from unittest.mock import patch
+        from elite_access.runtime import ProductWorker
+        from native.core.location_types import LT_TYPE_RES_SITE
+        from native.hubs.ship_state.views import NearbyBodyView, NearbyRingView
+
+        def _norm(v):
+            m = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+            return (v[0] / m, v[1] / m, v[2] / m)
+
+        # Tilted planetary ring blocking straight path to RES site
+        ring_v = NearbyRingView(
+            ring_id=9,
+            parent_body_id=3,
+            name='Borann A 2 A Ring',
+            inner_m=8_000_000.0,
+            outer_m=22_000_000.0,
+            normal_ruf=_norm((0.0, 0.70710678, 0.70710678)),
+            axis_ruf=(1.0, 0.0, 0.0),
+            center_distance_m=18_000_000.0,
+            center_dir_ruf=(0.0, 0.0, 1.0),
+        )
+        body_nb = NearbyBodyView(
+            body_id=3,
+            name='Borann A 2',
+            kind='planet',
+            radius_m=5_000_000.0,
+            distance_m=18_000_000.0,
+            direction_ruf=(0.0, 0.0, 1.0),
+        )
+        nav_res = ShipNavTargetView(
+            locked_target_id=30,
+            target_name='Resource Extraction Site',
+            target_type_code=LT_TYPE_RES_SITE,
+            distance_m=35_000_000.0,
+            compass_mode=8,
+        )
+        tv = _norm((0.0, -0.35, 0.94))
+        dest_cmp = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(tv[0], tv[2], tv[1]),
+            azimuth_deg=0.0, elevation_deg=-20.4, off_axis_deg=20.4,
+            aligned=False, validated=True, source='compass',
+        )
+        clear_tv = _norm((0.0, 0.70710678, -0.70710678))
+        clear_cmp = CompassSnapshot(
+            active=True, in_front=False, prev_dir=3,
+            vector=(clear_tv[0], clear_tv[2], clear_tv[1]),
+            azimuth_deg=0.0, elevation_deg=45.0, off_axis_deg=135.0,
+            aligned=False, validated=True, source='compass',
+        )
+
+        def _make_worker(now_ref):
+            w = object.__new__(ProductWorker)
+            w.stop = threading.Event()
+            w.state = {'product_running': True}
+            w.engine = SimpleNamespace(
+                make_message=lambda txt, prio, key, scope='status': SimpleNamespace(
+                    text=txt, priority=prio, key=key, scope=scope,
+                ),
+            )
+            w.provider = None
+            w.controller = SimpleNamespace(verbosity='normal')
+            w.dashboard_gate = None
+            w.input_observer = None
+            w.post_jump_avoidance = None
+            w.star_avoidance = None
+            w.ship_computer_monitor = None
+            w.collider_soundscape = None
+            w.enhanced_router = EnhancedBeaconRouter()
+            w.turn_countdown = TurnCountdownMonitor()
+            w._enhanced_lock = threading.RLock()
+            w._enhanced_speech_queue = queue.SimpleQueue()
+            w._owner_thread_id = threading.get_ident()
+            w._proximity_audio_enabled = False
+            w._celestial_guard_mode = 'balanced'
+            w._beacon_detour_policy = 'auto'
+            w._celestial_audio_mode = 'auto'
+            w._latest_radar_snap = None
+            w._latest_radar_snap_mono = 0.0
+            w._last_scanner_picture = None
+            w._latest_collision_snap = None
+            w._latest_collision_snap_mono = 0.0
+            w._latest_hud_speed_text = '1.0 Mm/s'
+            w._latest_enhanced_solution = None
+            w._latest_raw_compass_snap = dest_cmp
+            w._last_sc_impact_mono = -1e9
+            w._last_fsd_jump_arrival_mono = -1e9
+            w._escape_align_active = False
+            w._star_blocks_forward_path = False
+            w._last_beacon_mode_decision = None
+            w._latest_heat_pct = 40.0
+            w._latest_heat_pct_mono = now_ref[0]
+            w._cached_enhanced_ctx = {
+                'in_game': True, 'docked': False, 'landed': False, 'supercruise': True,
+                'glide': False, 'overheating': False, 'scooping': False, 'interdicted': False,
+                'docking_computer': False, 'supercruise_assist': False, 'fsd_charging': False,
+                'fsd_jump': False, 'gui_focus': 0, 'dash_open': False, 'is_fg': True,
+                'body_name': None, 'system_name': 'Borann', 'dest_name': 'Resource Extraction Site',
+                'near_planet': False, 'approach_bid': None, 'dest_bid': None,
+                'verbosity': 'normal', 'post_jump_active': False,
+            }
+            w._state_map = {
+                'flight.supercruise': True, 'flight.glide_mode': False,
+                'flight.supercruise_assist': False, 'flight.fsd_charging': False,
+                'flight.fsd_jump': False, 'flight.scooping_fuel': False,
+                'warning.overheating': False, 'vehicle.docked': False, 'vehicle.landed': False,
+                'context.vehicle': 'ship', 'navigation.gui_focus': 0,
+            }
+            w._read_valid_state = lambda sid: w._state_map.get(sid)
+            w._is_in_game_cockpit = lambda: True
+            w._is_game_foreground = lambda: True
+            w._latest_ship_state_snapshot = lambda: SimpleNamespace(
+                physics=None, nav_target=nav_res, best_speed_m_s=1_000_000.0,
+                body_physics=None, nearby_bodies=(body_nb,), nearby_rings=(ring_v,),
+            )
+            w.spatial_beacon = SimpleNamespace(enabled=True, set_duck_scale=lambda _s: None, update_compass=lambda *_a, **_kw: None)
+            w.compass_align = None
+            w._drain = lambda: [w._enhanced_speech_queue.get_nowait() for _ in range(w._enhanced_speech_queue.qsize())]
+            return w
+
+        for lang, ring_kw, clear_kw in (
+            ('ko', '길을 막음', '경로 개방'),
+            ('en', 'in the way', 'Path clear'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                fake_now = [10.0]
+                with patch('elite_access.runtime.enhanced_beacon_sync.time.monotonic', side_effect=lambda: fake_now[0]):
+                    w = _make_worker(fake_now)
+                    # 1. Supercruise ring detour emits RingSpeechMonitor KO/EN speech
+                    sol_ring = w._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    self.assertIsNotNone(sol_ring)
+                    self.assertTrue(sol_ring.detour_active)
+                    self.assertEqual(sol_ring.detour_kind, 'ring_approach')
+                    items1 = w._drain()
+                    ring_msgs = [item for item in items1 if str(item[2]).startswith('ring:')]
+                    self.assertEqual(len(ring_msgs), 1)
+                    self.assertIn('Borann A 2 A Ring', ring_msgs[0][0])
+                    self.assertIn(ring_kw, ring_msgs[0][0])
+
+                    # 2. Left Alt + X bypass suppresses ring detour and resets RingSpeechMonitor
+                    w._celestial_bypass_dummy = w.celestial_safety_arbiter.toggle_bypass(w._latest_celestial_situation)
+                    fake_now[0] += 0.5
+                    sol_bp = w._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    self.assertFalse(sol_bp.detour_active)
+                    self.assertIsNone(sol_bp.detour_kind)
+                    self.assertEqual([i for i in w._drain() if str(i[2]).startswith('ring:')], [])
+                    self.assertFalse(w.ring_speech_monitor._was_leading)
+                    w.celestial_safety_arbiter.clear_bypass()
+
+                    # 3. SCA (auto_pilot_pauses_beacon) suppresses ring speech and resets monitor
+                    fake_now[0] += 0.5
+                    w._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    w._drain()
+                    w._cached_enhanced_ctx['supercruise_assist'] = True
+                    w._state_map['flight.supercruise_assist'] = True
+                    fake_now[0] += 0.5
+                    w._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    self.assertEqual([i for i in w._drain() if str(i[2]).startswith('ring:')], [])
+                    self.assertFalse(w.ring_speech_monitor._was_leading)
+                    w._cached_enhanced_ctx['supercruise_assist'] = False
+                    w._state_map['flight.supercruise_assist'] = False
+
+                    # 4. CelestialSafetyArbiter EMERGENCY overrides ring detour & suppresses ring speech
+                    w_emg = _make_worker(fake_now)
+                    w_emg._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    w_emg._drain()
+                    w_emg._latest_radar_snap = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, 1.0, 0.40, is_hazard=True),))
+                    w_emg._latest_radar_snap_mono = fake_now[0]
+                    w_emg._cached_enhanced_ctx['overheating'] = True
+                    w_emg._state_map['warning.overheating'] = True
+                    w_emg._latest_heat_pct = 88.0
+                    fake_now[0] += 0.5
+                    sol_emg = w_emg._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    self.assertNotEqual(sol_emg.detour_kind, 'ring_approach')
+                    self.assertEqual([i for i in w_emg._drain() if str(i[2]).startswith('ring:')], [])
+                    self.assertFalse(w_emg.ring_speech_monitor._was_leading)
+
+                    # 5. Clearing ring path after >= 1.0s speaks ring:path_clear once
+                    w_clr = _make_worker(fake_now)
+                    w_clr._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    w_clr._drain()
+                    fake_now[0] += 0.2
+                    w_clr._evaluate_enhanced_beacon(compass_snap=clear_cmp, enqueue_speech=True)
+                    w_clr._drain()
+                    fake_now[0] += 1.2
+                    sol_clr = w_clr._evaluate_enhanced_beacon(compass_snap=clear_cmp, enqueue_speech=True)
+                    self.assertFalse(sol_clr.detour_active)
+                    self.assertTrue(sol_clr.path_just_cleared)
+                    clr_msgs = [i for i in w_clr._drain() if str(i[2]) == 'ring:path_clear']
+                    self.assertEqual(len(clr_msgs), 1)
+                    self.assertIn(clear_kw, clr_msgs[0][0])
+
+                    # 6. Regression: active ring_approach transitioning to (a) nearby_rings=() in SC
+                    #    and (b) supercruise=False must NEVER get trapped in blind ('no_scanner')
+                    for exit_mode in ('empty_rings_in_sc', 'drop_from_sc'):
+                        with self.subTest(exit_mode=exit_mode):
+                            w_ex = _make_worker(fake_now)
+                            beacon_seen = []
+                            w_ex.spatial_beacon = SimpleNamespace(
+                                enabled=True,
+                                set_duck_scale=lambda _s: None,
+                                update_compass=lambda snap, suppress_lock_chime=False: beacon_seen.append(snap),
+                            )
+                            sol_in = w_ex._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                            self.assertTrue(sol_in.detour_active)
+                            self.assertEqual(sol_in.detour_kind, 'ring_approach')
+                            w_ex._drain()
+
+                            if exit_mode == 'empty_rings_in_sc':
+                                w_ex._latest_ship_state_snapshot = lambda: SimpleNamespace(
+                                    physics=None, nav_target=nav_res, best_speed_m_s=1_000_000.0,
+                                    body_physics=None, nearby_bodies=(), nearby_rings=(),
+                                )
+                            else:
+                                w_ex._cached_enhanced_ctx['supercruise'] = False
+                                w_ex._state_map['flight.supercruise'] = False
+                                w_ex._latest_hud_speed_text = '200'
+
+                            fake_now[0] += 0.2
+                            sol_ex1 = w_ex._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                            self.assertIsNotNone(sol_ex1)
+                            self.assertIsNotNone(sol_ex1.guided_snapshot)
+                            self.assertTrue(sol_ex1.guided_snapshot.active)
+                            self.assertNotEqual(sol_ex1.guided_snapshot.source, 'no_scanner')
+
+                            fake_now[0] += 5.0  # Past SAY_BLIND_S (4.0s) and router 0.75s hold
+                            sol_ex2 = w_ex._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                            self.assertIsNotNone(sol_ex2)
+                            self.assertFalse(sol_ex2.detour_active)
+                            self.assertIsNone(sol_ex2.detour_kind)
+                            self.assertIs(sol_ex2.guided_snapshot, dest_cmp)
+                            self.assertTrue(beacon_seen and beacon_seen[-1] is dest_cmp)
+                            blind_msgs = [i for i in w_ex._drain() if str(i[2]) == 'beacon:no_scanner']
+                            self.assertEqual(blind_msgs, [])
+
+    def test_ring_speech_monitor_preserves_state_across_non_speaking_evaluations_ko_en(self):
+        import math
+        import queue
+        import threading
+        from unittest.mock import patch
+        from elite_access.runtime import ProductWorker
+        from native.core.location_types import LT_TYPE_RES_SITE
+        from native.hubs.ship_state.views import NearbyBodyView, NearbyRingView
+
+        def _norm(v):
+            m = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+            return (v[0] / m, v[1] / m, v[2] / m)
+
+        ring_v = NearbyRingView(
+            ring_id=9,
+            parent_body_id=3,
+            name='Borann A 2 A Ring',
+            inner_m=8_000_000.0,
+            outer_m=22_000_000.0,
+            normal_ruf=_norm((0.0, 0.70710678, 0.70710678)),
+            axis_ruf=(1.0, 0.0, 0.0),
+            center_distance_m=18_000_000.0,
+            center_dir_ruf=(0.0, 0.0, 1.0),
+        )
+        body_nb = NearbyBodyView(
+            body_id=3,
+            name='Borann A 2',
+            kind='planet',
+            radius_m=5_000_000.0,
+            distance_m=18_000_000.0,
+            direction_ruf=(0.0, 0.0, 1.0),
+        )
+        nav_res = ShipNavTargetView(
+            locked_target_id=30,
+            target_name='Resource Extraction Site',
+            target_type_code=LT_TYPE_RES_SITE,
+            distance_m=35_000_000.0,
+            compass_mode=8,
+        )
+        tv = _norm((0.0, -0.35, 0.94))
+        dest_cmp = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(tv[0], tv[2], tv[1]),
+            azimuth_deg=0.0, elevation_deg=-20.4, off_axis_deg=20.4,
+            aligned=False, validated=True, source='compass',
+        )
+        clear_tv = _norm((0.0, 0.70710678, -0.70710678))
+        clear_cmp = CompassSnapshot(
+            active=True, in_front=False, prev_dir=3,
+            vector=(clear_tv[0], clear_tv[2], clear_tv[1]),
+            azimuth_deg=0.0, elevation_deg=45.0, off_axis_deg=135.0,
+            aligned=False, validated=True, source='compass',
+        )
+
+        def _make_worker(now_ref):
+            w = object.__new__(ProductWorker)
+            w.stop = threading.Event()
+            w.state = {'product_running': True}
+            w.engine = SimpleNamespace(
+                make_message=lambda txt, prio, key, scope='status': SimpleNamespace(
+                    text=txt, priority=prio, key=key, scope=scope,
+                ),
+            )
+            w.provider = None
+            w.controller = SimpleNamespace(verbosity='normal')
+            w.dashboard_gate = None
+            w.input_observer = None
+            w.post_jump_avoidance = None
+            w.star_avoidance = None
+            w.ship_computer_monitor = None
+            w.collider_soundscape = None
+            w.enhanced_router = EnhancedBeaconRouter()
+            w.turn_countdown = TurnCountdownMonitor()
+            w._enhanced_lock = threading.RLock()
+            w._enhanced_speech_queue = queue.SimpleQueue()
+            w._owner_thread_id = threading.get_ident()
+            w._proximity_audio_enabled = False
+            w._celestial_guard_mode = 'balanced'
+            w._beacon_detour_policy = 'auto'
+            w._celestial_audio_mode = 'auto'
+            w._latest_radar_snap = None
+            w._latest_radar_snap_mono = 0.0
+            w._last_scanner_picture = None
+            w._latest_collision_snap = None
+            w._latest_collision_snap_mono = 0.0
+            w._latest_hud_speed_text = '1.0 Mm/s'
+            w._latest_enhanced_solution = None
+            w._latest_raw_compass_snap = dest_cmp
+            w._last_sc_impact_mono = -1e9
+            w._last_fsd_jump_arrival_mono = -1e9
+            w._escape_align_active = False
+            w._star_blocks_forward_path = False
+            w._last_beacon_mode_decision = None
+            w._latest_heat_pct = 40.0
+            w._latest_heat_pct_mono = now_ref[0]
+            w._cached_enhanced_ctx = {
+                'in_game': True, 'docked': False, 'landed': False, 'supercruise': True,
+                'glide': False, 'overheating': False, 'scooping': False, 'interdicted': False,
+                'docking_computer': False, 'supercruise_assist': False, 'fsd_charging': False,
+                'fsd_jump': False, 'gui_focus': 0, 'dash_open': False, 'is_fg': True,
+                'body_name': None, 'system_name': 'Borann', 'dest_name': 'Resource Extraction Site',
+                'near_planet': False, 'approach_bid': None, 'dest_bid': None,
+                'verbosity': 'normal', 'post_jump_active': False,
+            }
+            w._state_map = {
+                'flight.supercruise': True, 'flight.glide_mode': False,
+                'flight.supercruise_assist': False, 'flight.fsd_charging': False,
+                'flight.fsd_jump': False, 'flight.scooping_fuel': False,
+                'warning.overheating': False, 'vehicle.docked': False, 'vehicle.landed': False,
+                'context.vehicle': 'ship', 'navigation.gui_focus': 0,
+            }
+            w._read_valid_state = lambda sid: w._state_map.get(sid)
+            w._is_in_game_cockpit = lambda: True
+            w._is_game_foreground = lambda: True
+            w._latest_ship_state_snapshot = lambda: SimpleNamespace(
+                physics=None, nav_target=nav_res, best_speed_m_s=1_000_000.0,
+                body_physics=None, nearby_bodies=(body_nb,), nearby_rings=(ring_v,),
+            )
+            w.spatial_beacon = SimpleNamespace(enabled=True, set_duck_scale=lambda _s: None, update_compass=lambda *_a, **_kw: None)
+            w.compass_align = None
+            w._drain = lambda: [w._enhanced_speech_queue.get_nowait() for _ in range(w._enhanced_speech_queue.qsize())]
+            return w
+
+        for lang, clear_kw in (('ko', '경로 개방'), ('en', 'Path clear')):
+            with self.subTest(lang=lang), use_language(lang):
+                fake_now = [10.0]
+                with patch('elite_access.runtime.enhanced_beacon_sync.time.monotonic', side_effect=lambda: fake_now[0]):
+                    w = _make_worker(fake_now)
+                    # Tick 1: enter ring_approach and emit initial ring:around cue
+                    w._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    items1 = [i for i in w._drain() if str(i[2]).startswith('ring:')]
+                    self.assertEqual(len(items1), 1)
+                    self.assertEqual(items1[0][2], 'ring:around')
+                    self.assertTrue(w.ring_speech_monitor._was_leading)
+
+                    # Tick 2: enqueue_speech=False (e.g. Left Alt + G angle read) preserves state
+                    fake_now[0] += 0.3
+                    w._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=False)
+                    self.assertEqual([i for i in w._drain() if str(i[2]).startswith('ring:')], [])
+                    self.assertTrue(w.ring_speech_monitor._was_leading)
+
+                    # Tick 3: resumed enqueue_speech=True must NOT duplicate ring:around
+                    fake_now[0] += 0.3
+                    w._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    self.assertEqual([i for i in w._drain() if str(i[2]).startswith('ring:')], [])
+                    self.assertTrue(w.ring_speech_monitor._was_leading)
+
+                    # Tick 4: cockpit_clear=False (gui_focus=1) preserves state without speaking
+                    fake_now[0] += 0.3
+                    w._cached_enhanced_ctx['gui_focus'] = 1
+                    w._state_map['navigation.gui_focus'] = 1
+                    w._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    self.assertEqual([i for i in w._drain() if str(i[2]).startswith('ring:')], [])
+                    self.assertTrue(w.ring_speech_monitor._was_leading)
+
+                    # Tick 5: returning to cockpit (gui_focus=0) must NOT duplicate ring:around
+                    fake_now[0] += 0.3
+                    w._cached_enhanced_ctx['gui_focus'] = 0
+                    w._state_map['navigation.gui_focus'] = 0
+                    w._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    self.assertEqual([i for i in w._drain() if str(i[2]).startswith('ring:')], [])
+                    self.assertTrue(w.ring_speech_monitor._was_leading)
+
+                    # Tick 6-7: clearing ring path after >= CLEAR_FOR_S emits ring:path_clear once
+                    fake_now[0] += 0.2
+                    w._evaluate_enhanced_beacon(compass_snap=clear_cmp, enqueue_speech=True)
+                    w._drain()
+                    fake_now[0] += 1.2
+                    w._evaluate_enhanced_beacon(compass_snap=clear_cmp, enqueue_speech=True)
+                    clr_msgs = [i for i in w._drain() if str(i[2]) == 'ring:path_clear']
+                    self.assertEqual(len(clr_msgs), 1)
+                    self.assertIn(clear_kw, clr_msgs[0][0])
+                    self.assertFalse(w.ring_speech_monitor._was_leading)
+
+                    # Hard reset via Left Alt + X bypass MUST reset even when enqueue_speech=False
+                    w_bp = _make_worker(fake_now)
+                    w_bp._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    w_bp._drain()
+                    self.assertTrue(w_bp.ring_speech_monitor._was_leading)
+                    w_bp.celestial_safety_arbiter.toggle_bypass(w_bp._latest_celestial_situation)
+                    fake_now[0] += 0.3
+                    w_bp._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=False)
+                    self.assertFalse(w_bp.ring_speech_monitor._was_leading)
+
+                    # Regression: if path_just_cleared=True occurs on a non-speaking tick
+                    # (enqueue_speech=False, e.g. hotkey or suppress_speech), the next
+                    # speaking tick must still deliver ring:path_clear instead of swallowing it.
+                    w_qc = _make_worker(fake_now)
+                    w_qc._evaluate_enhanced_beacon(compass_snap=dest_cmp, enqueue_speech=True)
+                    self.assertTrue(any(str(i[2]) == 'ring:around' for i in w_qc._drain()))
+                    fake_now[0] += 0.2
+                    w_qc._evaluate_enhanced_beacon(compass_snap=clear_cmp, enqueue_speech=True)
+                    w_qc._drain()
+                    fake_now[0] += 1.2
+                    sol_qc = w_qc._evaluate_enhanced_beacon(compass_snap=clear_cmp, enqueue_speech=False)
+                    self.assertTrue(sol_qc.path_just_cleared)
+                    fake_now[0] += 0.1
+                    w_qc._evaluate_enhanced_beacon(compass_snap=clear_cmp, enqueue_speech=True)
+                    clr_after = [i for i in w_qc._drain() if str(i[2]) == 'ring:path_clear']
+                    self.assertEqual(len(clr_after), 1)
+                    self.assertIn(clear_kw, clr_after[0][0])
+                    self.assertFalse(w_qc.ring_speech_monitor._was_leading)
+
 
 if __name__ == '__main__':
     unittest.main()

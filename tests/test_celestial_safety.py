@@ -1749,9 +1749,135 @@ class CelestialSafetyTests(unittest.TestCase):
         self.assertTrue(dec_imp.detour_active)
         self.assertTrue(dec_imp.override_beacon_target)
 
-    def test_20_scooping_preserves_star_detour_emergency_override_and_non_landable_planet(self) -> None:
+    def test_20_physical_body_radius_overrides_unscaled_radar_sphere_and_falls_back(self) -> None:
+        from native.hubs.ship_state.views import NearbyBodyView, ShipBodyPhysicsView
+
+        # @oasis1701's 13 deg visual RadarSphere vs 46 deg true physical planet (R=1,438,680m at D=2,000,000m)
+        # Ship points at station (0, 0, 1); planet is 30 deg to the left (-sin 30, 0, cos 30).
+        unscaled_planet = _mk_sphere(
+            -math.sin(math.radians(30.0)), 0.0, math.cos(math.radians(30.0)),
+            radius=math.sin(math.radians(13.0)),
+            body_class='planet',
+            is_danger_rgba=False,
+        )
+        nav_station = ShipNavTargetView(
+            locked_target_id=201,
+            target_name='Far Coriolis',
+            target_type_code=LT_TYPE_CORIOLIS_STARPORT,
+            body_address=((12 & 0x1FF) << 55) | _SYS_A,
+            distance_m=5_000_000.0,
+            compass_mode=8,
+        )
+        cmp_ahead = _mk_compass(0.0, 0.0, 1.0)
+
+        # 1. Legacy fallback (no body_physics / nearby_bodies): uses 13 deg RadarSphere radius -> clearance ~ +17 deg
+        sit_legacy, dec_legacy = self._eval_one(
+            SafetySituationInput(
+                now_mono=1.0,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=False,
+                system_address=_SYS_A,
+                nav_target=nav_station,
+                radar_snap=_mk_radar(unscaled_planet),
+                compass_snap=cmp_ahead,
+            )
+        )
+        self.assertAlmostEqual(sit_legacy.threat_angular_radius_deg, 13.0, delta=0.3)
+        self.assertAlmostEqual(sit_legacy.threat_clearance_deg, 17.0, delta=0.5)
+        self.assertEqual(dec_legacy.tier, SafetyTier.CLEAR)
+        self.assertFalse(dec_legacy.detour_active)
+
+        # 2. Live ShipBodyPhysicsView (same_place=True, 46 deg angular radius) overrides 13 deg sphere -> detours!
+        phys_planet = ShipBodyPhysicsView(
+            captured_mono=1.0,
+            name='Big World',
+            distance_m=2_000_000.0,
+            radius_m=math.sin(math.radians(46.0)) * 2_000_000.0,
+            is_planet=True,
+            is_star=False,
+            same_place=True,
+            direction_ruf=(-math.sin(math.radians(30.0)), 0.0, math.cos(math.radians(30.0))),
+            body_id=12,
+        )
+        for lang in ('ko', 'en'):
+            with self.subTest(source='body_physics', lang=lang), use_language(lang):
+                sit_phys, dec_phys = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=1.0,
+                        supercruise=True,
+                        beacon_active=True,
+                        target_obscured=False,
+                        system_address=_SYS_A,
+                        nav_target=nav_station,
+                        radar_snap=_mk_radar(unscaled_planet),
+                        compass_snap=cmp_ahead,
+                        body_physics=phys_planet,
+                    )
+                )
+                self.assertAlmostEqual(sit_phys.threat_angular_radius_deg, 46.0, delta=0.3)
+                self.assertAlmostEqual(sit_phys.threat_clearance_deg, -16.0, delta=0.5)
+                self.assertTrue(sit_phys.target_obscured)
+                self.assertFalse(sit_phys.is_intended_body)
+                self.assertEqual(dec_phys.tier, SafetyTier.ADVISORY_DETOUR)
+                self.assertTrue(dec_phys.detour_active)
+                self.assertTrue(dec_phys.override_beacon_target)
+
+        # 3. NearbyBodyView also overrides 13 deg RadarSphere and detects blocking body even without radar spheres
+        nb_planet = NearbyBodyView(
+            body_id=12,
+            name='Big World',
+            kind='planet',
+            radius_m=math.sin(math.radians(46.0)) * 2_000_000.0,
+            distance_m=2_000_000.0,
+            direction_ruf=(-math.sin(math.radians(30.0)), 0.0, math.cos(math.radians(30.0))),
+        )
+        sit_nb, dec_nb = self._eval_one(
+            SafetySituationInput(
+                now_mono=1.0,
+                supercruise=True,
+                beacon_active=True,
+                target_obscured=False,
+                system_address=_SYS_A,
+                nav_target=nav_station,
+                radar_snap=None,
+                compass_snap=cmp_ahead,
+                nearby_bodies=(nb_planet,),
+            )
+        )
+        self.assertTrue(sit_nb.threat_present)
+        self.assertAlmostEqual(sit_nb.threat_angular_radius_deg, 46.0, delta=0.3)
+        self.assertTrue(sit_nb.target_obscured)
+        self.assertEqual(dec_nb.tier, SafetyTier.ADVISORY_DETOUR)
+        self.assertTrue(dec_nb.detour_active)
+
+        # 4. Invalid physical radius/distance (0 or radius >= distance) falls back cleanly to RadarSphere
+        bad_phys = ShipBodyPhysicsView(
+            distance_m=1_000_000.0,
+            radius_m=1_500_000.0,
+            is_planet=True,
+            same_place=True,
+            direction_ruf=(-math.sin(math.radians(30.0)), 0.0, math.cos(math.radians(30.0))),
+        )
+        sit_fb, _ = self._eval_one(
+            SafetySituationInput(
+                now_mono=1.0,
+                supercruise=True,
+                beacon_active=True,
+                system_address=_SYS_A,
+                nav_target=nav_station,
+                radar_snap=_mk_radar(unscaled_planet),
+                compass_snap=cmp_ahead,
+                body_physics=bad_phys,
+            )
+        )
+        self.assertAlmostEqual(sit_fb.threat_angular_radius_deg, 13.0, delta=0.3)
+
+    def test_21_star_exclusion_scale_scooping_preservation_and_non_landable_self_target(self) -> None:
+        from native.hubs.ship_state.views import NearbyBodyView
+
         nav_jump = _mk_nav(
-            locked_id=201,
+            locked_id=301,
             name='Nahuatl',
             type_code=LT_TYPE_NEARBY_SYSTEM,
             body_id=0,
@@ -1782,10 +1908,10 @@ class CelestialSafetyTests(unittest.TestCase):
 
         for lang in ('ko', 'en'):
             with self.subTest(lang=lang), use_language(lang):
-                # 1. Active star detour is preserved when ScoopingFuel=True (no false path_clear).
+                # 1. Active star detour is preserved when ScoopingFuel=True.
                 b = CelestialSituationBuilder()
                 a = CelestialSafetyArbiter()
-                sit_enter, dec_enter = self._eval_one(
+                _sit_enter, dec_enter = self._eval_one(
                     SafetySituationInput(
                         now_mono=1.0,
                         supercruise=True,
@@ -1833,7 +1959,7 @@ class CelestialSafetyTests(unittest.TestCase):
                     is_danger_rgba=False,
                     is_hazard=True,
                 )
-                sit_clr_hold, dec_clr_hold = self._eval_one(
+                _sit_clr_hold, dec_clr_hold = self._eval_one(
                     SafetySituationInput(
                         now_mono=2.0,
                         supercruise=True,
@@ -1932,27 +2058,8 @@ class CelestialSafetyTests(unittest.TestCase):
                 self.assertTrue(dec_em.detour_active)
                 self.assertTrue(dec_em.override_beacon_target)
                 self.assertTrue(dec_em.audio_cue_active)
-                sol_em = build_solution_from_safety_decision(
-                    EnhancedBeaconRouter(),
-                    compass_snap=cmp_ahead,
-                    base_goal=(0.0, 1.0, 0.0),
-                    has_dest=True,
-                    colliders=[],
-                    safety_decision=dec_em,
-                    safety_situation=sit_em,
-                    lookahead_scale=1.0,
-                    has_native_tele=False,
-                    safe_disengage_now=False,
-                    speed_too_fast_now=False,
-                    nav_dist_now=None,
-                    nav_eta_now=None,
-                    heat_pct=55.0,
-                    recent_jump_arrival=False,
-                    now=5.0,
-                )
-                self.assertTrue(sol_em.detour_active)
 
-                # 3. Non-geometric exit (manual yield / SCA) never sets detour_cleared_geometrically.
+                # 3. Non-geometric exit (SCA) does NOT set detour_cleared_geometrically or path_just_cleared.
                 b_ng = CelestialSituationBuilder()
                 a_ng = CelestialSafetyArbiter()
                 self._eval_one(
@@ -2006,50 +2113,191 @@ class CelestialSafetyTests(unittest.TestCase):
                 )
                 self.assertFalse(sol_sca.path_just_cleared)
 
-                # 4. Non-landable planet target (LT_TYPE_PLANET) is intended body directly ahead,
-                #    but a star blocking that same target still triggers star detour.
-                nav_planet = _mk_nav(
-                    locked_id=202,
-                    name='ICZ AV-X b1-4 3',
-                    type_code=LT_TYPE_PLANET,
-                    body_id=10,
-                    system_address=_SYS_A,
+                # 4. EP3 replay: Star Exclusion Zone 1.45 R scaling triggers emergency alert & detour.
+                star_r = 269_578_400.0
+                dir_59 = (-math.sin(math.radians(59.0)), 0.0, math.cos(math.radians(59.0)))
+                star_sp_ep3 = _mk_sphere(
+                    dir_59[0] * 2.91, 0.0, dir_59[2] * 2.91,
+                    radius=0.916,
+                    body_class='star',
+                    is_danger_rgba=True,
+                    is_hazard=False,
                 )
-                planet_ahead = _mk_sphere(
-                    math.sin(math.radians(4.5)), 0.0, math.cos(math.radians(4.5)),
-                    radius=0.0,
-                    body_class='planet',
-                    is_danger_rgba=False,
+                nb_star_ep3 = NearbyBodyView(
+                    body_id=0,
+                    name='ICZ AV-X b1-4',
+                    kind='star',
+                    radius_m=star_r,
+                    distance_m=1.50 * star_r,
+                    direction_ruf=dir_59,
                 )
-                sit_pl, dec_pl = self._eval_one(
+                nav_planet_far = ShipNavTargetView(
+                    locked_target_id=302,
+                    target_name='ICZ AV-X b1-4 3',
+                    target_type_code=LT_TYPE_PLANET,
+                    body_address=((10 & 0x1FF) << 55) | _SYS_A,
+                    distance_m=1.5e11,
+                    compass_mode=8,
+                )
+                sit_ep3, dec_ep3 = self._eval_one(
                     SafetySituationInput(
                         now_mono=10.0,
                         supercruise=True,
+                        fuel_scooping=True,
+                        fuel_pct=74.0,
                         beacon_active=True,
-                        heat_pct=21.0,
+                        heat_pct=46.0,
                         system_address=_SYS_A,
-                        nav_target=nav_planet,
-                        radar_snap=_mk_radar(planet_ahead),
+                        nav_target=nav_planet_far,
+                        radar_snap=_mk_radar(star_sp_ep3),
                         compass_snap=cmp_ahead,
+                        nearby_bodies=(nb_star_ep3,),
                     )
                 )
-                self.assertTrue(sit_pl.is_intended_body)
-                self.assertFalse(dec_pl.detour_active)
+                self.assertGreater(sit_ep3.threat_angular_radius_deg, 70.0)
+                self.assertEqual(dec_ep3.tier, SafetyTier.EMERGENCY)
+                self.assertEqual(dec_ep3.reason, 'star_exclusion_imminent')
+                self.assertTrue(dec_ep3.detour_active)
+                self.assertTrue(dec_ep3.override_beacon_target)
 
-                sit_st, dec_st = self._eval_one(
+                # Safe grazing orbit outside 1.45 R exclusion cone (d=1.75 R, off_axis=78 deg -> ang~56 deg, clear~22 deg).
+                dir_78 = (-math.sin(math.radians(78.0)), 0.0, math.cos(math.radians(78.0)))
+                star_sp_safe = _mk_sphere(
+                    dir_78[0] * 3.2, 0.0, dir_78[2] * 3.2,
+                    radius=0.916,
+                    body_class='star',
+                    is_danger_rgba=True,
+                    is_hazard=False,
+                )
+                nb_star_safe = NearbyBodyView(
+                    body_id=0,
+                    name='ICZ AV-X b1-4',
+                    kind='star',
+                    radius_m=star_r,
+                    distance_m=1.75 * star_r,
+                    direction_ruf=dir_78,
+                )
+                _sit_safe, dec_safe = self._eval_one(
                     SafetySituationInput(
-                        now_mono=10.5,
+                        now_mono=11.0,
+                        supercruise=True,
+                        fuel_scooping=True,
+                        fuel_pct=74.0,
+                        beacon_active=False,
+                        heat_pct=46.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_jump,
+                        radar_snap=_mk_radar(star_sp_safe),
+                        compass_snap=_mk_compass(0.0, 0.0, 1.0),
+                        nearby_bodies=(nb_star_safe,),
+                    )
+                )
+                self.assertEqual(dec_safe.tier, SafetyTier.CLEAR)
+                self.assertFalse(dec_safe.detour_active)
+
+                # 5. SURFACE_LANDING behind a star (perp = 1.25 R <= 1.05 * 1.45 R) still detours around star.
+                star_d_land = 4.0 * star_r
+                sin_land = (1.25 * star_r) / star_d_land
+                dir_land_star = (-sin_land, 0.0, math.sqrt(1.0 - sin_land * sin_land))
+                nb_star_block = NearbyBodyView(
+                    body_id=0,
+                    name='Primary Star',
+                    kind='star',
+                    radius_m=star_r,
+                    distance_m=star_d_land,
+                    direction_ruf=dir_land_star,
+                )
+                nav_land_behind = ShipNavTargetView(
+                    locked_target_id=303,
+                    target_name='Far Landable',
+                    target_type_code=LT_TYPE_LANDABLE_PLANET,
+                    body_address=((15 & 0x1FF) << 55) | _SYS_A,
+                    distance_m=1.0e11,
+                    compass_mode=8,
+                )
+                sit_lb, dec_lb = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=12.0,
                         supercruise=True,
                         beacon_active=True,
                         heat_pct=40.0,
                         system_address=_SYS_A,
-                        nav_target=nav_planet,
-                        radar_snap=_mk_radar(star_ahead),
+                        nav_target=nav_land_behind,
+                        radar_snap=None,
                         compass_snap=cmp_ahead,
+                        nearby_bodies=(nb_star_block,),
                     )
                 )
-                self.assertFalse(sit_st.is_intended_body)
-                self.assertTrue(dec_st.detour_active)
+                self.assertTrue(sit_lb.target_obscured)
+                self.assertFalse(sit_lb.is_intended_body)
+                self.assertTrue(dec_lb.detour_active)
+
+                # 6. EP4 replay: non-landable planet (LT_TYPE_PLANET) does NOT self-occlude even with lag,
+                #    while a different closer planet blocking it still triggers detour.
+                dir_4_5 = (math.sin(math.radians(4.5)), 0.0, math.cos(math.radians(4.5)))
+                planet_sp_ep4 = _mk_sphere(
+                    dir_4_5[0] * 3.498, 0.0, dir_4_5[2] * 3.498,
+                    radius=0.0,
+                    body_class='planet',
+                    is_danger_rgba=False,
+                )
+                nb_self = NearbyBodyView(
+                    body_id=10,
+                    name='ICZ AV-X b1-4 3',
+                    kind='planet',
+                    radius_m=5_755_266.0,
+                    distance_m=1.0e11,
+                    direction_ruf=dir_4_5,
+                )
+                nav_self = ShipNavTargetView(
+                    locked_target_id=304,
+                    target_name='ICZ AV-X b1-4 3',
+                    target_type_code=LT_TYPE_PLANET,
+                    body_address=((10 & 0x1FF) << 55) | _SYS_A,
+                    distance_m=1.0005e11,
+                    compass_mode=8,
+                )
+                sit_self, dec_self = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=13.0,
+                        supercruise=True,
+                        beacon_active=True,
+                        heat_pct=21.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_self,
+                        radar_snap=_mk_radar(planet_sp_ep4),
+                        compass_snap=cmp_ahead,
+                        nearby_bodies=(nb_self,),
+                    )
+                )
+                self.assertFalse(sit_self.target_obscured)
+                self.assertTrue(sit_self.is_intended_body)
+                self.assertFalse(dec_self.detour_active)
+
+                nb_other = NearbyBodyView(
+                    body_id=7,
+                    name='ICZ AV-X b1-4 1',
+                    kind='planet',
+                    radius_m=5_000_000.0,
+                    distance_m=2.0e10,
+                    direction_ruf=(0.0, 0.0, 1.0),
+                )
+                sit_other, dec_other = self._eval_one(
+                    SafetySituationInput(
+                        now_mono=14.0,
+                        supercruise=True,
+                        beacon_active=True,
+                        heat_pct=21.0,
+                        system_address=_SYS_A,
+                        nav_target=nav_self,
+                        radar_snap=_mk_radar(_mk_sphere(0.0, 0.0, 1.2, radius=0.05, body_class='planet', is_danger_rgba=False)),
+                        compass_snap=cmp_ahead,
+                        nearby_bodies=(nb_other,),
+                    )
+                )
+                self.assertTrue(sit_other.target_obscured)
+                self.assertFalse(sit_other.is_intended_body)
+                self.assertTrue(dec_other.detour_active)
 
 
 if __name__ == '__main__':

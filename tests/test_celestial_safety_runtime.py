@@ -1516,6 +1516,261 @@ class CelestialSafetyRuntimeTests(unittest.TestCase):
                 self.assertTrue(sol_imp.detour_active)
                 self.assertEqual(sol_imp.safety_tier, SafetyTier.EMERGENCY)
 
+    def test_runtime_body_physics_13_vs_46_deg_detour_and_non_supercruise_gate_ko_en(self) -> None:
+        from native.core.location_types import LT_TYPE_CORIOLIS_STARPORT
+        from native.hubs.ship_state.views import NearbyBodyView, NearbyRingView, ShipBodyPhysicsView
+
+        # 13 deg unscaled visual RadarSphere at 30 deg left vs 46 deg true physical planet
+        unscaled_planet = _sphere(
+            -math.sin(math.radians(30.0)), 0.0, math.cos(math.radians(30.0)),
+            math.sin(math.radians(13.0)),
+            is_hazard=False, is_danger_rgba=False, body_class='planet',
+        )
+        rad = RadarSnapshot(visible=True, spheres=(unscaled_planet,))
+        nav_station = ShipNavTargetView(
+            locked_target_id=201,
+            target_type_code=LT_TYPE_CORIOLIS_STARPORT,
+            target_type_name='orbis_ocellus_starport',
+            target_name='Far Coriolis',
+            body_address=((12 & 0x1FF) << 55) | 111222333,
+            distance_m=5_000_000.0,
+            compass_mode=8,
+        )
+        phys_planet = ShipBodyPhysicsView(
+            captured_mono=1.0,
+            name='Big World',
+            distance_m=2_000_000.0,
+            radius_m=math.sin(math.radians(46.0)) * 2_000_000.0,
+            is_planet=True,
+            is_star=False,
+            same_place=True,
+            direction_ruf=(-math.sin(math.radians(30.0)), 0.0, math.cos(math.radians(30.0))),
+            body_id=12,
+        )
+        nb_planet = NearbyBodyView(
+            body_id=12,
+            name='Big World',
+            kind='planet',
+            radius_m=phys_planet.radius_m,
+            distance_m=2_000_000.0,
+            direction_ruf=phys_planet.direction_ruf,
+        )
+        nb_ring = NearbyRingView(
+            ring_id=7,
+            parent_body_id=12,
+            name='Big World A Ring',
+            inner_m=1_800_000.0,
+            outer_m=3_500_000.0,
+            normal_ruf=(0.0, 1.0, 0.0),
+            axis_ruf=(1.0, 0.0, 0.0),
+            center_distance_m=2_000_000.0,
+            center_dir_ruf=phys_planet.direction_ruf,
+        )
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                # Without physical radius, 13 deg RadarSphere leaves +17 deg clearance -> CLEAR
+                rt_leg, _s0, _b0, _a0, _p0, _d0, _r0 = _make_runtime_worker(rad_snap=rad, supercruise=True)
+                rt_leg._cached_enhanced_ctx['dest_name'] = 'Far Coriolis'
+                rt_leg._latest_ship_state_snapshot = lambda: SimpleNamespace(
+                    physics=None, nav_target=nav_station, best_speed_m_s=30_000.0,
+                )
+                sol_leg = rt_leg._evaluate_enhanced_beacon(compass_snap=_compass_ahead(), enqueue_speech=False)
+                self.assertEqual(rt_leg._latest_safety_decision.tier, SafetyTier.CLEAR)
+                self.assertFalse(sol_leg.detour_active)
+
+                # With ShipBodyPhysicsView (46 deg true radius) -> planet_body ADVISORY_DETOUR!
+                rt_phys, snd_p, bc_p, _a_p, _p_p, _d_p, _r_p = _make_runtime_worker(rad_snap=rad, supercruise=True)
+                rt_phys._cached_enhanced_ctx['dest_name'] = 'Far Coriolis'
+                rt_phys._latest_ship_state_snapshot = lambda: SimpleNamespace(
+                    physics=None, nav_target=nav_station, best_speed_m_s=30_000.0,
+                    body_physics=phys_planet, nearby_bodies=(nb_planet,), nearby_rings=(),
+                )
+                sol_phys = rt_phys._evaluate_enhanced_beacon(compass_snap=_compass_ahead(), enqueue_speech=True)
+                self.assertIsNotNone(sol_phys)
+                self.assertAlmostEqual(rt_phys._latest_celestial_situation.threat_angular_radius_deg, 46.0, delta=0.3)
+                self.assertEqual(rt_phys._latest_safety_decision.tier, SafetyTier.ADVISORY_DETOUR)
+                self.assertTrue(sol_phys.detour_active)
+                self.assertEqual(sol_phys.detour_kind, 'planet_body')
+                self.assertTrue(snd_p.colliders and any(c.kind == 'planet_body' for c in snd_p.colliders[-1][0]))
+                self.assertGreater(bc_p.compasses[-1].azimuth_deg, 10.0)  # steers right away from left-side planet
+
+                # Outside Supercruise (normal space & hyperspace), cached nearby_bodies / nearby_rings are NOT forwarded!
+                for non_sc_name, ctx_patch, state_patch in (
+                    ('normal_space', {'supercruise': False}, {'flight.supercruise': False}),
+                    ('hyperspace', {'supercruise': True, 'fsd_jump': True}, {'flight.fsd_jump': True}),
+                ):
+                    with self.subTest(phase=non_sc_name):
+                        rt_ns, _sn, _bn, _an, _pn, _dn, _rn = _make_runtime_worker(rad_snap=None, supercruise=False)
+                        rt_ns._cached_enhanced_ctx.update(ctx_patch)
+                        rt_ns._state_map.update(state_patch)
+                        rt_ns._latest_ship_state_snapshot = lambda: SimpleNamespace(
+                            physics=None, nav_target=nav_station, best_speed_m_s=200.0,
+                            body_physics=phys_planet, nearby_bodies=(nb_planet,), nearby_rings=(nb_ring,),
+                        )
+                        from elite_access.runtime.celestial_safety_sync import _build_safety_situation_input
+                        inp_ns = _build_safety_situation_input(
+                            rt_ns,
+                            ctx=rt_ns._cached_enhanced_ctx,
+                            ship_snap=rt_ns._latest_ship_state_snapshot(),
+                        )
+                        self.assertIsNone(inp_ns.body_physics)
+                        self.assertEqual(inp_ns.nearby_bodies, ())
+                        sol_ns = rt_ns._evaluate_enhanced_beacon(compass_snap=_compass_ahead(), enqueue_speech=False)
+                        if sol_ns is not None:
+                            self.assertFalse(sol_ns.detour_active)
+                            self.assertNotEqual(sol_ns.detour_kind, 'ring_approach')
+
+    def test_monitors_flight_forwards_body_physics_and_nav_target_to_planetary_monitor(self) -> None:
+        from native.hubs.ship_state.views import ShipBodyPhysicsView
+
+        rt, _snd, _bc, _al, _prox, _deliv, _rec = _make_runtime_worker(supercruise=True)
+        bp = ShipBodyPhysicsView(name='Achenar 3', distance_m=4_100_000.0, radius_m=4_000_000.0, is_planet=True)
+        nt = ShipNavTargetView(locked_target_id=9, target_name='Garrison Port', distance_m=150_000.0)
+        rt._latest_ship_state_snapshot = lambda: SimpleNamespace(body_physics=bp, nav_target=nt)
+        rt._orbital_monitor_active = True
+        rt._orbital_hud_live = True
+        rt._orbital_hold_level = False
+        rt._last_status_planetary_poll_mono = 0.0
+        rt._state_map['position.altitude'] = 100_000.0
+        rt._state_map['location.body'] = 'Achenar 3'
+        rt.attitude_monitor = SimpleNamespace(update=lambda *_a, **_kw: ())
+        seen_calls: list[tuple[object, object]] = []
+        rt.planetary_monitor = SimpleNamespace(
+            update=lambda *_a, **kw: (
+                seen_calls.append((kw.get('body_physics'), kw.get('nav_target'))),
+                SimpleNamespace(alerts=(), terrain_ready_chime=False, hold_level=False, target_pitch_deg=0.0, pitch_band=None),
+            )[1]
+        )
+
+        # 1. Orbital sample path
+        rt._orbital_samples = queue.SimpleQueue()
+        rt._orbital_samples.put(SimpleNamespace(active=True, pitch_deg=-5.0, roll_deg=0.0))
+        rt._poll_attitude_monitor()
+
+        # 2. Status-only fallback path (empty _orbital_samples)
+        rt._last_status_planetary_poll_mono = 0.0
+        rt._poll_attitude_monitor()
+
+        self.assertEqual(len(seen_calls), 2)
+        self.assertEqual(seen_calls[0], (bp, nt))
+        self.assertEqual(seen_calls[1], (bp, nt))
+
+    def test_ui_reader_and_monitor_polling_include_system_bodies_supercruise_only(self) -> None:
+        from elite_access.ui.polling import _PollLoopState
+        from elite_access.ui.provider import UIProvider
+        from elite_access.ui.reader import _DefaultScaleformReader
+
+        ctx = SimpleNamespace(pid=101, creation=1, executable='EliteDangerous64.exe', build_id='b' * 64)
+
+        # 1. _DefaultScaleformReader forwards include_system_bodies (and falls back on legacy fakes)
+        r = object.__new__(_DefaultScaleformReader)
+        r._ensure_session = lambda _c: ('sess', 'cache')
+        rad_calls: list[bool] = []
+        snap_calls: list[bool] = []
+
+        class _Hub:
+            def read_radar(self, _s, _g, *, include_system_bodies: bool = False):
+                rad_calls.append(include_system_bodies)
+                return RadarSnapshot(visible=True, spheres=())
+
+            def read_snapshot(self, _s, _g, *, include_system_bodies: bool = False, **_kw):
+                snap_calls.append(include_system_bodies)
+                return SimpleNamespace(nearby_rings=())
+
+        r._ensure_ship_hub = lambda: _Hub()
+        self.assertIsNotNone(r.read_radar_snapshot(ctx, include_system_bodies=True))
+        self.assertIsNotNone(r.read_radar_snapshot(ctx, include_system_bodies=False))
+        self.assertIsNotNone(r.read_ship_state_snapshot(ctx, include_system_bodies=True))
+        self.assertIsNotNone(r.read_ship_state_snapshot(ctx, include_system_bodies=False))
+        self.assertEqual(rad_calls, [True, False])
+        self.assertEqual(snap_calls, [True, False])
+
+        class _LegacyHub:
+            def read_radar(self, _s, _g):
+                return RadarSnapshot(visible=True, spheres=())
+
+            def read_snapshot(self, _s, _g, **kw):
+                if 'include_system_bodies' in kw:
+                    raise TypeError('unexpected kw')
+                return SimpleNamespace(nearby_rings=())
+
+        r._ensure_ship_hub = lambda: _LegacyHub()
+        self.assertIsNotNone(r.read_radar_snapshot(ctx, include_system_bodies=True))
+        self.assertIsNotNone(r.read_ship_state_snapshot(ctx, include_system_bodies=True))
+
+        # 2. UIProvider._poll_cockpit_monitors enables include_system_bodies ONLY in clean Supercruise
+        def _run_poll(flags: int, *, fake_legacy_radar: bool = False):
+            prov = object.__new__(UIProvider)
+            prov._lock = threading.RLock()
+            prov._context = ctx
+            prov._input_gate = None
+            prov._gui_focus = None
+            prov._cockpit_ui_absent_confirmed = True
+            prov._last_native_status = SimpleNamespace(flags=flags)
+            prov._last_ship_state_snapshot = None
+            prov._last_ship_state_ns = None
+            prov._ship_state_read_seq = 0
+            prov._last_radar_snapshot = None
+            prov._last_radar_ns = None
+            prov._radar_read_seq = 0
+            prov.has_active_ui_context = lambda: False
+            ship_kw_seen: list[bool] = []
+            rad_kw_seen: list[bool | None] = []
+            fresh_ship = SimpleNamespace(nearby_rings=('ring',), nearby_bodies=('body',))
+
+            class _FakeReader:
+                def __init__(self) -> None:
+                    self._ship_hub = SimpleNamespace(latest_snapshot=lambda: fresh_ship)
+
+                def read_ship_state_snapshot(self, _c, **kw):
+                    ship_kw_seen.append(bool(kw.get('include_system_bodies', False)))
+                    return SimpleNamespace(nearby_rings=()), 100
+
+                def read_radar_snapshot(self, _c, **kw):
+                    if fake_legacy_radar and 'include_system_bodies' in kw:
+                        raise TypeError('legacy')
+                    rad_kw_seen.append(kw.get('include_system_bodies') if 'include_system_bodies' in kw else None)
+                    return RadarSnapshot(visible=True, spheres=()), 200
+
+            cfg = {
+                'input_epoch': 0, 'gui_focus': None, 'compass_streaming': False, 'compass_cb': None,
+                'hud_monitor': False, 'hud_monitor_cb': None, 'hud_monitor_iv': 1.0, 'hud_monitor_topic': 'distance',
+                'sc_monitor': False, 'sc_monitor_cb': None, 'sc_monitor_iv': 1.0, 'sc_last_idx': None,
+                'orbital_monitor': False, 'orbital_monitor_cb': None, 'orbital_monitor_iv': 0.2,
+                'docking_monitor': False, 'docking_monitor_cb': None, 'docking_monitor_iv': 0.3,
+                'cs_monitor': False, 'cs_monitor_cb': None, 'cs_monitor_iv': 1.0, 'cs_monitor_read_combat': False,
+                'collision_monitor': False, 'collision_monitor_cb': None, 'collision_monitor_iv': 0.3,
+                'radar_monitor': True, 'radar_monitor_cb': None, 'radar_monitor_iv': 0.1,
+            }
+            prov._poll_cockpit_monitors(_FakeReader(), _PollLoopState(), cfg, True)
+            return ship_kw_seen, rad_kw_seen, prov._last_ship_state_snapshot, fresh_ship
+
+        # Supercruise (1<<24 | 1<<4): True + syncs _ship_hub.latest_snapshot()
+        s_kw, r_kw, synced_ship, fresh_ship = _run_poll((1 << 24) | (1 << 4))
+        self.assertEqual(s_kw, [True])
+        self.assertEqual(r_kw, [True])
+        self.assertIs(synced_ship, fresh_ship)
+
+        # Legacy read_radar_snapshot without kwarg falls back cleanly
+        _s_leg, r_leg, synced_leg, fresh_leg = _run_poll((1 << 24) | (1 << 4), fake_legacy_radar=True)
+        self.assertEqual(r_leg, [None])
+        self.assertIs(synced_leg, fresh_leg)
+
+        # Non-Supercruise / docked / landed / FSD charging / hyperspace: False / omitted
+        for label, flags in (
+            ('normal_space', (1 << 24)),
+            ('docked', (1 << 24) | (1 << 0)),
+            ('landed', (1 << 24) | (1 << 1)),
+            ('fsd_charging', (1 << 24) | (1 << 4) | (1 << 16)),
+            ('hyperspace', (1 << 24) | (1 << 4) | (1 << 30)),
+        ):
+            with self.subTest(state=label):
+                s_off, r_off, synced_off, _ = _run_poll(flags)
+                self.assertEqual(s_off, [False])
+                self.assertEqual(r_off, [None])
+                self.assertIsNot(synced_off, fresh_ship)
+
     def test_body_self_normal_space_silences_beacon_align_and_countdown_ko_en(self):
         from native.core.location_types import LT_TYPE_LANDABLE_PLANET, LT_TYPE_SURFACE_SETTLEMENT
 

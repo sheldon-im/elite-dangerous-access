@@ -225,6 +225,9 @@ class GuidedBeaconSolution:
     detour_slew_converged: bool = True
     safety_tier: int = 0
     safety_reason: str | None = None
+    ring_stage: str | None = None
+    ring_name: str | None = None
+    slant_approach: bool = False
 
     def to_record(self) -> dict[str, Any]:
         return {
@@ -245,6 +248,9 @@ class GuidedBeaconSolution:
             'telemetry_source': self.telemetry_source,
             'intentional_body_approach': self.intentional_body_approach,
             'detour_reason': self.detour_reason,
+            'ring_stage': self.ring_stage,
+            'ring_name': self.ring_name,
+            'slant_approach': self.slant_approach,
         }
 
 
